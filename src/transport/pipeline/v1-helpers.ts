@@ -11,7 +11,6 @@
  * @module transport/pipeline/v1-helpers
  */
 
-import * as msgpack from "@msgpack/msgpack";
 import { DecryptError } from "../../foundation/result";
 import { encryptBinary, decryptBinary } from "../../codec/crypto";
 import { encodeDelta, decodeDelta } from "../../codec/path-dictionary";
@@ -23,11 +22,15 @@ import {
   type PathThrottleState
 } from "../../codec/delta-sanitizer";
 import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../codec/source-dispatch";
-import { deltaBuffer, compressPayload, brotliDecompressAsync } from "../../codec/compression";
+import { deltaBuffer, compressPayload } from "../../codec/compression";
+import {
+  decompressForParse,
+  PayloadTooLargeError,
+  safeMsgpackDecode
+} from "../../codec/safe-decode";
 import { udpSendAsync as _udpSendAsyncShared } from "../udp-socket-manager";
 import {
   MAX_SAFE_UDP_PAYLOAD,
-  MAX_DECOMPRESSED_SIZE,
   MAX_PARSE_PAYLOAD_SIZE,
   MAX_DELTAS_PER_PACKET,
   SMART_BATCH_SMOOTHING,
@@ -201,18 +204,25 @@ export async function decompressAndParse(
   decrypted: Buffer,
   useMsgpack: boolean
 ): Promise<{ decompressed: Buffer; deltas: Delta[] } | null> {
-  const decompressed = (await brotliDecompressAsync(decrypted, {
-    maxOutputLength: MAX_DECOMPRESSED_SIZE
-  })) as Buffer;
+  let decompressed: Buffer | null;
+  try {
+    decompressed = await decompressForParse(decrypted);
+  } catch (err: unknown) {
+    if (!(err instanceof PayloadTooLargeError)) {
+      throw err;
+    }
+    decompressed = null;
+  }
 
-  if (decompressed.length > MAX_PARSE_PAYLOAD_SIZE) {
+  if (decompressed === null || decompressed.length > MAX_PARSE_PAYLOAD_SIZE) {
+    const size = decompressed ? String(decompressed.length) : `more than ${MAX_PARSE_PAYLOAD_SIZE}`;
     app.error(
-      `Received decompressed payload too large to parse: ${decompressed.length} bytes ` +
+      `Received decompressed payload too large to parse: ${size} bytes ` +
         `(limit ${MAX_PARSE_PAYLOAD_SIZE})`
     );
     recordError(
       "general",
-      `Payload too large to parse: ${decompressed.length} bytes (limit ${MAX_PARSE_PAYLOAD_SIZE})`
+      `Payload too large to parse: ${size} bytes (limit ${MAX_PARSE_PAYLOAD_SIZE})`
     );
     return null;
   }
@@ -220,7 +230,7 @@ export async function decompressAndParse(
   let jsonContent: unknown;
   if (useMsgpack) {
     try {
-      jsonContent = msgpack.decode(decompressed);
+      jsonContent = safeMsgpackDecode(decompressed);
     } catch (msgpackErr) {
       jsonContent = JSON.parse(decompressed.toString());
     }

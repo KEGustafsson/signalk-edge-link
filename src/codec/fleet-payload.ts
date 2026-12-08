@@ -11,15 +11,11 @@
  * @module codec/fleet-payload
  */
 
-import * as msgpack from "@msgpack/msgpack";
 import { encryptBinary, decryptBinary } from "./crypto";
 import { encodeDelta, decodeDelta } from "./path-dictionary";
-import { compressPayload, deltaBuffer, brotliDecompressAsync } from "./compression";
-import {
-  MAX_DECOMPRESSED_SIZE,
-  MAX_PARSE_PAYLOAD_SIZE,
-  MAX_DELTAS_PER_PACKET
-} from "../foundation/constants";
+import { compressPayload, deltaBuffer } from "./compression";
+import { decompressForParse, PayloadTooLargeError, safeMsgpackDecode } from "./safe-decode";
+import { MAX_PARSE_PAYLOAD_SIZE, MAX_DELTAS_PER_PACKET } from "../foundation/constants";
 import type { Delta } from "../foundation/types";
 
 export interface FleetEncodingOptions {
@@ -56,16 +52,17 @@ export async function decodeFleetPayload(
   const decrypted = decryptBinary(encrypted, options.secretKey, {
     stretchAsciiKey: options.stretchAsciiKey
   });
-  const decompressed = await brotliDecompressAsync(decrypted, {
-    maxOutputLength: MAX_DECOMPRESSED_SIZE
-  });
-  if (decompressed.length > MAX_PARSE_PAYLOAD_SIZE) {
-    throw new Error(
-      `FLEET_DATA payload too large to parse: ${decompressed.length} bytes (limit ${MAX_PARSE_PAYLOAD_SIZE})`
-    );
+  let decompressed: Buffer;
+  try {
+    decompressed = await decompressForParse(decrypted);
+  } catch (err: unknown) {
+    if (err instanceof PayloadTooLargeError) {
+      throw new Error(`FLEET_DATA payload too large to parse (limit ${MAX_PARSE_PAYLOAD_SIZE})`);
+    }
+    throw err;
   }
   const content: unknown = flags.messagepack
-    ? msgpack.decode(decompressed)
+    ? safeMsgpackDecode(decompressed)
     : JSON.parse(decompressed.toString("utf8"));
   if (!Array.isArray(content)) {
     throw new Error("FLEET_DATA payload is not a delta array");
