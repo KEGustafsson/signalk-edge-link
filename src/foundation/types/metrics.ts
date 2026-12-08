@@ -136,6 +136,8 @@ export interface Metrics {
   packetsAbandoned?: number;
   /** Receive-side gaps given up on after exhausting NAK rounds. */
   abandonedSequences?: number;
+  /** Received values dropped because their path-dictionary ID is unknown here. */
+  unknownPathIdValues?: number;
   rateLimitedPackets?: number;
   droppedDeltaBatches?: number;
   droppedDeltaCount?: number;

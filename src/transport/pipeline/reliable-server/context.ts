@@ -77,6 +77,19 @@ export interface ClientSession {
   /** Fleet sharing state while this session is accepted (protocol-v3-spec
    *  §15); null or absent otherwise. */
   fleet?: FleetSessionState | null;
+  /** Receipt time of each accepted DATA sequence at or after the cumulative
+   *  ACK point, for the ACK's ackDelayMs field. */
+  ackRecvTimes?: Map<number, number>;
+  /** When this session's DATA was last refused by the unhandshaked-port rule;
+   *  0 once DATA is accepted again. Periodic ACKs pause while set, so the
+   *  client's ACK-idle rehandshake can fire. */
+  dataRefusedAt?: number;
+  /** Telemetry this session's client reported (rtt, jitter, loss, ...). */
+  remoteTelemetry?: NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]> | null;
+  /** A path dictionary mismatch was already logged for this session. */
+  pathDictionaryWarned?: boolean;
+  /** Last FULL_STATUS_REQUEST sent because a dedup sentinel had no usable baseline. */
+  dedupResyncRequestedAt?: number;
 }
 
 /**
@@ -107,6 +120,13 @@ export interface ReplayGuard {
    * rejected as a rotated-port replay and silently dropped.
    */
   handshaked: boolean;
+  /**
+   * This guard had accepted DATA before any peer at its address handshaked.
+   * The unhandshaked-port rule does not apply to it: it belongs to a client
+   * that was already talking (e.g. a second client behind the same NAT after
+   * a server restart), not to a port rotated to replay.
+   */
+  grandfathered?: boolean;
 }
 
 /**
@@ -254,8 +274,18 @@ export function bindBuilderEpochForPeer(ctx: ServerContext, destinationKey: stri
  * replayed HELLO) is ignored. Epochs <= 0 / non-finite mean a pre-H3 peer that
  * does not participate — left at epoch 0 (window not strictly enforced) for
  * backward compatibility.
+ *
+ * `helloSequence` is the HELLO header sequence, which the client's builder
+ * shares with its next DATA packet. On an epoch increase the DATA window is
+ * seeded from it (see {@link ReplayWindow.seed}); a same-epoch HELLO only moves
+ * a still-unconfirmed seed forward.
  */
-export function applyHelloEpoch(ctx: ServerContext, peerKey: string, epoch: unknown): boolean {
+export function applyHelloEpoch(
+  ctx: ServerContext,
+  peerKey: string,
+  epoch: unknown,
+  helloSequence?: number
+): boolean {
   if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0) {
     return false;
   }
@@ -269,6 +299,11 @@ export function applyHelloEpoch(ctx: ServerContext, peerKey: string, epoch: unkn
     guard.window.reset();
     guard.metaWindow.reset();
     guard.epoch = epoch;
+    if (helloSequence !== undefined) {
+      guard.window.seed(helloSequence);
+    }
+  } else if (epoch === guard.epoch && helloSequence !== undefined) {
+    guard.window.advanceSeed(helloSequence);
   }
   return advanced;
 }
@@ -295,6 +330,9 @@ export function markPeerHandshaked(ctx: ServerContext, peerKey: string, address:
 export function markHandshakedAddress(ctx: ServerContext, address: string): void {
   const { handshakedAddresses } = ctx;
   const now = Date.now();
+  if (!handshakedAddresses.has(address)) {
+    grandfatherActiveGuards(ctx, address);
+  }
   if (!handshakedAddresses.has(address) && handshakedAddresses.size >= MAX_REPLAY_GUARDS) {
     let oldestKey: string | null = null;
     let oldest = Infinity;
@@ -309,6 +347,24 @@ export function markHandshakedAddress(ctx: ServerContext, address: string): void
     }
   }
   handshakedAddresses.set(address, now);
+}
+
+/** Address part of an `address:port` guard key (IPv6 addresses contain colons). */
+function addressOfPeerKey(peerKey: string): string {
+  return peerKey.slice(0, peerKey.lastIndexOf(":"));
+}
+
+/**
+ * Exempt from the unhandshaked-port rule every guard at `address` that has
+ * already accepted DATA. Runs once, when the address's first handshake is
+ * recorded.
+ */
+function grandfatherActiveGuards(ctx: ServerContext, address: string): void {
+  for (const [peerKey, guard] of ctx.replayGuards) {
+    if (!guard.window.isEmpty && addressOfPeerKey(peerKey) === address) {
+      guard.grandfathered = true;
+    }
+  }
 }
 
 /**

@@ -27,6 +27,8 @@ import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked 
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
+import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
+import { serialAhead, serialDistance } from "../../../foundation/serial";
 
 /**
  * Handle a verified bonding heartbeat probe (HBPROBE). Returns true when the
@@ -119,6 +121,98 @@ function applyHelloIdentity(session: ClientSession, info: Record<string, unknown
       : peerSuffix;
 }
 
+/**
+ * Restart a session's receive state at `nextSequence` (the HELLO header
+ * sequence): tracker seeded there, loss window and ACK state cleared, and the
+ * value-dedup cache dropped because the sender's cache no longer matches it.
+ */
+function reseedSession(session: ClientSession, nextSequence: number): void {
+  session.sequenceTracker.seed(nextSequence);
+  session.valueDedupState = null;
+  session.ackRecvTimes?.clear();
+  session.lossBaseSeq = null;
+  session.lossHighestSeq = null;
+  session.lossReceivedCount = 0;
+  session.lastLossExpected = 0;
+  session.lastLossReceived = 0;
+  session.lastAckSeq = null;
+  session.hasReceivedData = false;
+}
+
+/**
+ * True when the tracker already follows the stream this HELLO announces: the
+ * peer's DATA reached the server before its first HELLO did.
+ */
+function trackerFollowsStream(session: ClientSession, helloSequence: number): boolean {
+  const expected = session.sequenceTracker.expectedSeq;
+  if (expected === null) {
+    return false;
+  }
+  const limit = session.sequenceTracker.maxGapTracking;
+  return (
+    serialDistance(expected, helloSequence) <= limit ||
+    serialDistance(helloSequence, expected) <= limit
+  );
+}
+
+/**
+ * Apply the HELLO to the session's sequence state.
+ *
+ * - Epoch increase: reseed from the HELLO sequence, except on a peer's first
+ *   handshake when its DATA already established the same stream.
+ * - No tracker state yet: seed it, so the first DATA is not taken as the
+ *   baseline whatever its sequence.
+ * - `resync: true` (same epoch, e.g. a bonding link switch): reseed, unless the
+ *   HELLO sequence is not ahead of the newest accepted DATA, which is what a
+ *   replayed old HELLO looks like.
+ */
+function applyHelloSequence(
+  ctx: ServerContext,
+  session: ClientSession,
+  info: Record<string, unknown>,
+  helloSequence: number,
+  restarted: boolean,
+  previousEpoch: number
+): void {
+  if (restarted) {
+    if (previousEpoch === 0 && trackerFollowsStream(session, helloSequence)) {
+      return;
+    }
+    reseedSession(session, helloSequence);
+    ctx.app.debug(`v2 peer restart detected for ${session.key}; sequence state reseeded`);
+    return;
+  }
+  if (session.sequenceTracker.expectedSeq === null) {
+    session.sequenceTracker.seed(helloSequence);
+    return;
+  }
+  if (info.resync === true) {
+    const highest = ctx.replayGuards.get(session.key)?.window.highestSeq ?? null;
+    if (highest === null || serialAhead(helloSequence, highest)) {
+      reseedSession(session, helloSequence);
+      ctx.app.debug(`v2 resync HELLO from ${session.key}; sequence state reseeded`);
+    }
+  }
+}
+
+/** Log once per session when the client's path dictionary differs from ours. */
+function checkPathDictionary(
+  ctx: ServerContext,
+  session: ClientSession,
+  info: Record<string, unknown>
+): void {
+  const theirs = info.pathDictionary;
+  if (typeof theirs !== "string" || theirs === PATH_DICTIONARY_ID || session.pathDictionaryWarned) {
+    return;
+  }
+  session.pathDictionaryWarned = true;
+  ctx.app.error(
+    `v2 path dictionary mismatch with ${session.key}: peer ${theirs.slice(0, 16)}, local ${PATH_DICTIONARY_ID}. ` +
+      "Values with dictionary IDs this side does not know are dropped (unknownPathIdValues); " +
+      "run the same plugin version on both ends or disable usePathDictionary."
+  );
+}
+
 /** Parse a HELLO payload and, on success, bind the session identity. */
 function parseHelloInfo(
   ctx: ServerContext,
@@ -137,25 +231,17 @@ function parseHelloInfo(
       // epoch, and its DATA must still be distinguishable from a rotated-port
       // replay when another peer shares its NAT address.
       markPeerHandshaked(ctx, peerKey, session.address);
-      // Advance the per-peer anti-replay epoch (resets the window on a strictly
-      // higher epoch = legitimate restart; ignores replayed/stale HELLOs).
-      const restarted = applyHelloEpoch(ctx, peerKey, info.epoch);
-      if (restarted) {
-        // A strictly higher epoch means the peer restarted with a brand-new,
-        // randomized sequence space. The replay window is re-baselined above;
-        // the session's sequence tracker must be too, or the new stream looks
-        // like a flood of late arrivals whenever the fresh initial sequence
-        // lands below the previous one (and those are correctly not
-        // re-dispatched, so the data would be silently dropped).
-        session.sequenceTracker.reset();
-        session.lossBaseSeq = null;
-        session.lossHighestSeq = null;
-        session.lossReceivedCount = 0;
-        session.lastLossExpected = 0;
-        session.lastLossReceived = 0;
-        session.lastAckSeq = null;
-        app.debug(`v2 peer restart detected for ${session.key}; sequence state reset`);
-      }
+      // Advance the per-peer anti-replay epoch (seeds the window from the HELLO
+      // sequence on a strictly higher epoch = legitimate restart; ignores
+      // replayed/stale HELLOs).
+      const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
+      const helloSequence = parsed.sequence >>> 0;
+      const restarted = applyHelloEpoch(ctx, peerKey, info.epoch, helloSequence);
+      // A strictly higher epoch means the peer restarted with a brand-new,
+      // randomized sequence space; the tracker must follow it, or the new
+      // stream looks like a flood of late arrivals.
+      applyHelloSequence(ctx, session, info, helloSequence, restarted, previousEpoch);
+      checkPathDictionary(ctx, session, info);
       return { info: info as Record<string, unknown>, restarted };
     }
     return null;
