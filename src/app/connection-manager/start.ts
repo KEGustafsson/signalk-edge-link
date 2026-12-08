@@ -121,8 +121,23 @@ function prepareConnectionList(
 
   const sanitized = connectionList.map((c) => sanitizeConnectionConfig(c) as ConnectionConfig);
 
+  // Runtime files live under instances/id_<connectionId>, so two started
+  // connections sharing a connectionId would read and write the same files.
+  // The first valid occurrence starts; later ones are registered invalid.
+  const firstIndexById = new Map<string, number>();
   const errors = sanitized.map((cfg, i) => {
-    const err = validateConnectionConfig(cfg, `connections[${i}].`);
+    let err = validateConnectionConfig(cfg, `connections[${i}].`);
+    const id = typeof cfg.connectionId === "string" ? cfg.connectionId.trim() : "";
+    if (!err && id) {
+      const first = firstIndexById.get(id);
+      if (first === undefined) {
+        firstIndexById.set(id, i);
+      } else {
+        err =
+          `connections[${i}].connectionId '${id}' duplicates connections[${first}]; ` +
+          "give it a unique connectionId";
+      }
+    }
     if (err) {
       ctx.app.error(`Connection ${i + 1} validation failed: ${err}`);
     }

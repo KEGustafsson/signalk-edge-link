@@ -202,6 +202,44 @@ describe("connection manager", () => {
     }
   });
 
+  test("a duplicate connectionId is registered invalid while the first starts", async () => {
+    const { createConnectionManager } = require("../../lib/app/connection-manager");
+    const manager = createConnectionManager({
+      app,
+      pluginId: "test",
+      setStatus: app.setPluginStatus,
+      setError: app.setPluginError
+    });
+    const client = (name, udpPort, connectionId) => ({
+      name,
+      connectionId,
+      serverType: "client",
+      udpPort,
+      udpAddress: "127.0.0.1",
+      secretKey: KEY,
+      protocolVersion: 3
+    });
+    try {
+      await manager.start({
+        connections: [client("a", 4594, "shared"), client("b", 4595, " shared ")]
+      });
+
+      const cause =
+        "Configuration error: connections[1].connectionId 'shared' duplicates connections[0]; " +
+        "give it a unique connectionId";
+      const a = manager.registry.get("a");
+      const b = manager.registry.get("b");
+      expect(a.state.isHealthy).toBe(true);
+      expect(a.state.runtimeDir).toBe(path.join(dataDir, "instances", "id_shared"));
+      expect(b.state.instanceStatus).toBe(cause);
+      expect(b.state.isHealthy).toBe(false);
+      expect(b.state.runtimeDir).toBeFalsy();
+      expect(app.setPluginStatus).toHaveBeenLastCalledWith(`1/2 active — b: ${cause}`);
+    } finally {
+      manager.stop();
+    }
+  });
+
   test("reloadRuntimeFile applies a saved runtime file without the watcher", async () => {
     const { createConnectionManager } = require("../../lib/app/connection-manager");
     const manager = createConnectionManager({
