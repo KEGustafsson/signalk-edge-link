@@ -410,6 +410,28 @@ describe("source elision in the send pipelines", () => {
     expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
   });
 
+  test("v2: a full-status request after a lost NAK makes the next update carry the source", async () => {
+    // Every NAK for the carrying packet is lost: the receiver abandons the gap
+    // and acknowledges past it, so the source is omitted until the receiver's
+    // FULL_STATUS_REQUEST for the abandoned gap arrives.
+    const pipe = createPipeline(2, "client", makeApp(), makeState(), createMetrics());
+    const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+    const { PacketBuilder } = require("../../lib/packet");
+    const request = new PacketBuilder({
+      protocolVersion: 3,
+      secretKey: SECRET
+    }).buildFullStatusRequestPacket({ secretKey: SECRET });
+
+    await send(withPath("navigation.speedOverGround")); // seq 0 carries the source
+    ackAll(pipe);
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(1)).not.toHaveProperty("source");
+
+    await pipe.handleControlPacket(request, { address: "127.0.0.1", port: 12345 });
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(2).source).toEqual(N2K_SOURCE);
+  });
+
   test("v2: a force-drained retransmit queue resends its sources", async () => {
     const state = makeState();
     state.options.reliability = { forceDrainAfterAckIdle: true, forceDrainAfterMs: 0 };

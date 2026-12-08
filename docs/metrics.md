@@ -79,7 +79,7 @@ Each table gives the JSON field (from `GET /metrics` unless stated) and the matc
 - `fullStatusCascadeFired` counts snapshot requests a proxy's client instance passed on to the clients behind it. It starts at zero, so check it after a known snapshot request: if it stays at zero then, the node terminates snapshot requests instead of passing them on.
 - Rising `naksSent` means the server sees sequence gaps in received DATA: a loss signal, which also occurs when both directions work. It does not by itself show one-way UDP.
 - `duplicatePackets > 0` is normal on unreliable links; duplicates are discarded.
-- `packetsAbandoned` / `abandonedSequences` above zero mean data was permanently lost: the window advanced past a gap the sender could no longer fill.
+- `packetsAbandoned` / `abandonedSequences` above zero mean data was permanently lost: the window advanced past a gap the sender could no longer fill. Each abandoned sequence also sends the client a `FULL_STATUS_REQUEST`, so the client replays its values (at most once per 10 s) and, on a proxy, passes the request on (`fullStatusCascadeFired`).
 - `rejectedControlPackets` rising on a client means control packets from a source other than `udpAddress` (or, with bonding, the primary and backup addresses) are dropped before parsing. On its own it does not prove ACKs are lost; if `queueDepth` also climbs and RTT stops updating, the server's replies are among them, so check `udpAddress` and the bonding addresses against the host the server replies from.
 
 ---

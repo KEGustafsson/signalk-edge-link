@@ -19,6 +19,7 @@ import { confirmHelloAcknowledged } from "./lifecycle";
 import { handleHelloAck, handleFleetData } from "./fleet";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
+import { resetSourceElision } from "../../../codec/source-elision";
 
 /**
  * Hostname -> the addresses it resolves to.
@@ -256,8 +257,11 @@ export async function handleControlPacket(
       // the server cannot expand (it drops them), and pathThrottle would
       // discard values it had already let through this interval. Both turn the
       // replay into a no-op for exactly the stable paths it exists to restore.
+      // The server also sends this when it gives up on a missing packet, which
+      // may have carried a structured source, so every source is sent again.
       resetValueDedupState(ctx.dedupState);
       resetPathThrottleState(ctx.throttleState);
+      resetSourceElision(ctx.state);
       invokeRequestHandler(ctx, mut.fullStatusRequestHandler, "FULL_STATUS_REQUEST");
     } else if (parsed.type === PacketType.HELLO_ACK) {
       handleHelloAck(ctx, parsed);

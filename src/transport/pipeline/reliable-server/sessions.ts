@@ -161,6 +161,7 @@ export function getOrCreateSession(
         app.debug(
           `[v2-server] gave up on seq ${sequence} from ${key} after ${ctx.nakTimeout}ms x max NAK rounds; advancing window`
         );
+        requestResyncAfterGap(ctx, session);
       }
     }),
     lastAckSeq: null,
@@ -350,6 +351,28 @@ export async function sendFullStatusRequest(
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
   await sendUDP(ctx, packet, { address: session.address, port: session.port });
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${session.key}`);
+}
+
+/**
+ * Ask the client to resend its state after a packet was given up on.
+ *
+ * The cumulative ACK moves past the lost packet, so the client cannot tell it
+ * from a delivered one when every NAK for it was lost. Whatever it carried (a
+ * structured source, a dedup baseline, a value) is missing here. A
+ * FULL_STATUS_REQUEST makes the client send every source again and replay its
+ * values (rate-limited on the client). Sent for every abandoned sequence, so a
+ * lost request is repeated by the next one.
+ */
+function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
+  const secretKey = ctx.state.options?.secretKey;
+  if (!secretKey) {
+    return;
+  }
+  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+    ctx.app.debug(
+      `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  });
 }
 
 /**

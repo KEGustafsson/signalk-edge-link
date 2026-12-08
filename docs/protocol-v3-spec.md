@@ -245,7 +245,18 @@ DATA) from a client arrives, or — independent of that option — when a
 value-dedup sentinel arrives for a path the session has no cached baseline
 for, which is the signature of a receiver that lost its dedup cache (server
 restart, session expiry/eviction) while the sender kept deduping; without the
-replay those paths would stay absent until their values actually changed. The client
+replay those paths would stay absent until their values actually changed.
+
+The server also sends it, independent of those options and of the
+once-per-session limit, each time it gives up on a missing DATA sequence
+after its NAK rounds. The cumulative ACK then moves past that sequence, so a
+client whose NAKs were all lost cannot tell the packet from a delivered one;
+the request tells it to send its state again. A lost request is repeated by
+the next abandoned sequence.
+
+On receipt the client clears its value-dedup and `pathThrottle` baselines and
+sends every structured `source` again on its next update, even when the
+replay itself is rate-limited. The client
 walks the current Signal K tree and replays every leaf as a synthetic
 delta through the normal DATA pipeline — so a server that lost in-flight
 state across a restart can rebuild it without waiting for the next live

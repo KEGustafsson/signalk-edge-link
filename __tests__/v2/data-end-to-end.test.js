@@ -237,6 +237,29 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
     expect(typesAfter.filter((t) => t === 0x08)).toHaveLength(1);
   });
 
+  test("an abandoned gap asks the client to resend its state", async () => {
+    // Regression: when every NAK for a packet is lost, the server gives up on
+    // it and the cumulative ACK moves past it, so the client treats it as
+    // delivered. Whatever it carried (a structured source, a dedup baseline) is
+    // missing on the server, so the server must ask for it again.
+    const { wire, client, server, serverState } = makeWiredPair();
+    for (const value of [1, 2, 3]) {
+      await client.sendDelta([sampleDelta(value)], secretKey, "127.0.0.1", 9200);
+    }
+    expect(wire.length).toBe(3);
+    const requests = () =>
+      serverState.socketUdp.send.mock.calls.filter((c) => c[0][3] === 0x08).length;
+
+    // Packet 1 is lost; the NAKs the server sends for it go nowhere.
+    await server.receivePacket(wire[0], secretKey, rinfo);
+    await server.receivePacket(wire[2], secretKey, rinfo);
+    expect(requests()).toBe(0);
+
+    // nakTimeout 10 ms × 5 NAK rounds, then the gap is abandoned.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(requests()).toBe(1);
+  });
+
   test("a server configured with a different key decodes nothing", async () => {
     const { wire, client } = makeWiredPair();
     await client.sendDelta([sampleDelta(9)], secretKey, "127.0.0.1", 9200);
