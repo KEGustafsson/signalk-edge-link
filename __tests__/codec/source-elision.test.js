@@ -23,6 +23,13 @@ const N2K_SOURCE = {
   deviceInstance: 0
 };
 
+/** A delta whose update is timestamped `second` seconds into 2026. */
+function at(source, second) {
+  const d = delta(source);
+  d.updates[0].timestamp = `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+  return d;
+}
+
 function delta(source = N2K_SOURCE, $source = "n2k-gateway.3", context = "vessels.self") {
   const update = {
     $source,
@@ -60,17 +67,17 @@ describe("elideRepeatedSources", () => {
     elideRepeatedSources(delta(), state, 0);
 
     const changed = { ...N2K_SOURCE, deviceInstance: 1 };
-    expect(elideRepeatedSources(delta(changed), state, 10).updates[0].source).toEqual(changed);
-    expect(elideRepeatedSources(delta(changed), state, 20).updates[0].source).toBeUndefined();
+    expect(elideRepeatedSources(at(changed, 1), state, 10).updates[0].source).toEqual(changed);
+    expect(elideRepeatedSources(at(changed, 2), state, 20).updates[0].source).toBeUndefined();
 
     const later = 20 + SOURCE_RESEND_INTERVAL_MS;
-    expect(elideRepeatedSources(delta(changed), state, later).updates[0].source).toEqual(changed);
+    expect(elideRepeatedSources(at(changed, 3), state, later).updates[0].source).toEqual(changed);
     expect(
-      elideRepeatedSources(delta(changed), state, later + 1).updates[0].source
+      elideRepeatedSources(at(changed, 4), state, later + 1).updates[0].source
     ).toBeUndefined();
 
     resetSourceElision(owner);
-    expect(elideRepeatedSources(delta(changed), state, later + 2).updates[0].source).toEqual(
+    expect(elideRepeatedSources(at(changed, 5), state, later + 2).updates[0].source).toEqual(
       changed
     );
   });
@@ -79,11 +86,6 @@ describe("elideRepeatedSources", () => {
     const state = createSourceElisionState();
     const a = { ...N2K_SOURCE, pgn: 129025 };
     const b = { ...N2K_SOURCE, pgn: 129026 };
-    const at = (source, second) => {
-      const d = delta(source);
-      d.updates[0].timestamp = `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
-      return d;
-    };
 
     expect(elideRepeatedSources(at(a, 10), state, 0).updates[0].source).toEqual(a);
     // B is older than the retained A, so the receiver keeps A.
@@ -99,11 +101,6 @@ describe("elideRepeatedSources", () => {
     const state = sourceElisionStateFor(owner);
     const a = { ...N2K_SOURCE, pgn: 129025 };
     const b = { ...N2K_SOURCE, pgn: 129026 };
-    const at = (source, second) => {
-      const d = delta(source);
-      d.updates[0].timestamp = `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
-      return d;
-    };
 
     expect(elideRepeatedSources(at(b, 20), state, 0).updates[0].source).toEqual(b);
     resetSourceElision(owner);
@@ -124,12 +121,45 @@ describe("elideRepeatedSources", () => {
       return d;
     };
 
-    expect(elideRepeatedSources(delta(a), state, 0).updates[0].source).toEqual(a);
-    expect(elideRepeatedSources(untimed(b), state, 1).updates[0].source).toEqual(b);
-    expect(elideRepeatedSources(untimed(b), state, 2).updates[0].source).toBeUndefined();
-    // Any timestamped source replaces one retained without a timestamp.
-    expect(elideRepeatedSources(delta(a), state, 3).updates[0].source).toEqual(a);
-    expect(elideRepeatedSources(delta(a), state, 4).updates[0].source).toBeUndefined();
+    expect(elideRepeatedSources(untimed(b), state, 0).updates[0].source).toEqual(b);
+    expect(elideRepeatedSources(untimed(b), state, 1).updates[0].source).toBeUndefined();
+    // A timestamped source replaces it, but a delayed untimed B would replace
+    // A again, so A is always sent from now on.
+    expect(elideRepeatedSources(at(a, 3), state, 2).updates[0].source).toEqual(a);
+    expect(elideRepeatedSources(at(a, 4), state, 3).updates[0].source).toEqual(a);
+    expect(elideRepeatedSources(untimed(b), state, 4).updates[0].source).toEqual(b);
+    expect(elideRepeatedSources(untimed(b), state, 5).updates[0].source).toEqual(b);
+  });
+
+  test("after a change at an equal timestamp, sends the source until a later one carries it", () => {
+    const state = createSourceElisionState();
+    const a = { ...N2K_SOURCE, pgn: 129025 };
+    const b = { ...N2K_SOURCE, pgn: 129026 };
+
+    expect(elideRepeatedSources(at(a, 10), state, 0).updates[0].source).toEqual(a);
+    expect(elideRepeatedSources(at(b, 10), state, 1).updates[0].source).toEqual(b);
+    // The receiver retains A or B depending on which packet it took first.
+    expect(elideRepeatedSources(at(b, 10), state, 2).updates[0].source).toEqual(b);
+    expect(elideRepeatedSources(at(b, 11), state, 3).updates[0].source).toEqual(b);
+    // B at 11 is retained whatever the order.
+    expect(elideRepeatedSources(at(b, 12), state, 4).updates[0].source).toBeUndefined();
+  });
+
+  test("a reordered equal-timestamp change does not leave the receiver on the old source", () => {
+    const { createSourceRegistry } = require("../../lib/source-replication");
+    const state = createSourceElisionState();
+    const a = { ...N2K_SOURCE, pgn: 129025 };
+    const b = { ...N2K_SOURCE, pgn: 129026 };
+    const sent = [at(a, 10), at(b, 10), at(b, 10)].map((d, i) => elideRepeatedSources(d, state, i));
+
+    // The reliable receiver accepts packets out of order while filling a gap.
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    for (const i of [1, 0, 2]) {
+      registry.upsertFromDelta(sent[i], "client-a");
+    }
+
+    const record = registry.snapshot().sources.find((r) => r.raw.$source === "n2k-gateway.3");
+    expect(record.raw.source).toEqual(b);
   });
 
   test("a source too long to be remembered is always sent", () => {

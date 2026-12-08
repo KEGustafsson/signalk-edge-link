@@ -13,6 +13,13 @@
  * and replaces it only with a source whose update timestamp is not older
  * (an update without a timestamp always replaces it), so the sender tracks
  * the source the receiver retains under that rule, not the last one it sent.
+ * The receiver applies the rule in arrival order, and the reliable receiver
+ * accepts packets out of order while it fills a gap. When the source changes
+ * between two updates whose order decides the outcome (equal timestamps, or
+ * either without one), the sender does not know which one the receiver
+ * retains, so it keeps sending the source until an update with a later
+ * timestamp than both carries it; after a change involving an update without
+ * a timestamp, it always sends it.
  *
  * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
  * their `source`: the receiver derives the dispatch key from it in that case.
@@ -34,10 +41,22 @@ export const SOURCE_RESEND_INTERVAL_MS = 60_000;
 /** Bound on remembered (context, `$source`) pairs per connection. */
 export const SOURCE_ELISION_MAX_ENTRIES = 4096;
 
+export interface SourceElisionEntry {
+  /** The source the receiver retains, as JSON. */
+  repr: string;
+  /** The timestamp it retains it with (-Infinity: none). */
+  tsMs: number;
+  /** When it was last sent (-Infinity: send it again). */
+  atMs: number;
+  /** When set, the source is omitted only once it is retained with a later
+   *  timestamp than this: up to this timestamp the receiver may retain a
+   *  different source, depending on arrival order. */
+  ambiguousUpToMs?: number;
+}
+
 export interface SourceElisionState {
-  /** Per (context, `$source`): the source the receiver retains, the
-   *  timestamp it retains it with (-Infinity: none), and when it was sent. */
-  sent: Map<string, { repr: string; tsMs: number; atMs: number }>;
+  /** Per (context, `$source`). */
+  sent: Map<string, SourceElisionEntry>;
 }
 
 export function createSourceElisionState(): SourceElisionState {
@@ -89,6 +108,46 @@ function updateTimestampMs(update: DeltaUpdate): number {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
+/** The timestamp up to which the receiver's retained source depends on
+ *  arrival order once `repr` at `tsMs` replaces `last`. A change between
+ *  updates with equal timestamps makes it ambiguous up to that timestamp; a
+ *  change involving an update without one makes it ambiguous for good, since
+ *  a delayed untimed update replaces any source. */
+function nextAmbiguity(
+  last: SourceElisionEntry | undefined,
+  repr: string,
+  tsMs: number
+): number | undefined {
+  if (!last) return undefined;
+  const previous = last.ambiguousUpToMs;
+  if (last.repr === repr) return previous;
+  if (tsMs === -Infinity || last.tsMs === -Infinity) return Infinity;
+  if (tsMs === last.tsMs) return Math.max(previous ?? -Infinity, tsMs);
+  return previous;
+}
+
+/** The entry once the receiver retains `repr` at `tsMs`, sent at `nowMs`. */
+function retainedEntry(
+  last: SourceElisionEntry | undefined,
+  repr: string,
+  tsMs: number,
+  nowMs: number
+): SourceElisionEntry {
+  const entry: SourceElisionEntry = { repr, tsMs, atMs: nowMs };
+  const ambiguousUpToMs = nextAmbiguity(last, repr, tsMs);
+  if (ambiguousUpToMs !== undefined) entry.ambiguousUpToMs = ambiguousUpToMs;
+  return entry;
+}
+
+/** Whether the receiver is known to retain `repr` and was sent it recently. */
+function mayOmit(last: SourceElisionEntry, repr: string, nowMs: number): boolean {
+  return (
+    last.repr === repr &&
+    nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS &&
+    (last.ambiguousUpToMs === undefined || last.tsMs > last.ambiguousUpToMs)
+  );
+}
+
 /** Returns the update with `source` removed when it may be omitted. */
 function elideUpdate(
   context: string,
@@ -109,7 +168,7 @@ function elideUpdate(
     return update;
   }
   const last = state.sent.get(key);
-  if (last && last.repr === repr && nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS) {
+  if (last && mayOmit(last, repr, nowMs)) {
     const { source: _omitted, ...rest } = update;
     return rest as DeltaUpdate;
   }
@@ -120,7 +179,7 @@ function elideUpdate(
     return update;
   }
   state.sent.delete(key);
-  state.sent.set(key, { repr, tsMs, atMs: nowMs });
+  state.sent.set(key, retainedEntry(last, repr, tsMs, nowMs));
   if (state.sent.size > SOURCE_ELISION_MAX_ENTRIES) {
     const oldest = state.sent.keys().next();
     if (!oldest.done) state.sent.delete(oldest.value);
