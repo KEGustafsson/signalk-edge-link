@@ -274,7 +274,7 @@ Which Signal K paths are sent, and metadata streaming.
 
 ### sentence_filter.json
 
-Drops deltas from the listed NMEA 0183 sentence types before sending.
+Client connections drop updates whose `source.sentence` is one of the listed NMEA 0183 sentence types before sending. Updates without a structured `source` (only `$source`, which names the talker but not the sentence) and non-NMEA 0183 updates are not affected. Dropped updates are counted in a debug log line at most every 10 s.
 
 ```json
 { "excludedSentences": ["GSV", "GSA", "VTG", "GLL"] }

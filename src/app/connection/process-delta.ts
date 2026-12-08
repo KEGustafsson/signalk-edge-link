@@ -126,7 +126,68 @@ function maybeFlush(ctx: ConnectionContext): void {
   });
 }
 
-/** Process a single inbound delta through the outbound send pipeline. */
+/** Upper-cased lookup set per `state.excludedSentences` array. The watcher
+ *  replaces the array on every reload, so keying by reference picks up a new
+ *  filter without a separate invalidation hook. */
+const EXCLUDED_SENTENCE_SETS = new WeakMap<readonly string[], Set<string>>();
+
+function excludedSentenceSet(list: readonly string[]): Set<string> {
+  let set = EXCLUDED_SENTENCE_SETS.get(list);
+  if (!set) {
+    // The initial file load stores entries as written; the reload handler
+    // upper-cases them. Normalise here so matching is case-insensitive either way.
+    set = new Set(list.map((s) => String(s).trim().toUpperCase()).filter((s) => s.length > 0));
+    EXCLUDED_SENTENCE_SETS.set(list, set);
+  }
+  return set;
+}
+
+/** Drop counts awaiting the next throttled debug line, per connection. */
+const SENTENCE_DROP_LOG = new WeakMap<ConnectionContext, { pending: number; lastLogAt: number }>();
+const SENTENCE_DROP_LOG_INTERVAL_MS = 10_000;
+
+function logSentenceDrops(ctx: ConnectionContext, dropped: number, now: number): void {
+  let entry = SENTENCE_DROP_LOG.get(ctx);
+  if (!entry) {
+    entry = { pending: 0, lastLogAt: 0 };
+    SENTENCE_DROP_LOG.set(ctx, entry);
+  }
+  entry.pending += dropped;
+  if (now - entry.lastLogAt < SENTENCE_DROP_LOG_INTERVAL_MS) return;
+  ctx.app.debug(
+    `[${ctx.instanceId}] Sentence filter dropped ${entry.pending} update(s) ` +
+      `(excluded: ${ctx.state.excludedSentences.join(", ")})`
+  );
+  entry.pending = 0;
+  entry.lastLogAt = now;
+}
+
+/**
+ * Remove updates whose NMEA 0183 `source.sentence` is listed in
+ * sentence_filter.json. Only the structured `source` object names the
+ * sentence; `$source` is `label.talker` and cannot be matched. Returns the
+ * input when nothing matches, null when every update is dropped.
+ */
+export function applySentenceFilter(ctx: ConnectionContext, delta: Delta): Delta | null {
+  const list = ctx.state.excludedSentences;
+  if (!Array.isArray(list) || list.length === 0 || !Array.isArray(delta.updates)) {
+    return delta;
+  }
+  const excluded = excludedSentenceSet(list);
+  if (excluded.size === 0) return delta;
+  let kept: Delta["updates"] | null = null;
+  for (let i = 0; i < delta.updates.length; i++) {
+    const update = delta.updates[i];
+    const sentence = (update?.source as { sentence?: unknown } | undefined)?.sentence;
+    const drop = typeof sentence === "string" && excluded.has(sentence.trim().toUpperCase());
+    if (drop && kept === null) kept = delta.updates.slice(0, i);
+    else if (!drop && kept !== null) kept.push(update);
+  }
+  if (kept === null) return delta;
+  logSentenceDrops(ctx, delta.updates.length - kept.length, Date.now());
+  return kept.length === 0 ? null : { ...delta, updates: kept };
+}
+
 /**
  * The vessel's own context URN, resolved once per app instance.
  *
@@ -153,6 +214,21 @@ function cachedSelfContext(app: SignalKApp): string | null {
   return resolved;
 }
 
+/** Buffer a delta that passed every filter and flush when a batch is ready. */
+function enqueueOutbound(ctx: ConnectionContext, outboundDelta: Delta): void {
+  const { state, metrics } = ctx;
+  enforceBufferCap(ctx);
+
+  state.deltas.push(outboundDelta);
+  if (state.deltas.length > (metrics.deltasBufferHighWaterMark || 0)) {
+    metrics.deltasBufferHighWaterMark = state.deltas.length;
+  }
+  ctx.scheduleReportOutputMessages();
+
+  maybeFlush(ctx);
+}
+
+/** Process a single inbound delta through the outbound send pipeline. */
 export function processDelta(ctx: ConnectionContext, delta: Delta): void {
   const { state, metrics, options, appProxy, services } = ctx;
   metrics.processDeltaCalls = (metrics.processDeltaCalls || 0) + 1;
@@ -172,6 +248,10 @@ export function processDelta(ctx: ConnectionContext, delta: Delta): void {
     return;
   }
 
+  const filtered = applySentenceFilter(ctx, delta);
+  if (!filtered) return;
+  delta = filtered;
+
   if (state.metaConfig?.enabled) {
     const liveMeta = extractLiveMeta(delta, state.metaConfig, cachedSelfContext(appProxy));
     if (liveMeta.length > 0) services.enqueueMetaDiff(liveMeta);
@@ -185,13 +265,5 @@ export function processDelta(ctx: ConnectionContext, delta: Delta): void {
   const now = Date.now();
   if (suppressDuplicate(ctx, outboundDelta, now)) return;
 
-  enforceBufferCap(ctx);
-
-  state.deltas.push(outboundDelta);
-  if (state.deltas.length > (metrics.deltasBufferHighWaterMark || 0)) {
-    metrics.deltasBufferHighWaterMark = state.deltas.length;
-  }
-  ctx.scheduleReportOutputMessages();
-
-  maybeFlush(ctx);
+  enqueueOutbound(ctx, outboundDelta);
 }
