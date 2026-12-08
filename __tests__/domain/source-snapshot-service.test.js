@@ -195,6 +195,26 @@ describe("domain/source-snapshot-service", () => {
       service.replayValuesSnapshot("socket recovery");
       expect(elision.sent.get("k")).toEqual({ repr: "{}", tsMs: 5, atMs: -Infinity });
     });
+
+    test.each([
+      ["the snapshot is empty", () => collectValuesSnapshot.mockReturnValue([])],
+      [
+        "collecting fails",
+        () =>
+          collectValuesSnapshot.mockImplementation(() => {
+            throw new Error("tree unavailable");
+          })
+      ]
+    ])("marks sent structured sources for resend when %s", (_label, arrange) => {
+      arrange();
+      const state = makeState({ processDelta: jest.fn() });
+      const { service } = makeService({ state });
+      const elision = sourceElisionStateFor(state);
+      elision.sent.set("k", { repr: "{}", tsMs: 5, atMs: 0 });
+
+      service.replayValuesSnapshot("socket recovery");
+      expect(elision.sent.get("k")).toEqual({ repr: "{}", tsMs: 5, atMs: -Infinity });
+    });
   });
 
   describe("restartSourceSnapshotTimer", () => {

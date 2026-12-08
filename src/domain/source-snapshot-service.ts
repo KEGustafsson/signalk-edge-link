@@ -167,6 +167,11 @@ function replayValuesSnapshot(ctx: SnapshotServiceContext, reason: string): void
   if (state.stopped || !state.readyToSend || !state.processDelta) {
     return;
   }
+  // Replays run where the receiver may have restarted (subscribe, socket
+  // recovery, FULL_STATUS_REQUEST): send every structured source again, even
+  // when there is nothing to replay or collecting fails, so the next live
+  // update carries its source.
+  resetSourceElision(state);
   let snapshot: Delta[];
   try {
     snapshot = collectValuesSnapshot(appProxy);
@@ -178,9 +183,6 @@ function replayValuesSnapshot(ctx: SnapshotServiceContext, reason: string): void
   if (snapshot.length === 0) {
     return;
   }
-  // Replays run where the receiver may have restarted (subscribe, socket
-  // recovery, FULL_STATUS_REQUEST): send every structured source again.
-  resetSourceElision(state);
   app.debug(`[${instanceId}] Replaying ${snapshot.length} value-snapshot delta(s) (${reason})`);
   recordSnapshotReplay(ctx, reason, snapshot.length);
   // Chunk via setImmediate so a hundred-leaf snapshot can't fill
