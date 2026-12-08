@@ -1,0 +1,263 @@
+"use strict";
+
+/**
+ * Fleet regressions: values of a dropped FLEET_DATA are resent (F10), budget
+ * and snapshot costs are bounded (I9), FLEET_ACK reports packets received
+ * behind a gap (I7), and a client does not learn its own uplink back (F11).
+ */
+
+const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
+const fleet = require("../../lib/transport/pipeline/reliable-server/fleet");
+const {
+  fleetTick,
+  startFleet,
+  stopFleet
+} = require("../../lib/transport/pipeline/reliable-server/fleet-sender");
+const {
+  handleFleetAck,
+  retransmitStale
+} = require("../../lib/transport/pipeline/reliable-server/fleet-recovery");
+const fleetPayload = require("../../lib/codec/fleet-payload");
+const valuesSnapshot = require("../../lib/codec/values-snapshot");
+const {
+  dispatchFleetDeltas
+} = require("../../lib/transport/pipeline/reliable-client/fleet-dispatch");
+const { LearnedContexts } = require("../../lib/transport/pipeline/reliable-client/fleet-learned");
+const { processDelta } = require("../../lib/app/connection/process-delta");
+const { PacketBuilder } = require("../../lib/packet");
+const createMetrics = require("../../lib/metrics");
+const { FLEET_RETRANSMIT_QUEUE_SIZE } = require("../../lib/constants");
+
+const SECRET = "12345678901234567890123456789012";
+const MEMBER = "vessels.urn:mrn:imo:mmsi:230000001";
+const OTHER = "vessels.urn:mrn:imo:mmsi:230000002";
+
+function makeCtx(fleetSharing = { enabled: true, scope: "all", includeServerVessel: true }) {
+  const app = {
+    debug: jest.fn(),
+    error: jest.fn(),
+    handleMessage: jest.fn(),
+    getSelfPath: (p) => (p === "mmsi" ? "999000999" : undefined),
+    signalk: { retrieve: () => ({}) }
+  };
+  const sent = [];
+  const state = {
+    instanceId: "hub",
+    options: { secretKey: SECRET, protocolVersion: 3, reliability: {}, fleetSharing },
+    socketUdp: {
+      send: jest.fn((pkt, port, address, cb) => {
+        sent.push({ pkt: Buffer.from(pkt), port, address });
+        if (cb) cb(null);
+      })
+    }
+  };
+  const ctx = createServerContext({ app, state, metricsApi: createMetrics() });
+  ctx.sent = sent;
+  return ctx;
+}
+
+function addMember(ctx, port, self) {
+  const key = `10.0.0.1:${port}`;
+  const session = {
+    key,
+    address: "10.0.0.1",
+    port,
+    lastPacketTime: Date.now(),
+    fleet: fleet.createSessionState(ctx, { self, nonce: "00" })
+  };
+  ctx.clientSessions.set(key, session);
+  ctx.fleet.members.set(self, key);
+  return session;
+}
+
+const sogDelta = (context, value, $source = "n2k.115") => ({
+  context,
+  updates: [
+    {
+      $source,
+      timestamp: new Date().toISOString(),
+      values: [{ path: "navigation.speedOverGround", value }]
+    }
+  ]
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe("F10: lost fleet values are resent", () => {
+  test("a FLEET_DATA dropped from the retransmit queue makes a snapshot due", () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    const queue = session.fleet.retransmitQueue;
+    for (let seq = 0; seq <= FLEET_RETRANSMIT_QUEUE_SIZE; seq++) {
+      queue.add(seq, Buffer.alloc(10));
+    }
+    expect(ctx.metrics.fleet.packetsAbandoned).toBeGreaterThan(0);
+    expect(session.fleet.snapshotDue).toBe(true);
+    // A snapshot for this session only; the others already have its values.
+    expect(session.fleet.fanOutDue).toBe(false);
+  });
+
+  test("restarting fleet after a stop owes kept sessions a snapshot", () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    startFleet(ctx);
+    stopFleet(ctx);
+    session.fleet.snapshotDue = false;
+    startFleet(ctx);
+    expect(session.fleet.snapshotDue).toBe(true);
+    stopFleet(ctx);
+  });
+});
+
+describe("I9: bounded fleet sender work", () => {
+  test("no packet is encoded while the bucket does not cover the last deferred one", async () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 1));
+    expect(session.fleet.pending.size).toBe(1);
+    session.fleet.confirmed = true;
+    session.fleet.tokens = 600;
+    session.fleet.lastRefillAt = Date.now();
+    session.fleet.deferredBytes = 1400;
+    const encode = jest.spyOn(fleetPayload, "encodeFleetPayload");
+    await fleetTick(ctx);
+    expect(encode).not.toHaveBeenCalled();
+    expect(session.fleet.pending.size).toBe(1);
+  });
+
+  test("the pending queue is capped, dropping the longest-waiting value", () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    for (let i = 0; i < fleet.FLEET_MAX_PENDING_VALUES; i++) {
+      session.fleet.pending.set(`k${i}`, {});
+    }
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 1));
+    expect(session.fleet.pending.size).toBe(fleet.FLEET_MAX_PENDING_VALUES);
+    expect(session.fleet.pending.has("k0")).toBe(false);
+  });
+
+  test("joins close together share one tree walk and still get newer values", () => {
+    const ctx = makeCtx();
+    const walk = jest
+      .spyOn(valuesSnapshot, "collectValuesSnapshot")
+      .mockReturnValue([sogDelta(OTHER, 1)]);
+    const a = addMember(ctx, 1000, MEMBER);
+    fleet.queueJoinSnapshots(ctx, a, MEMBER);
+    // A value changes between the two joins.
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 2));
+    const b = addMember(ctx, 2000, "vessels.urn:mrn:imo:mmsi:230000003");
+    fleet.queueJoinSnapshots(ctx, b, b.fleet.self);
+    expect(walk).toHaveBeenCalledTimes(1);
+    const values = [...b.fleet.pending.values()].filter((v) => v.context === OTHER);
+    expect(values.map((v) => v.value)).toEqual([2]);
+  });
+});
+
+describe("I7: selective FLEET_ACK", () => {
+  test("packets reported received behind a gap are not retransmitted on timeout", async () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    const queue = session.fleet.retransmitQueue;
+    for (let seq = 0; seq < 4; seq++) {
+      queue.add(seq, Buffer.from([seq]));
+    }
+    // Cumulative 0; 2 and 3 received (bits 1 and 2 = sequences 2 and 3).
+    const ack = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET }).buildFleetAckPacket(
+      session.fleet.stream,
+      0,
+      { received: (1 << 1) | (1 << 2) }
+    );
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), {
+      address: "10.0.0.1",
+      port: 1000
+    });
+    session.fleet.tokens = 1e6;
+    ctx.sent.length = 0;
+    await retransmitStale(ctx, session, Date.now() + 5000);
+    expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
+  });
+
+  test("the client's FLEET_ACK carries the received bitmap", async () => {
+    const harness = require("../helpers/fleet-harness");
+    const hub = harness.makeHub({ enabled: true, batchIntervalMs: 100 });
+    const a = harness.makeClient("230000001", 40001);
+    try {
+      await a.client.sendHello(harness.HUB_ADDR, harness.HUB_PORT);
+      await harness.deliverToHub(hub, a);
+      await harness.deliverToClient(hub, a);
+      const parser = new (require("../../lib/packet").PacketParser)({
+        secretKey: SECRET
+      });
+      const acks = a.toHub
+        .map((pkt) => parser.parseHeader(pkt, { secretKey: SECRET }))
+        .filter((p) => p.type === 0x0b);
+      expect(acks.length).toBeGreaterThan(0);
+      expect(acks[0].payload.length).toBe(12);
+    } finally {
+      hub.server.stop();
+      a.client.stop();
+    }
+  });
+
+  test("the builder appends the received bitmap only when given", () => {
+    const b = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+    const plain = b.buildFleetAckPacket(7, 5);
+    const sack = b.buildFleetAckPacket(7, 5, { received: 0x6 });
+    expect(sack.length - plain.length).toBe(4);
+    expect(sack.readUInt32BE(15 + 8)).toBe(0x6);
+  });
+});
+
+describe("F11: own uplink coming back over the fleet channel", () => {
+  function runtime(learned) {
+    return {
+      self: MEMBER,
+      pathFilter: null,
+      appliedTimes: new Map(),
+      learnedContexts: learned
+    };
+  }
+
+  test("an update with a context and $source this client uplinked is dropped, not learned", () => {
+    const learned = new LearnedContexts(null);
+    const now = Date.now();
+    learned.noteUplink("vessels.urn:mrn:imo:mmsi:244000001", "ais.local", now);
+    const ctx = {
+      app: { handleMessage: jest.fn(), debug: jest.fn() },
+      metricsApi: { metrics: {} }
+    };
+
+    dispatchFleetDeltas(ctx, runtime(learned), [
+      sogDelta("vessels.urn:mrn:imo:mmsi:244000001", 3, "ais.local"),
+      sogDelta(OTHER, 4, "n2k.115")
+    ]);
+    expect(learned.has("vessels.urn:mrn:imo:mmsi:244000001")).toBe(false);
+    expect(learned.has(OTHER)).toBe(true);
+    expect(ctx.metricsApi.metrics.fleet.ownUplinkDrops).toBe(1);
+    expect(ctx.app.handleMessage).toHaveBeenCalledTimes(1);
+  });
+
+  test("the uplink records the (context, $source) pairs it sends", () => {
+    const learned = new LearnedContexts(null);
+    const app = { debug: jest.fn(), error: jest.fn() };
+    const ctx = {
+      state: { readyToSend: true, subscribing: false, deltas: [], fleetLearnedContexts: learned },
+      metrics: createMetrics().metrics,
+      options: {},
+      appProxy: app,
+      app,
+      instanceId: "a",
+      services: { enqueueMetaDiff: jest.fn(), flushDeltaBatch: jest.fn(() => Promise.resolve()) },
+      recordError: jest.fn(),
+      scheduleReportOutputMessages: jest.fn(),
+      recentOutboundDeltas: new Map(),
+      cleanupDedupeMap: jest.fn()
+    };
+    processDelta(ctx, sogDelta("vessels.urn:mrn:imo:mmsi:244000001", 3, "ais.local"));
+    expect(
+      learned.uplinkedRecently("vessels.urn:mrn:imo:mmsi:244000001", "ais.local", Date.now())
+    ).toBe(true);
+  });
+});

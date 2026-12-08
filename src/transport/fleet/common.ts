@@ -98,6 +98,7 @@ export function ensureFleetMetrics(metrics: Metrics): FleetMetrics {
       metaReceived: 0,
       contextsKnown: 0,
       loopDrops: 0,
+      ownUplinkDrops: 0,
       duplicatePackets: 0,
       staleValues: 0,
       rejectedPackets: 0,

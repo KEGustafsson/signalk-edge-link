@@ -709,15 +709,17 @@ Server → Client. Always authenticated with the 16-byte HMAC tag over header by
 Control packets, Client → Server, HMAC-authenticated (§5), epoch-bound under `epochBoundAuth`.
 
 ```text
-FLEET_ACK: [stream uint32 BE][cumulative seq uint32 BE] ... [HMAC 16]
+FLEET_ACK: [stream uint32 BE][cumulative seq uint32 BE][received uint32 BE, optional] ... [HMAC 16]
 FLEET_NAK: [stream uint32 BE][missing seq uint32 BE] × n   [HMAC 16]   (n ≤ 64)
 ```
 
 Receivers ignore bytes after the defined fields in FLEET_ACK so later versions can append fields. The server ignores either packet when the stream is not the session's current stream.
 
+`received` (bytes 8-11, added after 4.4.0) is a selective acknowledgement: bit `i` (value `1 << i`) set means sequence `cumulative + 1 + i` was received, for `i` = 0-31. Bit 0 is always clear, since `cumulative + 1` is the first sequence not received. A client sends only sequences it received, never ones it gave up on. The server keeps the bitmap of the newest FLEET_ACK per session (an ACK whose cumulative sequence is behind the stored one does not replace it) and neither retransmits on timeout nor counts as lost a packet the bitmap reports; such a packet stays queued until the cumulative sequence covers it. A server that predates the field reads the first 8 bytes and retransmits as before; a client that predates it sends 8 bytes and the server retransmits as before.
+
 The client sends FLEET_ACK at most every 200 ms while FLEET_DATA arrives. It sends FLEET_NAK for a gap every `nakTimeout` (default 100 ms) until the gap fills or 8 s pass: `maxNakRounds` is raised as far as needed to cover 8 s. That outlasts the server's recovery, so the cumulative FLEET_ACK does not move past a packet the server can still deliver. The replay window, not the NAK schedule, decides what is new: a packet it has not seen is applied whenever it arrives, and per-path timestamps keep its older values from replacing newer ones (§15.7).
 
-The server retransmits on FLEET_NAK, and retransmits any packet still unacknowledged after 2 s, at most 3 times per packet. A NAK for a packet retransmitted less than 1 s ago is not answered again; the client's repeats would otherwise spend all 3 retransmits within one round trip, inside the same burst of loss.
+The server retransmits on FLEET_NAK, and retransmits any packet still unacknowledged after 2 s and not reported in `received`, at most 3 times per packet. When a packet leaves the queue unacknowledged (retransmits spent, or queue overflow), the server owes the session a snapshot of the in-scope values (§15.6), so a value that does not change again still reaches the client. A NAK for a packet retransmitted less than 1 s ago is not answered again; the client's repeats would otherwise spend all 3 retransmits within one round trip, inside the same burst of loss.
 
 ### 15.6 What the server sends
 
@@ -730,7 +732,9 @@ For an accepted session `s` the server sends a context `C` when all of these hol
 
 Values are coalesced per `(context, $source, path)` between flushes (`batchIntervalMs`, default 1000 ms): only the newest value is sent. Each session has a token bucket that fills at `min(server maxBytesPerSec, client maxBytesPerSec) × rate factor` (§15.9) and holds one second of that rate, at least 1400 bytes. Every FLEET_DATA send, first or retransmitted, goes out only when the bucket covers its size; otherwise pending values wait for a later flush and newer values replace them. A packet larger than the bucket can never be covered, so it goes out once the bucket is full and its full size is then charged, leaving the bucket in debt (§15.10).
 
-Whenever a session starts a new fleet stream (first fleet HELLO, a client restart, or a session re-created after a server restart), the server sends a snapshot of the in-scope values from its Signal K tree. A snapshot that falls inside the 10 s limit is deferred, not dropped: the server sends it once the limit has passed, to whichever stream the session then has. When a session joins the fleet, the server also queues that vessel's current values for every other accepted session.
+Whenever a session starts a new fleet stream (first fleet HELLO, a client restart, or a session re-created after a server restart), the server sends a snapshot of the in-scope values from its Signal K tree. It also sends one after a FLEET_DATA left its retransmit queue unacknowledged (§15.5) and, to every session that kept its stream, after fleet sharing restarts on the server (socket recovery), since live values were not collected in between. A snapshot that falls inside the 10 s limit is deferred, not dropped: the server sends it once the limit has passed, to whichever stream the session then has. When a session joins the fleet, the server also queues that vessel's current values for every other accepted session. Joins within 3 s share one walk of the tree; the live deltas seen since that walk are queued after it, so a shared snapshot carries no value older than the tree's current one.
+
+At most 20000 values wait per session; when a new key arrives at the limit, the longest-waiting value is dropped. A FLEET_DATA deferred because the bucket did not cover it is remembered by size, and no new packet is encoded until the bucket covers that size.
 
 ### 15.7 Identity and loop rules
 
@@ -740,6 +744,7 @@ Whenever a session starts a new fleet stream (first fleet HELLO, a client restar
 - **The server's own vessel is not a member.** A HELLO declaring the server's own vessel context is refused (`fleet.identityRejected`); otherwise a member could make that vessel shareable while `includeServerVessel` is `false`. With `includeServerVessel` `true`, HELLOs are accepted while the server cannot yet resolve its own vessel ID; once it resolves, a member already declaring that vessel leaves the fleet and is counted the same way, so the hub's vessel enters the fleet only from the hub. Refusing a claim affects fleet membership only: the session's uplink is then handled like that of any client without fleet sharing, as before the feature, so origin authority covers members' vessels, not the server's own.
 - **Origin authority on the server.** While fleet sharing is enabled, the server drops uplink DATA deltas and METADATA entries from session `X` whose context is the declared `self` of another accepted session (`fleet.originDrops`). Vessel B's data and metadata enter the hub only from B.
 - **No echo on the client.** The client records every context it received in FLEET_DATA and drops those contexts from its own uplink (`fleet.loopDrops`), live deltas and the values snapshot replayed after a restart alike. Its periodic metadata snapshot leaves them out as well. Its own `self` is never recorded. This holds with `subscription.json` `context: "*"`.
+- **Own uplink is not learned back.** The client also remembers, in memory, each `(context, $source)` it uplinked in the last 10 minutes. A FLEET_DATA update with that context and `$source` is its own data coming back, for example an AIS target in the join snapshot of a hub that restarted and forgot which member relays it (§15.6). The client drops such updates without recording the context (`fleet.ownUplinkDrops`); updates of the same context from other sources are applied and recorded as before.
 - **The record survives restarts.** The local Signal K tree keeps fleet vessels after a socket recovery or a plugin restart, so the recorded set is carried over to the next pipeline of the same connection and saved to `instances/<id>/fleet-learned.json` in the plugin data directory, at most once a minute and when the connection stops. A context not received for 24 h is forgotten, and the set keeps at most 10000 contexts, dropping the least recently received first. A missing or unreadable file starts an empty set.
 
 ### 15.8 Metadata
@@ -756,28 +761,31 @@ The server keeps a rate factor per session, starting at 1. A FLEET_DATA counted 
 
 ### 15.10 Limits
 
-| Constant                                    | Value                                    | Where  |
-| ------------------------------------------- | ---------------------------------------- | ------ |
-| HELLO_ACK keepalive after idle              | 20 s                                     | Server |
-| Client re-HELLO after no fleet packet       | 60 s                                     | Client |
-| Join snapshot minimum interval              | 10 s                                     | Server |
-| Retransmit unacknowledged FLEET_DATA        | 2 s                                      | Server |
-| Maximum retransmits per FLEET_DATA          | 3                                        | Server |
-| Retransmit queue per session                | 512                                      | Server |
-| Values per FLEET_DATA packet                | at most 40, fewer to stay ≤ 1400 bytes   | Server |
-| FLEET_ACK minimum spacing                   | 200 ms                                   | Client |
-| Inbound FLEET_DATA per second               | 200 (replays and duplicates not counted) | Client |
-| FLEET_NAK repeats for one gap               | every `nakTimeout`, for 8 s              | Client |
-| Re-HELLO while `not-offered`                | 60 s                                     | Client |
-| Fleet contexts remembered                   | 10000, forgotten after 24 h unseen       | Client |
-| Per-path timestamps remembered              | 20000, least recently updated dropped    | Client |
-| NAK-triggered resend of one packet          | at most once per 1 s                     | Server |
-| Contexts remembered as uplinked by a member | 20000, forgotten after 24 h              | Server |
-| Encrypted `fleet` field, base64 length      | 2048                                     | Both   |
-| Metadata keys remembered per session        | 20000                                    | Server |
-| Rate cut on loss / floor                    | ×0.7 / 0.1, at most once per 1 s         | Server |
-| Rate recovery after 2 s without loss        | +0.05 per second                         | Server |
-| Minimum `maxBytesPerSec` and effective rate | 256 bytes/s (lower requests are raised)  | Server |
+| Constant                                     | Value                                    | Where  |
+| -------------------------------------------- | ---------------------------------------- | ------ |
+| HELLO_ACK keepalive after idle               | 20 s                                     | Server |
+| Client re-HELLO after no fleet packet        | 60 s                                     | Client |
+| Join snapshot minimum interval               | 10 s                                     | Server |
+| Retransmit unacknowledged FLEET_DATA         | 2 s                                      | Server |
+| Maximum retransmits per FLEET_DATA           | 3                                        | Server |
+| Retransmit queue per session                 | 512                                      | Server |
+| Values per FLEET_DATA packet                 | at most 40, fewer to stay ≤ 1400 bytes   | Server |
+| FLEET_ACK minimum spacing                    | 200 ms                                   | Client |
+| Inbound FLEET_DATA per second                | 200 (replays and duplicates not counted) | Client |
+| FLEET_NAK repeats for one gap                | every `nakTimeout`, for 8 s              | Client |
+| Re-HELLO while `not-offered`                 | 60 s                                     | Client |
+| Fleet contexts remembered                    | 10000, forgotten after 24 h unseen       | Client |
+| Per-path timestamps remembered               | 20000, least recently updated dropped    | Client |
+| NAK-triggered resend of one packet           | at most once per 1 s                     | Server |
+| Contexts remembered as uplinked by a member  | 20000, forgotten after 24 h              | Server |
+| Own uplinked `(context, $source)` remembered | 10000 contexts × 16 sources, 10 min      | Client |
+| Values waiting per session                   | 20000, longest-waiting dropped first     | Server |
+| Join snapshot shared by joins within         | 3 s                                      | Server |
+| Encrypted `fleet` field, base64 length       | 2048                                     | Both   |
+| Metadata keys remembered per session         | 20000                                    | Server |
+| Rate cut on loss / floor                     | ×0.7 / 0.1, at most once per 1 s         | Server |
+| Rate recovery after 2 s without loss         | +0.05 per second                         | Server |
+| Minimum `maxBytesPerSec` and effective rate  | 256 bytes/s (lower requests are raised)  | Server |
 
 FLEET_DATA packets target 1400 bytes. A value whose packet alone exceeds 1400 bytes travels in a packet of its own, so losing that packet costs no other value. A value whose own FLEET_DATA datagram, fully encoded (header, stream id, encrypted payload and tag), exceeds 65,507 bytes, the UDP payload limit, is dropped and counted in `fleet.packetsAbandoned`. A packet larger than the bucket waits for a full bucket and is then sent, leaving the bucket in debt, so values queued after it wait about its size divided by the session rate.
 

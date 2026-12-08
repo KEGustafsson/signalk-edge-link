@@ -153,6 +153,15 @@ function cachedSelfContext(app: SignalKApp): string | null {
   return resolved;
 }
 
+/** Tell the fleet receiver which (context, $source) pairs this client uplinks. */
+function noteFleetUplink(state: ConnectionContext["state"], delta: Delta, now: number): void {
+  const learned = state.fleetLearnedContexts;
+  if (!learned?.noteUplink || typeof delta.context !== "string") return;
+  for (const update of delta.updates) {
+    if (typeof update?.$source === "string") learned.noteUplink(delta.context, update.$source, now);
+  }
+}
+
 export function processDelta(ctx: ConnectionContext, delta: Delta): void {
   const { state, metrics, options, appProxy, services } = ctx;
   metrics.processDeltaCalls = (metrics.processDeltaCalls || 0) + 1;
@@ -187,6 +196,7 @@ export function processDelta(ctx: ConnectionContext, delta: Delta): void {
 
   enforceBufferCap(ctx);
 
+  noteFleetUplink(state, outboundDelta, now);
   state.deltas.push(outboundDelta);
   if (state.deltas.length > (metrics.deltasBufferHighWaterMark || 0)) {
     metrics.deltasBufferHighWaterMark = state.deltas.length;

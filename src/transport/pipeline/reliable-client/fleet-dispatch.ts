@@ -77,6 +77,34 @@ function filterMeta(fleet: FleetClientRuntime, update: DeltaUpdate): number {
   return record.meta.length;
 }
 
+/**
+ * Remove updates that are this client's own uplink coming back: same context
+ * and $source as something it uplinked recently, e.g. its AIS targets in a
+ * join snapshot from a hub that restarted and forgot who relays them.
+ * Learning the context from them would make the loop guard drop this
+ * client's own uplink of it. False when no update is left.
+ */
+function dropOwnUplink(
+  fleet: FleetClientRuntime,
+  metrics: FleetMetricsRef,
+  context: string,
+  delta: Delta
+): boolean {
+  const now = Date.now();
+  const kept = delta.updates.filter(
+    (u) =>
+      !(
+        typeof u.$source === "string" &&
+        fleet.learnedContexts.uplinkedRecently(context, u.$source, now)
+      )
+  );
+  if (kept.length !== delta.updates.length) {
+    metrics.ownUplinkDrops += delta.updates.length - kept.length;
+    delta.updates = kept;
+  }
+  return kept.length > 0;
+}
+
 export function dispatchFleetDeltas(
   ctx: ClientContext,
   fleet: FleetClientRuntime,
@@ -92,6 +120,9 @@ export function dispatchFleetDeltas(
     }
     const sanitized = sanitizeDeltaForSignalK(raw);
     if (!sanitized || !Array.isArray(sanitized.updates)) {
+      continue;
+    }
+    if (!dropOwnUplink(fleet, metrics, context, sanitized)) {
       continue;
     }
     let metaCount = 0;
