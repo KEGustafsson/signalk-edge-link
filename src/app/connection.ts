@@ -65,6 +65,9 @@ export interface ConnectionApi {
    * a failed load (already logged).
    */
   reloadRuntimeFile(filename: string): Promise<boolean>;
+  /** Mark a connection whose config failed validation: unhealthy status and
+   *  lastError, kept across stop(). The manager never starts it. */
+  setConfigError(message: string): void;
 }
 
 /**
@@ -100,6 +103,11 @@ export function createConnection(
     },
     requestFullStatusFromAllClients() {
       state.pipelineServer?.requestFullStatusFromAllClients?.();
+    },
+    setConfigError(message: string) {
+      ctx.startFailure = message;
+      ctx.setStatus(message, false);
+      ctx.recordError("general", message);
     },
     reloadRuntimeFile(filename: string) {
       const handlers: Record<string, { flush(): Promise<boolean> }> = {

@@ -134,6 +134,37 @@ describe("connection manager", () => {
     expect(app.setPluginStatus).toHaveBeenCalledWith("Stopped");
   });
 
+  test("an invalid connection is registered unhealthy while the others start", async () => {
+    const { createConnectionManager } = require("../../lib/app/connection-manager");
+    const manager = createConnectionManager({
+      app,
+      pluginId: "test",
+      setStatus: app.setPluginStatus,
+      setError: app.setPluginError
+    });
+    try {
+      await manager.start({
+        connections: [
+          { name: "bad", serverType: "server", udpPort: 80, secretKey: KEY, protocolVersion: 3 },
+          { name: "srv", serverType: "server", udpPort: 4593, secretKey: KEY, protocolVersion: 3 }
+        ]
+      });
+
+      const cause =
+        "Configuration error: connections[0].udpPort must be an integer between 1024 and 65535";
+      expect(manager.registry.getAll().map((b) => b.id)).toEqual(["bad", "srv"]);
+      const bad = manager.registry.get("bad");
+      expect(bad.state.instanceStatus).toBe(cause);
+      expect(bad.state.isHealthy).toBe(false);
+      expect(bad.state.socketUdp).toBeNull();
+      expect(bad.metricsApi.metrics.lastError).toBe(cause);
+      expect(manager.registry.get("srv").state.isHealthy).toBe(true);
+      expect(app.setPluginStatus).toHaveBeenLastCalledWith(`1/2 active — bad: ${cause}`);
+    } finally {
+      manager.stop();
+    }
+  });
+
   test("reloadRuntimeFile applies a saved runtime file without the watcher", async () => {
     const { createConnectionManager } = require("../../lib/app/connection-manager");
     const manager = createConnectionManager({

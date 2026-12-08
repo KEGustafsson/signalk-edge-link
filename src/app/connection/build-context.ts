@@ -70,7 +70,7 @@ function createInitialState(
 ): InstanceState {
   return {
     instanceId,
-    instanceName: options.name || instanceId,
+    instanceName: typeof options.name === "string" && options.name ? options.name : instanceId,
     instanceStatus: "",
     isHealthy: false,
     options,
