@@ -342,7 +342,7 @@ describe("Bonding Failover & Recovery Lifecycle", () => {
 
       for (let cycle = 0; cycle < 3; cycle++) {
         // Add some pending heartbeats
-        const now = Date.now();
+        const now = performance.now();
         bm.links.primary.pendingHeartbeats.set(1000 + cycle, now - 10000); // old
 
         // Failover
@@ -625,7 +625,7 @@ describe("Bonding Failover & Recovery Lifecycle", () => {
 
       // Primary recovers via heartbeat response
       const seq = bm.links.primary.heartbeatSeq;
-      bm.links.primary.pendingHeartbeats.set(seq, Date.now());
+      bm.links.primary.pendingHeartbeats.set(seq, performance.now());
       simulateHeartbeatResponse(bm.links.primary, seq);
 
       // Primary should transition from DOWN to ACTIVE (it's the active link)
@@ -657,7 +657,7 @@ describe("Bonding Failover & Recovery Lifecycle", () => {
 
       // Backup recovers first via heartbeat
       const seq = bm.links.backup.heartbeatSeq;
-      bm.links.backup.pendingHeartbeats.set(seq, Date.now());
+      bm.links.backup.pendingHeartbeats.set(seq, performance.now());
       simulateHeartbeatResponse(bm.links.backup, seq);
 
       expect(bm.links.backup.health.status).toBe(LinkStatus.ACTIVE);
@@ -679,7 +679,7 @@ describe("Bonding Failover & Recovery Lifecycle", () => {
 
       // Backup recovers
       const backupSeq = bm.links.backup.heartbeatSeq;
-      bm.links.backup.pendingHeartbeats.set(backupSeq, Date.now());
+      bm.links.backup.pendingHeartbeats.set(backupSeq, performance.now());
       simulateHeartbeatResponse(bm.links.backup, backupSeq);
       expect(bm.links.backup.health.status).toBe(LinkStatus.ACTIVE);
 
@@ -920,7 +920,7 @@ describe("Bonding Failover & Recovery Lifecycle", () => {
       // The new socket should have message handler wired up
       // Add a pending heartbeat and simulate response on the NEW socket
       const seq = 999;
-      bm.links.primary.pendingHeartbeats.set(seq, Date.now());
+      bm.links.primary.pendingHeartbeats.set(seq, performance.now());
       simulateHeartbeatResponse(bm.links.primary, seq);
 
       expect(bm.links.primary.heartbeatResponses).toBe(responsesBefore + 1);
@@ -1218,27 +1218,27 @@ describe("Bonding Failover & Recovery Lifecycle", () => {
       bm.stopHealthMonitoring();
 
       // First heartbeat response: RTT = 100ms (first sample sets directly)
-      bm.links.primary.pendingHeartbeats.set(0, Date.now() - 100);
+      bm.links.primary.pendingHeartbeats.set(0, performance.now() - 100);
       simulateHeartbeatResponse(bm.links.primary, 0);
       expect(bm.links.primary.health.rtt).toBe(100);
 
       // Second: new=200, EMA = 0.2*200 + 0.8*100 = 120
-      bm.links.primary.pendingHeartbeats.set(1, Date.now() - 200);
+      bm.links.primary.pendingHeartbeats.set(1, performance.now() - 200);
       simulateHeartbeatResponse(bm.links.primary, 1);
       expect(bm.links.primary.health.rtt).toBeCloseTo(120, 0);
 
       // Third: new=300, EMA = 0.2*300 + 0.8*120 = 156
-      bm.links.primary.pendingHeartbeats.set(2, Date.now() - 300);
+      bm.links.primary.pendingHeartbeats.set(2, performance.now() - 300);
       simulateHeartbeatResponse(bm.links.primary, 2);
       expect(bm.links.primary.health.rtt).toBeCloseTo(156, 0);
 
       // Fourth: new=400, EMA = 0.2*400 + 0.8*156 = 204.8
-      bm.links.primary.pendingHeartbeats.set(3, Date.now() - 400);
+      bm.links.primary.pendingHeartbeats.set(3, performance.now() - 400);
       simulateHeartbeatResponse(bm.links.primary, 3);
       expect(bm.links.primary.health.rtt).toBeCloseTo(204.8, 0);
 
       // Fifth: new=500, EMA = 0.2*500 + 0.8*204.8 = 263.84
-      bm.links.primary.pendingHeartbeats.set(4, Date.now() - 500);
+      bm.links.primary.pendingHeartbeats.set(4, performance.now() - 500);
       simulateHeartbeatResponse(bm.links.primary, 4);
       expect(bm.links.primary.health.rtt).toBeCloseTo(263.84, 0);
     });

@@ -315,7 +315,10 @@ export function buildFailoverNotification(
   };
 }
 
-/** Inputs to the failover/failback decision evaluated on each health tick. */
+/**
+ * Inputs to the failover/failback decision evaluated on each health tick.
+ * Times are on one monotonic clock (performance.now()).
+ */
 export interface FailoverDecisionInput {
   activeLink: string;
   primary: LinkHealth;

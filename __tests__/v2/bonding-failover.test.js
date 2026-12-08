@@ -585,7 +585,7 @@ describe("Bonding Failover Scenarios", () => {
       bm.stopHealthMonitoring();
 
       // Add old pending heartbeat
-      bm.links.primary.pendingHeartbeats.set(99, Date.now() - 10000); // 10s ago
+      bm.links.primary.pendingHeartbeats.set(99, performance.now() - 10000); // 10s ago
 
       // Run health check manually
       bm._checkHealth();
