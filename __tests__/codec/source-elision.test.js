@@ -20,7 +20,9 @@ const N2K_SOURCE = {
 
 function delta(source = N2K_SOURCE, $source = "n2k-gateway.3", context = "vessels.self") {
   const update = { $source, timestamp: "2026-01-01T00:00:00.000Z", values: [] };
-  if (source !== undefined) update.source = source;
+  if (source !== undefined) {
+    update.source = source;
+  }
   update.values.push({ path: "navigation.speedOverGround", value: 3.2 });
   return { context, updates: [update] };
 }

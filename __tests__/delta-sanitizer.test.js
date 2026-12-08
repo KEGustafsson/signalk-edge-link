@@ -87,7 +87,9 @@ describe("sanitizeDeltaForSignalK value bounds", () => {
 
   function nested(depth) {
     let value = 1;
-    for (let i = 0; i < depth; i++) value = { a: value };
+    for (let i = 0; i < depth; i++) {
+      value = { a: value };
+    }
     return value;
   }
 
