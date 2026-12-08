@@ -43,6 +43,11 @@ type ManagementAuthReason =
   | "config_read_error"
   | "auth_rate_limited";
 
+interface AuthFailureBudget {
+  count: number;
+  resetTime: number;
+}
+
 /** Invalid tokens one source may present per RATE_LIMIT_WINDOW before 429. */
 const AUTH_FAILURE_MAX_PER_WINDOW = 10;
 /** Minimum spacing between denied-request log lines for one source. */
@@ -526,7 +531,14 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   let rateLimitCleanupInterval: ReturnType<typeof setInterval> | null = null;
   // Failed-auth accounting and denied-request log spacing, keyed by
   // authFailureSourceKey().
-  const authFailureMap = new Map<string, { count: number; resetTime: number }>();
+  const authFailureMap = new Map<string, AuthFailureBudget>();
+  /**
+   * Shared budget for new sources that arrive while authFailureMap holds
+   * RATE_LIMIT_MAX_KEYS unexpired lockouts. A lockout is never evicted before
+   * it expires; the new source is counted here instead, and once this budget
+   * is spent every source without its own entry gets 429 until it resets.
+   */
+  let authFailureOverflow: AuthFailureBudget | null = null;
   const authDenialLogMap = new Map<string, { lastLogged: number; suppressed: number }>();
 
   /** Make room for one new key, dropping an expired entry first, then the oldest. */
@@ -546,9 +558,32 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     }
   }
 
+  function isLockedOut(budget: AuthFailureBudget, now: number): boolean {
+    return now < budget.resetTime && budget.count >= AUTH_FAILURE_MAX_PER_WINDOW;
+  }
+
   function isAuthFailureBudgetExhausted(key: string): boolean {
-    const entry = authFailureMap.get(key);
-    return !!entry && Date.now() < entry.resetTime && entry.count >= AUTH_FAILURE_MAX_PER_WINDOW;
+    const budget = authFailureMap.get(key) ?? authFailureOverflow;
+    return !!budget && isLockedOut(budget, Date.now());
+  }
+
+  /** Drop an expired entry, else the oldest one that is not a lockout; false if none. */
+  function evictAuthFailureEntry(now: number): boolean {
+    let oldestUnlocked: string | null = null;
+    for (const [key, budget] of authFailureMap.entries()) {
+      if (now >= budget.resetTime) {
+        authFailureMap.delete(key);
+        return true;
+      }
+      if (oldestUnlocked === null && !isLockedOut(budget, now)) {
+        oldestUnlocked = key;
+      }
+    }
+    if (oldestUnlocked === null) {
+      return false;
+    }
+    authFailureMap.delete(oldestUnlocked);
+    return true;
   }
 
   function recordAuthFailure(key: string): void {
@@ -558,8 +593,13 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       entry.count++;
       return;
     }
-    if (!entry) {
-      makeRoomForKey(authFailureMap, (value) => now >= value.resetTime);
+    if (!entry && authFailureMap.size >= RATE_LIMIT_MAX_KEYS && !evictAuthFailureEntry(now)) {
+      if (authFailureOverflow && now < authFailureOverflow.resetTime) {
+        authFailureOverflow.count++;
+      } else {
+        authFailureOverflow = { count: 1, resetTime: now + RATE_LIMIT_WINDOW };
+      }
+      return;
     }
     authFailureMap.set(key, { count: 1, resetTime: now + RATE_LIMIT_WINDOW });
   }
@@ -716,6 +756,9 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
           authFailureMap.delete(key);
         }
       }
+      if (authFailureOverflow && now > authFailureOverflow.resetTime) {
+        authFailureOverflow = null;
+      }
       for (const [key, data] of authDenialLogMap.entries()) {
         // An entry with suppressed denials stays until the next denial from
         // that source reports the count.
@@ -736,6 +779,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     rateLimitCleanupInterval = null;
     rateLimitMap.clear();
     authFailureMap.clear();
+    authFailureOverflow = null;
     authDenialLogMap.clear();
     // Kept after the call: routes are registered once but the plugin stops and
     // starts many times, and every stop must flush pending threshold saves.

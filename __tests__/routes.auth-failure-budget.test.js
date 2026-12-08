@@ -5,7 +5,7 @@ const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
 
 const TOKEN = "correct-horse-battery-staple";
 
-function setup() {
+function setup(createRoutesFn = createRoutes) {
   const app = {
     debug: jest.fn(),
     error: jest.fn(),
@@ -19,7 +19,7 @@ function setup() {
   };
   const registry = { get: () => bundle, getFirst: () => bundle, getAll: () => [bundle] };
   const router = makeRouter();
-  const routes = createRoutes(app, registry, {});
+  const routes = createRoutesFn(app, registry, {});
   routes.registerWithRouter(router);
   const status = (address, token) =>
     invoke(
@@ -33,6 +33,21 @@ function setup() {
       )
     );
   return { app, routes, status };
+}
+
+/** createRoutes with RATE_LIMIT_MAX_KEYS lowered to `maxKeys`. */
+function createRoutesWithMaxKeys(maxKeys) {
+  let fn;
+  jest.isolateModules(() => {
+    const constants = jest.requireActual("../lib/foundation/constants");
+    jest.doMock("../lib/foundation/constants", () => ({
+      ...constants,
+      RATE_LIMIT_MAX_KEYS: maxKeys
+    }));
+    fn = require("../lib/routes");
+  });
+  jest.dontMock("../lib/foundation/constants");
+  return fn;
 }
 
 describe("management auth failure budget", () => {
@@ -98,6 +113,41 @@ describe("management auth failure budget", () => {
     }
     expect((await status("2001:DB8:1:2::9", TOKEN)).statusCode).toBe(429);
     expect((await status("2001:db8:1:2:0:0:1.2.3.4", TOKEN)).statusCode).toBe(429);
+  });
+
+  test("a full source map evicts a source that is not locked out, never a lockout", async () => {
+    const { status } = setup(createRoutesWithMaxKeys(3));
+    for (let i = 0; i < 10; i++) {
+      await status("192.0.2.1", `guess-${i}`);
+    }
+    await status("192.0.2.2", "guess");
+    await status("192.0.2.3", "guess");
+    await status("192.0.2.4", "guess");
+
+    expect((await status("192.0.2.1", TOKEN)).statusCode).toBe(429);
+  });
+
+  test("new sources share one budget while the source map holds only lockouts", async () => {
+    const { status } = setup(createRoutesWithMaxKeys(3));
+    for (const source of ["192.0.2.1", "192.0.2.2", "192.0.2.3"]) {
+      for (let i = 0; i < 10; i++) {
+        await status(source, `guess-${i}`);
+      }
+    }
+
+    await status("192.0.2.4", "guess");
+    expect((await status("192.0.2.1", TOKEN)).statusCode).toBe(429);
+    expect((await status("192.0.2.4", TOKEN)).statusCode).toBe(200);
+
+    for (let i = 1; i < 10; i++) {
+      await status(`198.51.100.${i}`, `guess-${i}`);
+    }
+    expect((await status("203.0.113.1", TOKEN)).statusCode).toBe(429);
+    expect((await status("192.0.2.1", TOKEN)).statusCode).toBe(429);
+
+    now += 60_000;
+    expect((await status("203.0.113.1", TOKEN)).statusCode).toBe(200);
+    expect((await status("192.0.2.1", TOKEN)).statusCode).toBe(200);
   });
 
   test("missing tokens do not spend the budget", async () => {
