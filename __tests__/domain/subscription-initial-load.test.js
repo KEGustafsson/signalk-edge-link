@@ -14,9 +14,15 @@ const {
   SUBSCRIPTION_LOAD_FAILED_STATUS
 } = require("../../lib/domain/subscription-manager");
 
+// Captured before any test installs fake timers.
+const realSetTimeout = setTimeout;
+const realNow = Date.now;
+
+/** Polls every 5 ms of wall time, failing after 5 s. */
 async function until(predicate) {
-  for (let i = 0; i < 2000 && !predicate(); i++) {
-    await new Promise((resolve) => setImmediate(resolve));
+  const deadline = realNow() + 5000;
+  while (!predicate() && realNow() < deadline) {
+    await new Promise((resolve) => realSetTimeout(resolve, 5));
   }
   expect(predicate()).toBe(true);
 }
