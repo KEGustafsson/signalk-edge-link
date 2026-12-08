@@ -32,7 +32,7 @@ function setup() {
         }
       )
     );
-  return { app, status };
+  return { app, routes, status };
 }
 
 describe("management auth failure budget", () => {
@@ -98,5 +98,32 @@ describe("management auth failure budget", () => {
         " (2 more denied from this source since the last report)"
     );
     expect(denials().join("\n")).not.toContain("guess");
+  });
+
+  test("the cleanup interval keeps a suppressed denial count until it is reported", async () => {
+    jest.useFakeTimers({ doNotFake: ["Date", "nextTick", "setImmediate", "queueMicrotask"] });
+    const { app, routes, status } = setup();
+    routes.startRateLimitCleanup();
+    try {
+      await status("192.0.2.7", "guess-a");
+      await status("192.0.2.7", "guess-b");
+      await status("192.0.2.7", "guess-c");
+
+      now += 60_000;
+      jest.advanceTimersByTime(60_000);
+      await status("192.0.2.7", "guess-d");
+
+      const denials = app.error.mock.calls
+        .map((c) => c[0])
+        .filter((m) => m.includes("denied request"));
+      expect(denials).toEqual([
+        "[management-api] denied request from 192.0.2.7 action=status.read reason=invalid_token",
+        "[management-api] denied request from 192.0.2.7 action=status.read reason=invalid_token" +
+          " (2 more denied from this source since the last report)"
+      ]);
+    } finally {
+      routes.stopRateLimitCleanup();
+      jest.useRealTimers();
+    }
   });
 });

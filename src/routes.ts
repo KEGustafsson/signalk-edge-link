@@ -710,7 +710,9 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
         }
       }
       for (const [key, data] of authDenialLogMap.entries()) {
-        if (now - data.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS) {
+        // An entry with suppressed denials stays until the next denial from
+        // that source reports the count.
+        if (data.suppressed === 0 && now - data.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS) {
           authDenialLogMap.delete(key);
         }
       }
