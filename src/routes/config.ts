@@ -8,7 +8,8 @@ import type { ConnectionConfig } from "../foundation/types";
 import {
   validateConnectionConfig,
   sanitizeConnectionConfig,
-  validateUniqueServerPorts
+  validateUniqueServerPorts,
+  normalizeServerType
 } from "../connection-config";
 import { validateRuntimeConfigBody } from "./config-validation";
 import { wrap } from "./handler-utils";
@@ -67,7 +68,8 @@ function register(router: Router, ctx: RouteContext): void {
       }));
     }
 
-    if (config && typeof config === "object" && config.serverType) {
+    // `serverType: false` is the legacy boolean for client mode.
+    if (config && typeof config === "object" && config.serverType !== undefined) {
       return [{ ...config }];
     }
 
@@ -93,16 +95,18 @@ function register(router: Router, ctx: RouteContext): void {
   }
 
   function getLegacyConnectionIdentityKey(connection: Record<string, unknown>): string | null {
+    // Normalized so the legacy boolean `serverType: false` matches "client".
+    const serverType = normalizeServerType(connection.serverType);
     if (
       !connection.name ||
-      !connection.serverType ||
+      !serverType ||
       connection.udpPort === undefined ||
       connection.udpPort === null
     ) {
       return null;
     }
 
-    return `legacy:${connection.name}::${connection.serverType}::${connection.udpPort}`;
+    return `legacy:${connection.name}::${serverType}::${connection.udpPort}`;
   }
 
   function getConnectionIdentityKey(connection: Record<string, unknown>): string | null {
@@ -262,7 +266,7 @@ function register(router: Router, ctx: RouteContext): void {
           connectionList = req.body.connections.map((connection: unknown) => ({
             ...(connection as object)
           }));
-        } else if (req.body.serverType) {
+        } else if (req.body.serverType !== undefined) {
           connectionList = [{ ...req.body }];
         } else {
           return res.status(400).json({

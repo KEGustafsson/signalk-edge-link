@@ -1033,7 +1033,10 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
 
       const statusInstances = allBundles.map((bundle: InstanceBundle) => {
         const status = bundle.state.instanceStatus || "unknown";
-        const healthy = typeof status === "string" ? !/error|fail|stopped/i.test(status) : false;
+        // Same source as GET /connections. The text heuristic read
+        // "UDP socket not initialized - cannot send data" and never-started
+        // instances as healthy.
+        const healthy = bundle.state.isHealthy === true;
         const bundleMetrics: Partial<Metrics> =
           bundle.metricsApi && bundle.metricsApi.metrics ? bundle.metricsApi.metrics : {};
         return {

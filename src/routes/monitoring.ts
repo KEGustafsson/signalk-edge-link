@@ -45,7 +45,12 @@ function register(router: Router, ctx: RouteContext): () => void {
       };
     }
 
-    if (configuration && typeof configuration === "object" && configuration.serverType) {
+    // `serverType: false` is the legacy boolean for client mode.
+    if (
+      configuration &&
+      typeof configuration === "object" &&
+      configuration.serverType !== undefined
+    ) {
       return {
         usesConnectionsArray: false,
         connections: [{ ...configuration, name: configuration.name || bundle.name || "default" }]
@@ -215,7 +220,7 @@ function register(router: Router, ctx: RouteContext): () => void {
       return;
     }
 
-    if (currentOptions.serverType) {
+    if (currentOptions.serverType !== undefined) {
       pluginRef._currentOptions = {
         ...pluginRef._currentOptions,
         alertThresholds: {

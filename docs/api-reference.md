@@ -264,7 +264,7 @@ Token headers accepted: `X-Edge-Link-Token`, `Authorization: Bearer`, `X-Managem
 
 ### GET /status
 
-Health summary across all instances. `healthy` is false when `status` matches `error`, `fail` or `stopped`. `recentErrors` holds the last 5 entries.
+Health summary across all instances. `healthy` is the instance's health flag, the same value `GET /connections` reports: false before the instance has started and while its status reports an error, a failure, a stop or a send path that cannot send. `recentErrors` holds the last 5 entries.
 
 ```json
 {

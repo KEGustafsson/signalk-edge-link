@@ -73,7 +73,8 @@ function register(router: Router, ctx: RouteContext): void {
       return options.connections.map((c: ConnectionConfig) => ({ ...c }));
     }
 
-    if (options && options.serverType) {
+    // `serverType: false` is the legacy boolean for client mode.
+    if (options && options.serverType !== undefined) {
       return [{ ...options, name: String(options.name || "default") } as ConnectionConfig];
     }
 
