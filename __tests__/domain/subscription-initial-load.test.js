@@ -106,6 +106,36 @@ describe("subscription manager initial load", () => {
     manager.invalidateGeneration();
   });
 
+  test("a failing pass queued after an applied one keeps the load successful", async () => {
+    const valid = JSON.stringify({ context: "*", subscribe: [{ path: "a" }] });
+    await fs.promises.writeFile(file, valid);
+    const { manager, deps, state, subscribe } = makeManager(file);
+
+    // A watcher event lands while the first pass applies the valid file, and
+    // its queued pass reads a broken file.
+    let joined;
+    subscribe.mockImplementationOnce(() => {
+      fs.writeFileSync(file, "{ broken");
+      joined = manager.handleSubscriptionChange.flush();
+    });
+    await manager.loadInitial();
+
+    await expect(joined).resolves.toBe(false);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(manager.isInitialLoadPending()).toBe(false);
+    expect(deps.setStatus).not.toHaveBeenCalled();
+    expect(deps.recordError).not.toHaveBeenCalled();
+
+    // Restoring the applied content is skipped by its hash.
+    await fs.promises.writeFile(file, valid);
+    await expect(manager.handleSubscriptionChange.flush()).resolves.toBe(true);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(manager.isInitialLoadPending()).toBe(false);
+    expect(state.instanceStatus).toBe("Connected");
+    expect(state.isHealthy).toBe(true);
+    manager.invalidateGeneration();
+  });
+
   test("retries the load on a timer until it succeeds", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
     await fs.promises.writeFile(file, "");

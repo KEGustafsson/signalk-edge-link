@@ -86,6 +86,10 @@ interface SubscriptionContext {
   lastErrorRetryAt: number;
   /** True from a failed loadInitial() until a load succeeds. */
   initialLoadPending: boolean;
+  /** True once a load pass has applied a subscription since the last start.
+   *  A later failing pass keeps that subscription, so it is not an initial
+   *  load failure. */
+  subscriptionApplied: boolean;
   initialLoadRetryTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -508,6 +512,7 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
     errorRetryAttempt: 0,
     lastErrorRetryAt: 0,
     initialLoadPending: false,
+    subscriptionApplied: false,
     initialLoadRetryTimer: null
   };
 
@@ -524,6 +529,7 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
     getFilePath: () => state.subscriptionFile,
     processConfig: (config: unknown) => {
       processSubscriptionConfig(ctx, config);
+      ctx.subscriptionApplied = true;
       if (ctx.initialLoadPending) {
         ctx.initialLoadPending = false;
         cancelInitialLoadRetry();
@@ -557,8 +563,10 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
 
   async function loadInitial(): Promise<void> {
     // A failed first load used to only log: the client ran with no
-    // subscription while its status still read "Connected".
-    if ((await handleSubscriptionChange.flush()) || state.stopped) {
+    // subscription while its status still read "Connected". A failure in a
+    // pass queued after one that applied a subscription leaves that
+    // subscription active, as for any later edit.
+    if ((await handleSubscriptionChange.flush()) || ctx.subscriptionApplied || state.stopped) {
       return;
     }
     ctx.initialLoadPending = true;
@@ -570,6 +578,7 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
   function invalidateGeneration(): void {
     ctx.activeSubscriptionGeneration++;
     ctx.initialLoadPending = false;
+    ctx.subscriptionApplied = false;
     cancelInitialLoadRetry();
   }
 
