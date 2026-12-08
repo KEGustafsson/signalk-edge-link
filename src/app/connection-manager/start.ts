@@ -80,7 +80,8 @@ function parseConnectionList(
   if (Array.isArray(options.connections) && options.connections.length > 0) {
     return options.connections as ConnectionConfig[];
   }
-  if (options.serverType) {
+  // Presence, not truthiness: legacy `serverType: false` means client.
+  if (options.serverType !== undefined) {
     return [{ ...options, name: String(options.name || "default") } as ConnectionConfig];
   }
   ctx.app.error("No connections configured. Add at least one connection.");

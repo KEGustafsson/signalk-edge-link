@@ -73,7 +73,8 @@ module.exports = function createPlugin(app: SignalKApp) {
           sanitizeConnectionConfig(c)
         );
         plugin._currentOptions = { ...options, connections: sanitized };
-      } else if (options.serverType) {
+      } else if (options.serverType !== undefined) {
+        // Presence, not truthiness: legacy `serverType: false` means client.
         const { connections: _drop, ...rest } = options as Record<string, unknown>;
         const sanitized = sanitizeConnectionConfig({ ...rest });
         // Carry over only the plugin-level keys. `sanitizeConnectionConfig`

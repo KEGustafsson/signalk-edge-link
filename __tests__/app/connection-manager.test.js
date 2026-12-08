@@ -1,0 +1,63 @@
+/* eslint-disable no-undef */
+
+jest.mock("ping-monitor", () =>
+  jest.fn().mockImplementation(() => ({
+    on: jest.fn(),
+    stop: jest.fn()
+  }))
+);
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const createPlugin = require("../../lib/index");
+
+const KEY = "12345678901234567890123456789012";
+
+function makeApp(dataDir) {
+  return {
+    debug: jest.fn(),
+    error: jest.fn(),
+    setPluginStatus: jest.fn(),
+    setPluginError: jest.fn(),
+    getSelfPath: jest.fn(() => "123456789"),
+    handleMessage: jest.fn(),
+    getDataDirPath: jest.fn(() => dataDir),
+    subscriptionmanager: { subscribe: jest.fn() },
+    reportOutputMessages: jest.fn()
+  };
+}
+
+describe("connection manager", () => {
+  let dataDir;
+  let app;
+  let plugin;
+
+  beforeEach(() => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "skel-cm-"));
+    app = makeApp(dataDir);
+    plugin = createPlugin(app);
+  });
+
+  afterEach(async () => {
+    plugin.stop();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  test("legacy flat config with serverType: false starts a client", async () => {
+    await plugin.start({
+      serverType: false,
+      udpPort: 4581,
+      udpAddress: "127.0.0.1",
+      secretKey: KEY,
+      protocolVersion: 3
+    });
+
+    expect(app.setPluginError).not.toHaveBeenCalledWith("No connections configured");
+    expect(app.error).not.toHaveBeenCalledWith(
+      expect.stringContaining("No connections configured")
+    );
+    expect(plugin._currentOptions.serverType).toBe("client");
+  });
+});
