@@ -28,9 +28,23 @@ import {
 /** Re-stamp a context at most this often, so busy contexts cost one Map hit. */
 const TOUCH_GRANULARITY_MS = 60_000;
 
+/**
+ * How long a (context, $source) this client uplinked is recognised as its own
+ * when it comes back over the fleet channel. Long enough to cover a hub
+ * restart (the hub forgets which member relays what, and its join snapshot
+ * can include the member's own AIS targets), short enough that a target this
+ * vessel stopped receiving can be learned from another member.
+ */
+export const UPLINK_MEMORY_MS = 10 * 60_000;
+/** Sources remembered per uplinked context. */
+const UPLINK_SOURCES_PER_CONTEXT = 16;
+
 export class LearnedContexts {
   /** Context → last time seen (ms). Map order is least recently seen first. */
   private readonly seen = new Map<string, number>();
+  /** Context → $source → last time this client uplinked it (ms), in memory
+   *  only. Map order is least recently uplinked context first. */
+  private readonly uplinked = new Map<string, Map<string, number>>();
   private dirty = false;
   private lastSavedAt = 0;
   private saving: Promise<void> | null = null;
@@ -61,6 +75,39 @@ export class LearnedContexts {
     while (this.seen.size > this.max) {
       this.seen.delete(this.seen.keys().next().value as string);
     }
+  }
+
+  /** Record that the uplink sent `context` values from `source` now. */
+  noteUplink(context: string, source: string, now: number): void {
+    let sources = this.uplinked.get(context);
+    const last = sources?.get(source);
+    if (last !== undefined && now - last < TOUCH_GRANULARITY_MS) {
+      return;
+    }
+    if (!sources) {
+      sources = new Map();
+    }
+    sources.delete(source);
+    sources.set(source, now);
+    if (sources.size > UPLINK_SOURCES_PER_CONTEXT) {
+      sources.delete(sources.keys().next().value as string);
+    }
+    this.uplinked.delete(context);
+    this.uplinked.set(context, sources);
+    while (this.uplinked.size > this.max) {
+      this.uplinked.delete(this.uplinked.keys().next().value as string);
+    }
+  }
+
+  /**
+   * True when this client uplinked `context` from `source` within
+   * UPLINK_MEMORY_MS: fleet data carrying it is this client's own uplink
+   * coming back, and learning the context from it would make the loop guard
+   * drop the client's own uplink of that context.
+   */
+  uplinkedRecently(context: string, source: string, now: number): boolean {
+    const at = this.uplinked.get(context)?.get(source);
+    return at !== undefined && now - at < UPLINK_MEMORY_MS;
   }
 
   /** Forget contexts not seen for the TTL. */

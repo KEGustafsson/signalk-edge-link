@@ -85,19 +85,72 @@ Carries Signal K delta data through the processing pipeline:
 4. Compressed (Brotli, quality [`brotliQuality`](configuration-reference.md#client-only-sending-options))
 5. Encrypted (AES-256-GCM with unique IV)
 
-The resulting ciphertext is the packet payload. Wire format of the encrypted payload:
+The resulting ciphertext is the packet payload. Wire format of the payload:
 
 ```
-[IV (12 bytes)][Encrypted Data][Auth Tag (16 bytes)]
+[IV (12 bytes)][Encrypted Data][GCM Tag (16 bytes)][HMAC tag (16 bytes), when AUTHENTICATED_HEADER is set]
 ```
 
-Total per-packet overhead: 15 bytes (header) + 28 bytes (encryption) = 43 bytes.
+With `authenticatedHeaders` (the default) the sender sets flag `0x10` and appends a 16-byte HMAC tag over header bytes 0-12 and the AES-GCM output (§5); the header Length field counts it. Per-packet overhead is 15 (header) + 12 (IV) + 16 (GCM tag) + 16 (HMAC tag) = 59 bytes, or 43 bytes with `authenticatedHeaders: false` on both ends. METADATA uses the same layout.
+
+#### DATA plaintext
+
+After decryption and Brotli decompression the payload is one of:
+
+1. A JSON array of Signal K deltas, or the same array in MessagePack (`MESSAGEPACK` flag).
+2. With `useCompactDeltas` (MessagePack only), an array of compact deltas, each a 2-element array:
+
+   ```text
+   [context, [update, update, ...]]
+   update = [source, $source, timestamp, [[path, value], ...], [[path, meta], ...] | null]
+   ```
+
+   Every update tuple has exactly 5 slots; an absent `source`, `$source`, `timestamp` or meta list is `null`. The receiver tells the two forms apart by the first element: an array whose second slot is an array is a compact delta, an object is a standard delta.
+
+3. A single delta object, or an object whose values are deltas, accepted from older senders.
+
+With `PATH_DICTIONARY` set, a `path` (in standard or compact form) may be a number from the path dictionary instead of a string. A receiver that does not know the number drops the value and counts it in `unknownPathIdValues` (server pipeline metrics). The HELLO `pathDictionary` field lets the peers detect a differing table before that happens.
+
+With `useValueDedup`, a value equal to the last value the sender sent for the same `(context, path)` is replaced by the object `{"$$": "dup"}`. The receiver keeps the last absolute value per `(context, path)` and the DATA sequence that carried it, and expands the sentinel to it, unless:
+
+- it holds no value for that path, or
+- a DATA sequence after the one that carried the cached value and before this packet has not been delivered (still missing, or given up). That packet may have carried a new absolute value, which the sentinel refers to.
+
+In both cases the value is dropped and the server sends FULL_STATUS_REQUEST (at most once per 30 s per session), which makes the client clear its dedup cache and resend absolute values. An absolute value from a sequence older than the one that wrote the cache is delivered but not cached. The server discards a session's cache whenever its sequence state is reset or reseeded (epoch change, `resync` HELLO, tracker resynchronisation). A genuine value of exactly the shape `{"$$": "dup"}` cannot be distinguished from the sentinel; the sender sends it verbatim and uncached.
+
+#### DATA test vector
+
+Key `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` (hex), `authenticatedHeaders` on, `epochBoundAuth` off, sequence 100, flags `0x13` (COMPRESSED, ENCRYPTED, AUTHENTICATED_HEADER), IV `a0a1a2a3a4a5a6a7a8a9aaab`. The Brotli stream is given as input, because Brotli encoders may produce different bytes for the same plaintext; it decompresses to
+
+```json
+[
+  {
+    "context": "vessels.self",
+    "updates": [{ "values": [{ "path": "navigation.speedOverGround", "value": 3.5 }] }]
+  }
+]
+```
+
+| Field              | Hex                                                                                                                                                                                                                                                                                            |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Brotli stream      | `1b6600a02c0e6c1b49f61d415a08e291fce16a91ad99bdc5a2d3355d65765ac4e5a96f8ac8cde9e480fd3bfd01760ba84c8296dc028cab9d3cd8a75b892e49c1346267bb1e058aa7490736bb5e1da2a4b78b6b`                                                                                                                       |
+| Packet (142 bytes) | `534b030113000000640000007f1e1da0a1a2a3a4a5a6a7a8a9aaabfd7e7c8d69c56ea42b939a925d72224f8c4d33813f2effa93edd13db1add2fc537df287567efbad9df613f35080c88510b99d094605cb1e37d86ac052d5ecc7180dee2d42ea06e47bde5c9a3d1d36e1e7a80c06ed6147d0ad89d8021ffeda10d0e05e61fa8e1e5392fc75093f9db36260fcba5` |
+
+Header: magic `534b`, version `03`, type `01`, flags `13`, sequence `00000064`, Length `0000007f` (127 = 12 IV + 83 ciphertext + 16 GCM tag + 16 HMAC tag), CRC `1e1d`. The last 16 bytes are the HMAC tag. `__tests__/v2/data-vector.test.js` rebuilds the packet with the builder, recomputes the HMAC and GCM independently, and decodes it with the parser.
 
 ### ACK Packet
 
-Payload: 4 bytes containing the uint32 cumulative acknowledged sequence number, followed by a 16-byte HMAC-SHA256 authentication tag (see §5). All packets up to and including this sequence have been received.
+Payload, followed by a 16-byte HMAC-SHA256 authentication tag (see §5):
 
-ACKs are sent periodically by the server to confirm receipt. The client uses cumulative ACKs to clear its retransmission queue.
+| Bytes | Field         | Notes                                                                                                                                                                                |
+| ----- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0-3   | ackedSeq      | uint32 cumulative acknowledged sequence. All packets up to and including it have been received (or given up on, §6).                                                                 |
+| 4-7   | receiveWindow | Optional uint32. The server sends `maxGapTracking` (1024): how many sequences ahead of `ackedSeq` it tracks before it resynchronises. Advisory; no client acts on it.                |
+| 8-9   | ackDelayMs    | Optional uint16, present only with `receiveWindow`. Milliseconds from receipt of DATA `ackedSeq` to sending this ACK, clamped to 65535. Omitted when that receipt time is not known. |
+
+A server built after 4.4.0 sends the 10-byte form when it knows when DATA `ackedSeq` arrived, and the 4-byte form otherwise. Clients read bytes 0-3 and ignore the rest; a client that reads `ackDelayMs` subtracts it from its RTT sample, because in-order data is acknowledged from the `ackInterval` timer and the sample would otherwise include up to that interval of hold time.
+
+ACKs are sent periodically by the server to confirm receipt. The client uses cumulative ACKs to clear its retransmission queue. The server stops the periodic ACK to a session while it refuses that session's DATA (an unhandshaked port of an address that has handshaked), so the client's ACK-silence rehandshake can run.
 
 ### NAK Packet
 
@@ -126,6 +179,24 @@ Payload: JSON string with connection metadata, followed by a 16-byte HMAC-SHA256
 ```
 
 `timestamp` is milliseconds since the epoch by the client's clock, strictly increasing across the HELLOs of one client process: a HELLO in the same millisecond as the previous one, or after a backward clock step, carries the previous value plus 1. §15.7 relies on this.
+
+Optional fields (a receiver ignores fields it does not know):
+
+| Field            | Type     | Meaning                                                                                                                                                                                                                                          |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `instanceId`     | string   | Plugin instance; namespaces source attribution on the server.                                                                                                                                                                                    |
+| `capabilities`   | string[] | Supported features; `fleet-v1` requests fleet sharing (§15).                                                                                                                                                                                     |
+| `epoch`          | number   | Connection epoch, raised on every client restart (§5.1, anti-replay).                                                                                                                                                                            |
+| `fleet`          | string   | Encrypted fleet identity (§15.2).                                                                                                                                                                                                                |
+| `resync`         | `true`   | Same-epoch request to reseed this session's receive state from this HELLO's header sequence (below). Sent by a client after a bonding link switch.                                                                                               |
+| `pathDictionary` | string   | Identifier of the sender's path dictionary: the first 8 hex digits of SHA-256 over `path=id` lines sorted by ID, joined with `\n`. Sent when the client dictionary-encodes paths. The server logs once per session when it differs from its own. |
+
+**Header sequence.** The client's packet builder writes its next DATA sequence into the HELLO header. The server uses it as the baseline of the session's receive state:
+
+- On a strictly higher `epoch` (a client restart) the per-peer DATA replay window and the session's sequence tracker are seeded from it, and the session's value-dedup cache is dropped. Until a DATA sequence within 1024 ahead of the seed is accepted, the window refuses sequences further ahead, so DATA of the previous epoch that is processed after the HELLO cannot become the baseline. DATA whose decompression was still running when the epoch changed is dropped. On a peer's first handshake, a tracker that already follows DATA within 1024 of the HELLO sequence is kept.
+- A same-epoch HELLO moves an unconfirmed seed forward to its sequence, never back.
+- A session with no sequence state yet takes the HELLO sequence as its baseline, so a lost first DATA packet is NAKed.
+- `resync: true` reseeds the tracker and drops the value-dedup cache, unless the HELLO sequence is not ahead of the newest accepted DATA sequence (a replayed old HELLO). The replay window is not reseeded.
 
 Sent at connection establishment to identify the client and negotiate
 protocol version, retried with exponential backoff until any control packet
@@ -332,8 +403,13 @@ first 16 bytes of the 32-byte HMAC output) appended after the payload:
 
 The HMAC tag covers `header[0..12] ‖ payload`, keyed by the shared
 `secretKey`. The header CRC16 remains in place for fast corruption detection.
-DATA packets (type `0x01`) are unaffected — they are already authenticated by
-the AES-256-GCM auth tag.
+
+DATA (`0x01`) and METADATA (`0x06`) payloads are authenticated by their
+AES-256-GCM tag. With `authenticatedHeaders` (default on) they also carry the
+same 16-byte HMAC tag, computed over `header[0..12] ‖ AES-GCM output`, with
+flag `0x10` set and the tag counted in the header Length; this binds the header
+(type, flags, sequence, length) to the ciphertext. With `authenticatedHeaders:
+false` on both ends they carry no HMAC tag and flag `0x10` is clear.
 
 ### 5.1 Epoch-bound authentication (optional)
 
@@ -390,20 +466,23 @@ frame. Use v1 (Basic, no reliability layer) only on trusted/private links.
 
 ## 6. Sequence Numbers
 
-- Sequence numbers are unsigned 32-bit integers (0 to 4,294,967,295)
+- Sequence numbers are unsigned 32-bit integers (0 to 4,294,967,295), compared in serial-number arithmetic
+- A client starts each pipeline at a random sequence in [1, 2^31)
 - DATA packets increment the sequence by 1 after each send
-- ACK, NAK, HEARTBEAT, and HELLO packets use the current sequence without incrementing
+- ACK, NAK, HEARTBEAT, and HELLO packets use the current sequence without incrementing; the HELLO sequence is therefore the next DATA sequence (§3, HELLO)
+- METADATA and FLEET_DATA have their own sequence spaces, starting at 0
 - Sequence wraparound occurs from 0xFFFFFFFF back to 0x00000000
 
 ### Loss Detection
 
 The receiver maintains a `SequenceTracker` that:
 
-1. Expects sequences in order (0, 1, 2, ...)
-2. Detects gaps when a higher-than-expected sequence arrives
-3. Schedules NAK callbacks after a configurable timeout
+1. Takes its baseline from the HELLO sequence, or from the first DATA when no HELLO has set one. A never-seen sequence up to 100 (`maxOutOfOrder`) behind that baseline is still accepted as new: it was sent before the HELLO or overtaken by the first DATA.
+2. Detects gaps when a higher-than-expected sequence arrives, and NAKs each missing sequence after `nakTimeout`. On the server, later NAKs for the same gap wait max(`nakTimeout`, the client's reported RTT), doubling each round up to 2000 ms; after `maxNakRounds` NAKs (about 3.2 s with the defaults) the gap is given up and the cumulative ACK moves past it (`abandonedSequences`).
+3. Delivers a given-up sequence that arrives later, once (the replay window decides whether it is fresh).
 4. Handles out-of-order delivery by buffering and advancing when contiguous
-5. Detects and discards duplicate packets
+5. Detects and discards duplicate packets, and drops (but ACKs) a sequence that falls behind the window after it was delivered
+6. Resynchronises to a new baseline on a gap above 1024 ahead or 2048 behind
 
 ### Retransmission
 
@@ -711,15 +790,17 @@ Server → Client. Always authenticated with the 16-byte HMAC tag over header by
 Control packets, Client → Server, HMAC-authenticated (§5), epoch-bound under `epochBoundAuth`.
 
 ```text
-FLEET_ACK: [stream uint32 BE][cumulative seq uint32 BE] ... [HMAC 16]
+FLEET_ACK: [stream uint32 BE][cumulative seq uint32 BE][received uint32 BE, optional] ... [HMAC 16]
 FLEET_NAK: [stream uint32 BE][missing seq uint32 BE] × n   [HMAC 16]   (n ≤ 64)
 ```
 
 Receivers ignore bytes after the defined fields in FLEET_ACK so later versions can append fields. The server ignores either packet when the stream is not the session's current stream.
 
+`received` (bytes 8-11, added after 4.4.0) is a selective acknowledgement: bit `i` (value `1 << i`) set means sequence `cumulative + 1 + i` was received, for `i` = 0-31. Bit 0 is always clear, since `cumulative + 1` is the first sequence not received. A client sends only sequences it received, never ones it gave up on. The server keeps the bitmap of the newest FLEET_ACK per session (an ACK whose cumulative sequence is behind the stored one does not replace it) and neither retransmits on timeout nor counts as lost a packet the bitmap reports; such a packet stays queued until the cumulative sequence covers it. A server that predates the field reads the first 8 bytes and retransmits as before; a client that predates it sends 8 bytes and the server retransmits as before.
+
 The client sends FLEET_ACK at most every 200 ms while FLEET_DATA arrives. It sends FLEET_NAK for a gap every `nakTimeout` (default 100 ms) until the gap fills or 8 s pass: `maxNakRounds` is raised as far as needed to cover 8 s. That outlasts the server's recovery, so the cumulative FLEET_ACK does not move past a packet the server can still deliver. The replay window, not the NAK schedule, decides what is new: a packet it has not seen is applied whenever it arrives, and per-path timestamps keep its older values from replacing newer ones (§15.7).
 
-The server retransmits on FLEET_NAK, and retransmits any packet still unacknowledged after 2 s, at most 3 times per packet. A NAK for a packet retransmitted less than 1 s ago is not answered again; the client's repeats would otherwise spend all 3 retransmits within one round trip, inside the same burst of loss.
+The server retransmits on FLEET_NAK, and retransmits any packet still unacknowledged after 2 s and not reported in `received`, at most 3 times per packet. When a packet leaves the queue unacknowledged (retransmits spent, or queue overflow), the server owes the session a snapshot of the in-scope values (§15.6), so a value that does not change again still reaches the client. A NAK for a packet retransmitted less than 1 s ago is not answered again; the client's repeats would otherwise spend all 3 retransmits within one round trip, inside the same burst of loss.
 
 ### 15.6 What the server sends
 
@@ -732,7 +813,9 @@ For an accepted session `s` the server sends a context `C` when all of these hol
 
 Values are coalesced per `(context, $source, path)` between flushes (`batchIntervalMs`, default 1000 ms): only the newest value is sent. Each session has a token bucket that fills at `min(server maxBytesPerSec, client maxBytesPerSec) × rate factor` (§15.9) and holds one second of that rate, at least 1400 bytes. Every FLEET_DATA send, first or retransmitted, goes out only when the bucket covers its size; otherwise pending values wait for a later flush and newer values replace them. A packet larger than the bucket can never be covered, so it goes out once the bucket is full and its full size is then charged, leaving the bucket in debt (§15.10).
 
-Whenever a session starts a new fleet stream (first fleet HELLO, a client restart, or a session re-created after a server restart), the server sends a snapshot of the in-scope values from its Signal K tree. A snapshot that falls inside the 10 s limit is deferred, not dropped: the server sends it once the limit has passed, to whichever stream the session then has. When a session joins the fleet, the server also queues that vessel's current values for every other accepted session.
+Whenever a session starts a new fleet stream (first fleet HELLO, a client restart, or a session re-created after a server restart), the server sends a snapshot of the in-scope values from its Signal K tree. It also sends one after a FLEET_DATA left its retransmit queue unacknowledged (§15.5) and, to every session that kept its stream, after fleet sharing restarts on the server (socket recovery), since live values were not collected in between. A snapshot that falls inside the 10 s limit is deferred, not dropped: the server sends it once the limit has passed, to whichever stream the session then has. When a session joins the fleet, the server also queues that vessel's current values for every other accepted session. Joins within 3 s share one walk of the tree; the live deltas seen since that walk are queued after it, so a shared snapshot carries no value older than the tree's current one.
+
+At most 20000 values wait per session; when a new key arrives at the limit, the longest-waiting value is dropped. A FLEET_DATA deferred because the bucket did not cover it is remembered by size, and no new packet is encoded until the bucket covers that size.
 
 ### 15.7 Identity and loop rules
 
@@ -742,6 +825,7 @@ Whenever a session starts a new fleet stream (first fleet HELLO, a client restar
 - **The server's own vessel is not a member.** A HELLO declaring the server's own vessel context is refused (`fleet.identityRejected`); otherwise a member could make that vessel shareable while `includeServerVessel` is `false`. With `includeServerVessel` `true`, HELLOs are accepted while the server cannot yet resolve its own vessel ID; once it resolves, a member already declaring that vessel leaves the fleet and is counted the same way, so the hub's vessel enters the fleet only from the hub. Refusing a claim affects fleet membership only: the session's uplink is then handled like that of any client without fleet sharing, as before the feature, so origin authority covers members' vessels, not the server's own.
 - **Origin authority on the server.** While fleet sharing is enabled, the server drops uplink DATA deltas and METADATA entries from session `X` whose context is the declared `self` of another accepted session (`fleet.originDrops`). Vessel B's data and metadata enter the hub only from B.
 - **No echo on the client.** The client records every context it received in FLEET_DATA and drops those contexts from its own uplink (`fleet.loopDrops`), live deltas and the values snapshot replayed after a restart alike. Its periodic metadata snapshot leaves them out as well. Its own `self` is never recorded. This holds with `subscription.json` `context: "*"`.
+- **Own uplink is not learned back.** The client also remembers, in memory, each `(context, $source)` it uplinked in the last 10 minutes. A FLEET_DATA update with that context and `$source` is its own data coming back, for example an AIS target in the join snapshot of a hub that restarted and forgot which member relays it (§15.6). The client drops such updates without recording the context (`fleet.ownUplinkDrops`); updates of the same context from other sources are applied and recorded as before.
 - **The record survives restarts.** The local Signal K tree keeps fleet vessels after a socket recovery or a plugin restart, so the recorded set is carried over to the next pipeline of the same connection and saved to `instances/<id>/fleet-learned.json` in the plugin data directory, at most once a minute and when the connection stops. A context not received for 24 h is forgotten, and the set keeps at most 10000 contexts, dropping the least recently received first. A missing or unreadable file starts an empty set.
 
 ### 15.8 Metadata
@@ -758,28 +842,31 @@ The server keeps a rate factor per session, starting at 1. A FLEET_DATA counted 
 
 ### 15.10 Limits
 
-| Constant                                    | Value                                    | Where  |
-| ------------------------------------------- | ---------------------------------------- | ------ |
-| HELLO_ACK keepalive after idle              | 20 s                                     | Server |
-| Client re-HELLO after no fleet packet       | 60 s                                     | Client |
-| Join snapshot minimum interval              | 10 s                                     | Server |
-| Retransmit unacknowledged FLEET_DATA        | 2 s                                      | Server |
-| Maximum retransmits per FLEET_DATA          | 3                                        | Server |
-| Retransmit queue per session                | 512                                      | Server |
-| Values per FLEET_DATA packet                | at most 40, fewer to stay ≤ 1400 bytes   | Server |
-| FLEET_ACK minimum spacing                   | 200 ms                                   | Client |
-| Inbound FLEET_DATA per second               | 200 (replays and duplicates not counted) | Client |
-| FLEET_NAK repeats for one gap               | every `nakTimeout`, for 8 s              | Client |
-| Re-HELLO while `not-offered`                | 60 s                                     | Client |
-| Fleet contexts remembered                   | 10000, forgotten after 24 h unseen       | Client |
-| Per-path timestamps remembered              | 20000, least recently updated dropped    | Client |
-| NAK-triggered resend of one packet          | at most once per 1 s                     | Server |
-| Contexts remembered as uplinked by a member | 20000, forgotten after 24 h              | Server |
-| Encrypted `fleet` field, base64 length      | 2048                                     | Both   |
-| Metadata keys remembered per session        | 20000                                    | Server |
-| Rate cut on loss / floor                    | ×0.7 / 0.1, at most once per 1 s         | Server |
-| Rate recovery after 2 s without loss        | +0.05 per second                         | Server |
-| Minimum `maxBytesPerSec` and effective rate | 256 bytes/s (lower requests are raised)  | Server |
+| Constant                                     | Value                                    | Where  |
+| -------------------------------------------- | ---------------------------------------- | ------ |
+| HELLO_ACK keepalive after idle               | 20 s                                     | Server |
+| Client re-HELLO after no fleet packet        | 60 s                                     | Client |
+| Join snapshot minimum interval               | 10 s                                     | Server |
+| Retransmit unacknowledged FLEET_DATA         | 2 s                                      | Server |
+| Maximum retransmits per FLEET_DATA           | 3                                        | Server |
+| Retransmit queue per session                 | 512                                      | Server |
+| Values per FLEET_DATA packet                 | at most 40, fewer to stay ≤ 1400 bytes   | Server |
+| FLEET_ACK minimum spacing                    | 200 ms                                   | Client |
+| Inbound FLEET_DATA per second                | 200 (replays and duplicates not counted) | Client |
+| FLEET_NAK repeats for one gap                | every `nakTimeout`, for 8 s              | Client |
+| Re-HELLO while `not-offered`                 | 60 s                                     | Client |
+| Fleet contexts remembered                    | 10000, forgotten after 24 h unseen       | Client |
+| Per-path timestamps remembered               | 20000, least recently updated dropped    | Client |
+| NAK-triggered resend of one packet           | at most once per 1 s                     | Server |
+| Contexts remembered as uplinked by a member  | 20000, forgotten after 24 h              | Server |
+| Own uplinked `(context, $source)` remembered | 10000 contexts × 16 sources, 10 min      | Client |
+| Values waiting per session                   | 20000, longest-waiting dropped first     | Server |
+| Join snapshot shared by joins within         | 3 s                                      | Server |
+| Encrypted `fleet` field, base64 length       | 2048                                     | Both   |
+| Metadata keys remembered per session         | 20000                                    | Server |
+| Rate cut on loss / floor                     | ×0.7 / 0.1, at most once per 1 s         | Server |
+| Rate recovery after 2 s without loss         | +0.05 per second                         | Server |
+| Minimum `maxBytesPerSec` and effective rate  | 256 bytes/s (lower requests are raised)  | Server |
 
 FLEET_DATA packets target 1400 bytes. A value whose packet alone exceeds 1400 bytes travels in a packet of its own, so losing that packet costs no other value. A value whose own FLEET_DATA datagram, fully encoded (header, stream id, encrypted payload and tag), exceeds 65,507 bytes, the UDP payload limit, is dropped and counted in `fleet.packetsAbandoned`. A packet larger than the bucket waits for a full bucket and is then sent, leaving the bucket in debt, so values queued after it wait about its size divided by the session rate.
 

@@ -142,8 +142,12 @@ function deferChunk(
   ctx: ServerContext,
   fleetSession: FleetSessionState,
   values: PendingValue[],
-  metaAdded: string[]
+  metaAdded: string[],
+  packetLength: number
 ): false {
+  // Remembered so the next flush waits for the bucket instead of encoding
+  // (Brotli + AES) a packet it would throw away again.
+  fleetSession.deferredBytes = packetLength;
   forgetMeta(fleetSession, metaAdded);
   requeuePending(fleetSession, values);
   ensureFleetMetrics(ctx.metrics).rateLimitedFlushes++;
@@ -216,8 +220,9 @@ async function sendChunk(
     return false;
   }
   if (!budgetCovers(fleetSession, packet.length)) {
-    return deferChunk(ctx, fleetSession, values, withMeta.added);
+    return deferChunk(ctx, fleetSession, values, withMeta.added, packet.length);
   }
+  fleetSession.deferredBytes = 0;
   await transmitFleetData(ctx, session, fleetSession, packet, values.length);
   return true;
 }
@@ -272,7 +277,10 @@ async function flushSession(ctx: ServerContext, session: ClientSession): Promise
         // Nothing can go out yet; do not encode values only to put them back.
         return;
       }
-      if (fleetSession.tokens < MAX_SAFE_UDP_PAYLOAD / 4) {
+      if (
+        fleetSession.tokens < MAX_SAFE_UDP_PAYLOAD / 4 ||
+        (fleetSession.deferredBytes > 0 && !budgetCovers(fleetSession, fleetSession.deferredBytes))
+      ) {
         // Values stay queued; newer values for the same key replace them.
         ensureFleetMetrics(ctx.metrics).rateLimitedFlushes++;
         return;
@@ -320,7 +328,7 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
           session.fleet.snapshotDue &&
           now - session.fleet.lastSnapshotAt >= FLEET_SNAPSHOT_MIN_INTERVAL_MS
         ) {
-          queueJoinSnapshots(ctx, session, session.fleet.self);
+          queueJoinSnapshots(ctx, session, session.fleet.self, session.fleet.fanOutDue);
         }
       }
       await flushSession(ctx, session);
@@ -351,6 +359,11 @@ export function startFleet(ctx: ServerContext): void {
   }
   // On a server `state` reads `active` while sharing runs.
   ensureFleetMetrics(ctx.metrics).state = "active";
+  // Sessions that kept their stream across a stop (socket recovery) missed
+  // every live delta while unsubscribed; resend current values.
+  for (const session of acceptedSessions(ctx)) {
+    session.fleet!.snapshotDue = true;
+  }
   const manager = ctx.app.subscriptionmanager;
   if (manager && typeof manager.subscribe === "function") {
     try {

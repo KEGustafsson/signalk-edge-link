@@ -82,12 +82,12 @@ Required on v1 clients (`testAddress`, `testPort`). Rejected on v3 clients, and 
 
 Under `reliability` on a server connection.
 
-| Field               | Type   | Default | Range        | Notes                                                                                                                             |
-| ------------------- | ------ | ------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `ackInterval`       | number | `100`   | 20–5000 ms   | How often the server sends a cumulative ACK.                                                                                      |
-| `ackResendInterval` | number | `1000`  | 100–10000 ms | Resends the last ACK after this much silence, to recover from a lost ACK.                                                         |
-| `nakTimeout`        | number | `100`   | 20–5000 ms   | Delay before sending a NAK for a detected gap.                                                                                    |
-| `maxNakRounds`      | number | `5`     | 1–25         | NAKs per missing packet before the window moves past it. Keep above the client's `maxRetransmits`; a lost NAK still uses a round. |
+| Field               | Type   | Default | Range        | Notes                                                                                                                                                                                                                                                                                                    |
+| ------------------- | ------ | ------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ackInterval`       | number | `100`   | 20–5000 ms   | How often the server sends a cumulative ACK.                                                                                                                                                                                                                                                             |
+| `ackResendInterval` | number | `1000`  | 100–10000 ms | Resends the last ACK after this much silence, to recover from a lost ACK.                                                                                                                                                                                                                                |
+| `nakTimeout`        | number | `100`   | 20–5000 ms   | Delay before sending a NAK for a detected gap. Later NAKs for the same gap wait max(`nakTimeout`, the client's reported RTT), doubling each round, at most 2000 ms.                                                                                                                                      |
+| `maxNakRounds`      | number | `5`     | 1–25         | NAKs per missing packet before the window moves past it (about 3.2 s with the defaults and no RTT report). Keep above the client's `maxRetransmits`; a lost NAK still uses a round. A packet that arrives after the window moved past it is still delivered if it is within 1024 of the newest sequence. |
 
 ---
 

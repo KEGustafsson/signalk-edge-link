@@ -215,11 +215,21 @@ function cachedSelfContext(app: SignalKApp): string | null {
   return resolved;
 }
 
+/** Tell the fleet receiver which (context, $source) pairs this client uplinks. */
+function noteFleetUplink(state: ConnectionContext["state"], delta: Delta, now: number): void {
+  const learned = state.fleetLearnedContexts;
+  if (!learned?.noteUplink || typeof delta.context !== "string") return;
+  for (const update of delta.updates) {
+    if (typeof update?.$source === "string") learned.noteUplink(delta.context, update.$source, now);
+  }
+}
+
 /** Buffer a delta that passed every filter and flush when a batch is ready. */
-function enqueueOutbound(ctx: ConnectionContext, outboundDelta: Delta): void {
+function enqueueOutbound(ctx: ConnectionContext, outboundDelta: Delta, now: number): void {
   const { state, metrics } = ctx;
   enforceBufferCap(ctx);
 
+  noteFleetUplink(state, outboundDelta, now);
   state.deltas.push(outboundDelta);
   if (state.deltas.length > (metrics.deltasBufferHighWaterMark || 0)) {
     metrics.deltasBufferHighWaterMark = state.deltas.length;
@@ -266,5 +276,5 @@ export function processDelta(ctx: ConnectionContext, delta: Delta): void {
   const now = Date.now();
   if (suppressDuplicate(ctx, outboundDelta, now)) return;
 
-  enqueueOutbound(ctx, elideRepeatedSources(outboundDelta, sourceElisionStateFor(state), now));
+  enqueueOutbound(ctx, elideRepeatedSources(outboundDelta, sourceElisionStateFor(state), now), now);
 }

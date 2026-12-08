@@ -185,17 +185,29 @@ export class PacketBuilder {
    * @param {number} ackedSequence - Sequence number being acknowledged
    * @param {Object} [options]
    * @param {number} [options.receiveWindow] - Receiver's available buffer capacity (packets)
+   * @param {number} [options.ackDelayMs] - Time the receiver held this ACK
+   *   after the acknowledged DATA arrived (uint16, clamped). Requires
+   *   `receiveWindow`, which occupies the bytes before it.
    * @returns {Buffer} ACK packet
    */
   buildACKPacket(
     ackedSequence: number,
-    options: { receiveWindow?: number; secretKey?: string; protocolVersion?: number } = {}
+    options: {
+      receiveWindow?: number;
+      ackDelayMs?: number;
+      secretKey?: string;
+      protocolVersion?: number;
+    } = {}
   ): Buffer {
     const hasWindow = options.receiveWindow !== undefined;
-    const payload = Buffer.alloc(hasWindow ? 8 : 4);
+    const hasDelay = hasWindow && options.ackDelayMs !== undefined;
+    const payload = Buffer.alloc(hasDelay ? 10 : hasWindow ? 8 : 4);
     payload.writeUInt32BE(ackedSequence >>> 0, 0);
     if (hasWindow) {
       payload.writeUInt32BE(options.receiveWindow! >>> 0, 4);
+    }
+    if (hasDelay) {
+      payload.writeUInt16BE(Math.min(0xffff, Math.max(0, Math.round(options.ackDelayMs!))), 8);
     }
     return this._buildPacket(PacketType.ACK, payload, {}, options);
   }
@@ -247,9 +259,12 @@ export class PacketBuilder {
       /** Encrypted fleet identity (protocol-v3-spec §15.2). Omitted when the
        *  client does not request fleet sharing, so HELLO bytes are unchanged. */
       fleet?: string;
-      /** Asks the server to drop its expected sequence and value-dedup cache
-       *  for this peer (sent after a bonding link switch). Omitted otherwise. */
+      /** Ask the server to reseed this session's sequence state from this
+       *  HELLO's header sequence (e.g. after a bonding link switch). */
       resync?: boolean;
+      /** PATH_DICTIONARY_ID of the sender's path dictionary, sent when it
+       *  encodes paths with the dictionary. */
+      pathDictionary?: string;
     } = {},
     options: { secretKey?: string; protocolVersion?: number } = {}
   ): Buffer {
@@ -282,6 +297,9 @@ export class PacketBuilder {
     }
     if (info.resync === true) {
       payload.resync = true;
+    }
+    if (typeof info.pathDictionary === "string" && info.pathDictionary.length > 0) {
+      payload.pathDictionary = info.pathDictionary;
     }
     return this._buildPacket(PacketType.HELLO, Buffer.from(JSON.stringify(payload)), {}, options);
   }
@@ -326,15 +344,23 @@ export class PacketBuilder {
     );
   }
 
-  /** Build a FLEET_ACK control packet (client → server). */
+  /**
+   * Build a FLEET_ACK control packet (client → server). `received`, when
+   * given, is appended as bytes 8..11: bit i set means sequence
+   * cumulativeSeq + 1 + i was received (protocol-v3-spec §15.5).
+   */
   buildFleetAckPacket(
     stream: number,
     cumulativeSeq: number,
-    options: { secretKey?: string; protocolVersion?: number } = {}
+    options: { secretKey?: string; protocolVersion?: number; received?: number } = {}
   ): Buffer {
-    const payload = Buffer.alloc(8);
+    const hasReceived = options.received !== undefined;
+    const payload = Buffer.alloc(hasReceived ? 12 : 8);
     payload.writeUInt32BE(stream >>> 0, 0);
     payload.writeUInt32BE(cumulativeSeq >>> 0, 4);
+    if (hasReceived) {
+      payload.writeUInt32BE(options.received! >>> 0, 8);
+    }
     return this._buildPacket(PacketType.FLEET_ACK, payload, {}, options);
   }
 
