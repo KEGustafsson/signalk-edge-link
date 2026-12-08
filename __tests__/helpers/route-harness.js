@@ -60,7 +60,9 @@ async function invoke(handlers, req) {
     await handler(req, res, () => {
       nextCalled = true;
     });
-    if (!nextCalled) break;
+    if (!nextCalled) {
+      break;
+    }
   }
   return res;
 }

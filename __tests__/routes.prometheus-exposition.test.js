@@ -26,7 +26,9 @@ async function scrape(bundles) {
 }
 
 function familyOf(line) {
-  if (line.startsWith("# ")) return line.split(" ")[2];
+  if (line.startsWith("# ")) {
+    return line.split(" ")[2];
+  }
   return /^[a-zA-Z_:][a-zA-Z0-9_:]*/.exec(line)[0];
 }
 

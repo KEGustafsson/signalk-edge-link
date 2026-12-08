@@ -155,22 +155,7 @@ export class AlertManager {
       };
       this.activeAlerts.set(metricName, alert);
 
-      const lastTime = this._lastAlertTime.get(metricName) || 0;
-      const effectiveCooldown = this._perMetricCooldown.get(metricName) ?? this.cooldown;
-      const cooldownExpired = Date.now() - lastTime >= effectiveCooldown;
-      // Only a severity above everything announced in this cooldown window
-      // skips the cooldown. De-escalation, and a re-alert after a clear at a
-      // level already announced, wait for it; otherwise a value hovering at a
-      // threshold notifies on every check.
-      const peak = cooldownExpired ? undefined : this._windowPeakLevel.get(metricName);
-      const isEscalation = levelRank(level) > levelRank(peak);
-
-      if (isEscalation || cooldownExpired) {
-        if (cooldownExpired) {
-          this._lastAlertTime.set(metricName, Date.now());
-        }
-        this._windowPeakLevel.set(metricName, level);
-        this._notifiedLevel.set(metricName, level);
+      if (this._claimNotification(metricName, level)) {
         this._emitAlert(alert);
         return alert;
       }
@@ -189,6 +174,31 @@ export class AlertManager {
     }
 
     return null;
+  }
+
+  /**
+   * Decide whether an alert at `level` is announced now, and record it if so.
+   *
+   * Only a severity above everything announced in the current cooldown window
+   * skips the cooldown. De-escalation, and a re-alert after a clear at a level
+   * already announced, wait for it; otherwise a value hovering at a threshold
+   * notifies on every check.
+   * @private
+   */
+  _claimNotification(metricName: string, level: string): boolean {
+    const lastTime = this._lastAlertTime.get(metricName) || 0;
+    const effectiveCooldown = this._perMetricCooldown.get(metricName) ?? this.cooldown;
+    const cooldownExpired = Date.now() - lastTime >= effectiveCooldown;
+    const peak = cooldownExpired ? undefined : this._windowPeakLevel.get(metricName);
+    if (!cooldownExpired && levelRank(level) <= levelRank(peak)) {
+      return false;
+    }
+    if (cooldownExpired) {
+      this._lastAlertTime.set(metricName, Date.now());
+    }
+    this._windowPeakLevel.set(metricName, level);
+    this._notifiedLevel.set(metricName, level);
+    return true;
   }
 
   /**
