@@ -82,10 +82,18 @@ export function useMetricsPolling(
     };
 
     poll();
-    const timer = setInterval(poll, METRICS_REFRESH_INTERVAL);
+    // A hidden tab does not poll; it catches up as soon as it is shown again.
+    const timer = setInterval(() => {
+      if (!document.hidden) poll();
+    }, METRICS_REFRESH_INTERVAL);
+    const onVisibility = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       stopped = true;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
       controller?.abort();
     };
   }, [connId, request, authMessage]);

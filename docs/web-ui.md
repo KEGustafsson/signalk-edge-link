@@ -72,6 +72,8 @@ With more than one connection, a tab bar shows each connection with:
 
 With one connection the tab bar is hidden. A connection whose startup failed keeps its tab with a red dot and is retried in the background (30 s backoff, up to 300 s); the dot turns green once it starts.
 
+The connection list is fetched every 15 seconds and again after a failed metrics poll, so a renamed or removed connection's tab is replaced and the dashboard moves to a connection that exists. When the plugin runs no connection (for example because one failed validation and the start was aborted), the page shows **No running connections** with the Full Plugin Configuration editor. Polling of the list and of metrics stops while the browser tab is hidden and resumes when it is shown.
+
 ### Cards by connection type
 
 Cards marked _(v3)_ appear only for Advanced connections.

@@ -69,4 +69,35 @@ describe("useMetricsPolling", () => {
     unmount();
     expect(clearSpy).toHaveBeenCalled();
   });
+
+  test("skips polls while the page is hidden and polls when it is shown", async () => {
+    const hidden = jest.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+      (apiFetch as jest.Mock).mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: () => Promise.resolve(fakeMetrics)
+      });
+      renderHook(() => useMetricsPolling("conn-1", jest.fn()));
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(10);
+      });
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+
+      hidden.mockReturnValue(true);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(60000);
+      });
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+
+      hidden.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await jest.advanceTimersByTimeAsync(10);
+      });
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      hidden.mockRestore();
+    }
+  });
 });
