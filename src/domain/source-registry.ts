@@ -187,18 +187,21 @@ interface RegistryContext {
    * the sender omits it by: senders send the `source` object once per
    * (context, `$source`) and omit it while it is unchanged; without this the
    * omitted updates would turn the record's label into `legacy:<$source>`.
-   * Insertion-ordered LRU bounded like `records`.
+   * `tsMs` is the carrying update's timestamp, so a delayed older update does
+   * not replace a newer source. Insertion-ordered LRU bounded like `records`.
    */
-  lastSources: Map<string, Record<string, unknown>>;
+  lastSources: Map<string, { source: Record<string, unknown>; tsMs: number }>;
 }
 
 /** Fill in the remembered structured source for an update that carries only
- *  `$source`, and remember the one an update does carry. */
+ *  `$source`, and remember the one an update does carry unless the remembered
+ *  one has a later timestamp. */
 function withRememberedSource(
   ctx: RegistryContext,
   update: DeltaUpdate,
   context: string,
-  sourceClientInstanceId: string
+  sourceClientInstanceId: string,
+  updateTsMs: number
 ): DeltaUpdate {
   const sourceRef = normalizeText(update.$source);
   if (!sourceRef) {
@@ -207,8 +210,14 @@ function withRememberedSource(
   const key = `${sourceClientInstanceId}\u0000${context}\u0000${sourceRef}`;
   const { lastSources } = ctx;
   if (update.source && typeof update.source === "object") {
+    // Packets are processed in arrival order; the merge keeps the source with
+    // the latest timestamp, so the remembered one follows the same rule.
+    const last = lastSources.get(key);
+    if (last && updateTsMs < last.tsMs) {
+      return update;
+    }
     lastSources.delete(key);
-    lastSources.set(key, update.source as Record<string, unknown>);
+    lastSources.set(key, { source: update.source as Record<string, unknown>, tsMs: updateTsMs });
     if (lastSources.size > SOURCE_REGISTRY_MAX_RECORDS) {
       const oldest = lastSources.keys().next();
       if (!oldest.done) lastSources.delete(oldest.value);
@@ -216,7 +225,7 @@ function withRememberedSource(
     return update;
   }
   const remembered = lastSources.get(key);
-  return remembered ? { ...update, source: remembered as DeltaUpdate["source"] } : update;
+  return remembered ? { ...update, source: remembered.source as DeltaUpdate["source"] } : update;
 }
 
 function evictStaleAndOverflow(ctx: RegistryContext, nowMs: number): void {
@@ -337,7 +346,10 @@ function upsertSingleUpdate(
   sourceClientInstanceId: string
 ): void {
   const { records, metrics } = ctx;
-  const update = withRememberedSource(ctx, incoming, context, sourceClientInstanceId);
+  const updateTs = normalizeText(incoming.timestamp);
+  const parsedIncomingTs = updateTs ? Date.parse(updateTs) : NaN;
+  const updateTsMs = Number.isFinite(parsedIncomingTs) ? parsedIncomingTs : Date.now();
+  const update = withRememberedSource(ctx, incoming, context, sourceClientInstanceId, updateTsMs);
   const identity = toCanonicalIdentity(update, sourceClientInstanceId);
   if (!identity) {
     metrics.missingIdentity++;
@@ -345,9 +357,6 @@ function upsertSingleUpdate(
   }
   const key = createSourceKey(update, identity);
   const nowIso = new Date().toISOString();
-  const updateTs = normalizeText(update.timestamp);
-  const parsedIncomingTs = updateTs ? Date.parse(updateTs) : NaN;
-  const updateTsMs = Number.isFinite(parsedIncomingTs) ? parsedIncomingTs : Date.now();
 
   const existing = records.get(key);
   const mergedBase = buildMergedBase(
@@ -453,7 +462,7 @@ export function createSourceRegistry(app: { debug: (msg: string) => void }) {
     },
     evictions: 0,
     lastLoggedRegistrySize: 0,
-    lastSources: new Map<string, Record<string, unknown>>()
+    lastSources: new Map<string, { source: Record<string, unknown>; tsMs: number }>()
   };
 
   function getMetrics(): SourceRegistryMetrics {

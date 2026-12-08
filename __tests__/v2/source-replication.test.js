@@ -158,6 +158,38 @@ describe("source replication registry", () => {
     expect(record.raw.source).toEqual(nmea("RMC"));
   });
 
+  test("a delayed older source does not replace the remembered newer one", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const n2k = (pgn) => ({ label: "N2K", type: "NMEA2000", src: "3", pgn });
+    const send = (second, source) =>
+      registry.upsertFromDelta(
+        {
+          context: "vessels.self",
+          updates: [
+            {
+              timestamp: `2026-04-27T00:00:0${second}.000Z`,
+              $source: "n2k.3",
+              ...(source ? { source } : {}),
+              values: [{ path: "navigation.speedOverGround", value: second }]
+            }
+          ]
+        },
+        "client-a"
+      );
+
+    // Delivery order 0, 2, 1, 3: seq 1 (PGN A) arrives after seq 2 (PGN B),
+    // and seq 3 omits its unchanged source B.
+    send(0, n2k(129025));
+    send(2, n2k(129026));
+    send(1, n2k(129025));
+    expect(registry.snapshot().sources[0].identity.pgn).toBe(129026);
+    send(3, undefined);
+
+    const [record] = registry.snapshot().sources;
+    expect(record.identity.pgn).toBe(129026);
+    expect(record.raw.source).toEqual(n2k(129026));
+  });
+
   test("uses source update timestamp precedence when merging identity upgrades", () => {
     const registry = createSourceRegistry({ debug: jest.fn() });
     registry.upsertFromDelta(
