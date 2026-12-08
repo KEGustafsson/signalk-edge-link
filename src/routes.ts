@@ -543,20 +543,33 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   let authFailureOverflow: AuthFailureBudget | null = null;
   const authDenialLogMap = new Map<string, { lastLogged: number; suppressed: number }>();
 
-  /** Make room for one new key, dropping an expired entry first, then the oldest. */
-  function makeRoomForKey<V>(map: Map<string, V>, isExpired: (value: V) => boolean): void {
-    if (map.size < RATE_LIMIT_MAX_KEYS) {
-      return;
+  /**
+   * Shared log spacing for new sources while authDenialLogMap holds
+   * RATE_LIMIT_MAX_KEYS sources that are all within their log interval: no
+   * record is dropped early, so a source cannot reset its spacing or lose its
+   * suppressed count through denials from other addresses.
+   */
+  let authDenialLogOverflow: { lastLogged: number; suppressed: number } | null = null;
+
+  /** Room for a new source: drop a record past its interval, reporting its
+   *  suppressed count first; false if every record is within its interval. */
+  function makeRoomForDenialLog(now: number): boolean {
+    if (authDenialLogMap.size < RATE_LIMIT_MAX_KEYS) {
+      return true;
     }
-    for (const [key, value] of map.entries()) {
-      if (isExpired(value)) {
-        map.delete(key);
-        return;
+    for (const [key, value] of authDenialLogMap.entries()) {
+      if (now - value.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS) {
+        authDenialLogMap.delete(key);
+        reportSuppressedDenials(value.suppressed, `from ${printableAddress(key)}`);
+        return true;
       }
     }
-    const oldest = map.keys().next();
-    if (!oldest.done) {
-      map.delete(oldest.value);
+    return false;
+  }
+
+  function reportSuppressedDenials(suppressed: number, from: string): void {
+    if (suppressed > 0 && app && typeof app.error === "function") {
+      app.error(`[management-api] ${suppressed} more denied ${from} since the last report`);
     }
   }
 
@@ -625,22 +638,33 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       return;
     }
     const now = Date.now();
+    const line =
+      `[management-api] denied request from ${printableAddress(address)} ` +
+      `action=${normalizedAction} reason=${reason}`;
     const entry = authDenialLogMap.get(key);
     if (entry && now - entry.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS) {
       entry.suppressed++;
       return;
     }
-    if (!entry) {
-      makeRoomForKey(
-        authDenialLogMap,
-        (value) => now - value.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS
+    if (!entry && !makeRoomForDenialLog(now)) {
+      const shared = authDenialLogOverflow;
+      if (shared && now - shared.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS) {
+        shared.suppressed++;
+        return;
+      }
+      authDenialLogOverflow = { lastLogged: now, suppressed: 0 };
+      app.error(
+        line +
+          (shared && shared.suppressed > 0
+            ? ` (${shared.suppressed} more denied from untracked sources since the last report)`
+            : "")
       );
+      return;
     }
     const suppressed = entry ? entry.suppressed : 0;
     authDenialLogMap.set(key, { lastLogged: now, suppressed: 0 });
     app.error(
-      `[management-api] denied request from ${printableAddress(address)} ` +
-        `action=${normalizedAction} reason=${reason}` +
+      line +
         (suppressed > 0
           ? ` (${suppressed} more denied from this source since the last report)`
           : "")
@@ -768,6 +792,13 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
           authDenialLogMap.delete(key);
         }
       }
+      if (
+        authDenialLogOverflow &&
+        now - authDenialLogOverflow.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS
+      ) {
+        reportSuppressedDenials(authDenialLogOverflow.suppressed, "from untracked sources");
+        authDenialLogOverflow = null;
+      }
     }, RATE_LIMIT_WINDOW);
   }
 
@@ -783,6 +814,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     authFailureMap.clear();
     authFailureOverflow = null;
     authDenialLogMap.clear();
+    authDenialLogOverflow = null;
     // Kept after the call: routes are registered once but the plugin stops and
     // starts many times, and every stop must flush pending threshold saves.
     if (stopMonitoringTimers) {

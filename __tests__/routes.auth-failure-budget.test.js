@@ -213,6 +213,49 @@ describe("management auth failure budget", () => {
     expect(denials().join("\n")).not.toContain("guess");
   });
 
+  test("a full denial-log map keeps each source's log spacing and count", async () => {
+    const { app, status } = setup(createRoutesWithMaxKeys(3));
+    const logged = () => app.error.mock.calls.map((c) => c[0]).filter((m) => m.includes("denied"));
+    await status("192.0.2.1");
+    await status("192.0.2.1");
+    await status("192.0.2.2");
+    await status("192.0.2.3");
+    await status("198.51.100.1");
+    await status("198.51.100.2");
+    await status("192.0.2.1");
+
+    expect(logged()).toEqual([
+      "[management-api] denied request from 192.0.2.1 action=status.read reason=missing_token",
+      "[management-api] denied request from 192.0.2.2 action=status.read reason=missing_token",
+      "[management-api] denied request from 192.0.2.3 action=status.read reason=missing_token",
+      "[management-api] denied request from 198.51.100.1 action=status.read reason=missing_token"
+    ]);
+
+    now += 60_000;
+    await status("192.0.2.1");
+    expect(logged()[4]).toBe(
+      "[management-api] denied request from 192.0.2.1 action=status.read reason=missing_token" +
+        " (2 more denied from this source since the last report)"
+    );
+  });
+
+  test("a full denial-log map drops a source past its interval and reports its count", async () => {
+    const { app, status } = setup(createRoutesWithMaxKeys(3));
+    const logged = () => app.error.mock.calls.map((c) => c[0]).filter((m) => m.includes("denied"));
+    await status("192.0.2.1");
+    await status("192.0.2.1");
+    now += 30_000;
+    await status("192.0.2.2");
+    await status("192.0.2.3");
+    now += 30_000;
+    await status("192.0.2.4");
+
+    expect(logged().slice(3)).toEqual([
+      "[management-api] 1 more denied from 192.0.2.1 since the last report",
+      "[management-api] denied request from 192.0.2.4 action=status.read reason=missing_token"
+    ]);
+  });
+
   test("the cleanup interval keeps a suppressed denial count until it is reported", async () => {
     jest.useFakeTimers({ doNotFake: ["Date", "nextTick", "setImmediate", "queueMicrotask"] });
     const { app, routes, status } = setup();
