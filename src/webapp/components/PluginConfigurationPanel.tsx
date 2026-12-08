@@ -1,5 +1,5 @@
 import React from "react";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Form from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
 import { RJSFSchema, UiSchema, ValidatorType, getDefaultFormState } from "@rjsf/utils";
@@ -908,8 +908,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   }
 
   // ── Duplicate server-port detection ─────────────────────────────────────────
-  const serverPorts = connections.filter((c) => c.serverType === "server").map((c) => c.udpPort);
-  const duplicatePortSet = new Set(serverPorts.filter((p, i) => serverPorts.indexOf(p) !== i));
+  // Memoised so handleSave's useCallback is not rebuilt on every render.
+  const duplicatePortSet = useMemo(() => {
+    const serverPorts = connections.filter((c) => c.serverType === "server").map((c) => c.udpPort);
+    return new Set(serverPorts.filter((p, i) => serverPorts.indexOf(p) !== i));
+  }, [connections]);
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   function markDirty() {

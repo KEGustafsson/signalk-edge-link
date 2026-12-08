@@ -73,6 +73,10 @@ function Dashboard() {
     setMetrics(null);
   }, [activeId]);
 
+  const notify = useCallback((message: string, type: string) => {
+    setNotification({ message, type });
+  }, []);
+
   useEffect(() => {
     const load = async () => {
       try {
@@ -104,11 +108,7 @@ function Dashboard() {
       }
     };
     load();
-  }, [request, authMessage]);
-
-  const notify = useCallback((message: string, type: string) => {
-    setNotification({ message, type });
-  }, []);
+  }, [request, authMessage, notify]);
 
   const [metricsTick, setMetricsTick] = useState(0);
   const metricsPollStatus = useMetricsPolling(
