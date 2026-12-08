@@ -54,6 +54,15 @@ Stages in order, with the module that implements each. Settings are defined in [
 
 A v1 client skips `useValueDedup`, compact tuples, the v3 header and the retransmit queue, and sends the encrypted payload as the whole datagram ([`v1.ts`](../src/transport/pipeline/v1.ts)).
 
+## Source elision
+
+The client omits a repeated structured `source` ([`source-elision.ts`](../src/codec/source-elision.ts)) and the server restores it ([`source-registry.ts`](../src/domain/source-registry.ts)):
+
+- The server remembers the last `source` each client sent per `context` and `$source`: at most 5,000 (`SOURCE_REGISTRY_MAX_RECORDS`), together at most 4 Mi characters counting each `source` as JSON plus its client, `context` and `$source` (`SOURCE_REGISTRY_REMEMBERED_SOURCES_MAX_JSON_LENGTH`), forgetting the one received longest ago. A `source` longer than 2,048 characters as JSON (`SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH`) is sent on every update and not remembered.
+- An update with only `$source` whose `source` was forgotten keeps the identity of the record the same client last updated. When the record is gone too, the record gets the placeholder label `legacy:<$source>` and type `legacy`. The client adds the `source` to the first update for that `context` and `$source` once 60 s have passed since it last sent it, so the placeholder normally lasts about 60 s; it lasts longer if the client stops sending updates for that `$source`, or on v1, which does not retransmit, if that update is lost. A placeholder label or type never replaces one that came from a `source`, and a `source` always replaces a placeholder, whatever the timestamps.
+- A `source` on an update whose timestamp is older than the remembered one's, such as a delayed packet, does not replace it, and the client keeps sending that `source` until an update with a timestamp no older than the remembered one carries it. A `source` on an update without a timestamp always replaces the remembered one.
+- The server applies these rules in arrival order, and the reliable receiver accepts packets out of order while it fills a gap. When the `source` changes between two updates whose order decides which one is remembered (equal timestamps, or either without a timestamp), the client keeps sending the `source` until an update with a later timestamp than both carries it; after a change involving an update without a timestamp, it sends that `source` on every update.
+
 ## Server inbound (v3)
 
 Entry point: [`receive.ts`](../src/transport/pipeline/reliable-server/receive.ts).
