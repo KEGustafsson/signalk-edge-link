@@ -111,7 +111,7 @@ function Dashboard() {
   }, []);
 
   const [metricsTick, setMetricsTick] = useState(0);
-  useMetricsPolling(
+  const metricsPollStatus = useMetricsPolling(
     activeId,
     (data) => {
       setMetrics(data);
@@ -156,6 +156,7 @@ function Dashboard() {
             connId={activeId}
             metrics={metrics}
             refreshTick={metricsTick}
+            metricsPollStatus={metricsPollStatus}
             pluginConfig={pluginConfig}
             pluginSchema={pluginSchema}
             activeConnectionIndex={Math.max(activeIndex, 0)}
@@ -168,6 +169,7 @@ function Dashboard() {
             connId={activeId}
             metrics={metrics}
             refreshTick={metricsTick}
+            metricsPollStatus={metricsPollStatus}
             pluginConfig={pluginConfig}
             pluginSchema={pluginSchema}
             activeConnectionIndex={Math.max(activeIndex, 0)}

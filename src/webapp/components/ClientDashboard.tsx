@@ -16,6 +16,7 @@ import {
   bondingPath,
   bondingFailoverPath
 } from "../utils";
+import { MetricsPollStatus } from "../hooks/useMetricsPolling";
 import { useApi, ApiError, readErrorMessage } from "../hooks/useApi";
 import { getTokenHelpText } from "../utils/apiFetch";
 import { MetricsCard } from "./cards/MetricsCard";
@@ -63,6 +64,7 @@ interface Props {
   onPluginConfigSaved: (cfg: Record<string, unknown>) => void;
   /** Increments on each metrics poll; re-fetches the v3 monitoring surfaces. */
   refreshTick?: number;
+  metricsPollStatus?: MetricsPollStatus;
 }
 
 export function ClientDashboard({
@@ -73,7 +75,8 @@ export function ClientDashboard({
   activeConnectionIndex,
   onNotify,
   onPluginConfigSaved,
-  refreshTick = 0
+  refreshTick = 0,
+  metricsPollStatus
 }: Props) {
   const [deltaTimer, setDeltaTimer] = useState<DeltaTimerConfig | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionConfig | null>(null);
@@ -314,7 +317,7 @@ export function ClientDashboard({
           <p>Track transmission quality, reliability, and runtime performance.</p>
         </div>
         <div className="page-group-content">
-          <MetricsCard metrics={metrics} />
+          <MetricsCard metrics={metrics} pollStatus={metricsPollStatus} />
           {isV3 && (
             <>
               <NetworkQualityCard metrics={metrics} />

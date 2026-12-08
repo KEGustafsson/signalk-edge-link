@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MetricsData } from "../types";
 import { metricsPath, METRICS_REFRESH_INTERVAL } from "../utils";
 import { useApi, ApiError } from "./useApi";
@@ -10,13 +10,27 @@ import { useApi, ApiError } from "./useApi";
  * recovery), so a persistent 401/429/503 surfaces to the operator instead of
  * leaving the dashboard on "Loading metrics…" forever. Aborts from unmount or a
  * connection switch are never reported.
+ *
+ * Returns the last failure (every poll, not once per streak) and the time of
+ * the last successful poll, so the metrics card can say how old its figures
+ * are and why they stopped updating.
  */
+export interface MetricsPollStatus {
+  /** Last poll failure, cleared by the next success. */
+  lastError: { message: string; at: number } | null;
+  /** Date.now() of the last successful poll. */
+  updatedAt: number | null;
+}
+
+const NO_STATUS: MetricsPollStatus = { lastError: null, updatedAt: null };
+
 export function useMetricsPolling(
   connId: string | null,
   onData: (metrics: MetricsData) => void,
   onError?: (message: string, err: ApiError) => void
-) {
+): MetricsPollStatus {
   const { request, authMessage } = useApi();
+  const [status, setStatus] = useState<MetricsPollStatus>(NO_STATUS);
   const onDataRef = useRef(onData);
   const onErrorRef = useRef(onError);
 
@@ -31,6 +45,8 @@ export function useMetricsPolling(
   });
 
   useEffect(() => {
+    // A new connection starts with no status; the old one's does not apply.
+    setStatus(NO_STATUS);
     if (!connId) return;
 
     const path = metricsPath(connId);
@@ -40,6 +56,7 @@ export function useMetricsPolling(
     let reportedFailure = false;
 
     const report = (message: string, err: ApiError) => {
+      setStatus((prev) => ({ ...prev, lastError: { message, at: Date.now() } }));
       if (reportedFailure) return;
       reportedFailure = true;
       onErrorRef.current?.(message, err);
@@ -54,7 +71,10 @@ export function useMetricsPolling(
         if (stopped) return;
         if (res.ok) {
           reportedFailure = false;
-          onDataRef.current(await res.json());
+          const data = await res.json();
+          if (stopped) return;
+          setStatus({ lastError: null, updatedAt: Date.now() });
+          onDataRef.current(data);
         } else {
           const httpError = Object.assign(new Error(`HTTP ${res.status}`), {
             status: res.status,
@@ -97,4 +117,6 @@ export function useMetricsPolling(
       controller?.abort();
     };
   }, [connId, request, authMessage]);
+
+  return status;
 }

@@ -60,7 +60,7 @@ When a management request returns 401 or 403, the panel and the dashboard show a
 
 ## 2. Runtime dashboard (`/plugins/signalk-edge-link/`)
 
-Metrics poll continuously on either peer.
+Metrics poll every 15 seconds on either peer. When a poll fails, the Performance Metrics card shows "Last poll failed … ago" with the reason, and keeps the last figures with an "Updated … ago" line so their age is visible. Error notifications stay on screen until closed with their **×** button; success and warning notifications close after 4 seconds.
 
 ### Connection tabs
 

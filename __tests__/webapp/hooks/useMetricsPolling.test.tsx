@@ -70,6 +70,35 @@ describe("useMetricsPolling", () => {
     expect(clearSpy).toHaveBeenCalled();
   });
 
+  test("returns every poll failure and the time of the last success", async () => {
+    (apiFetch as jest.Mock)
+      .mockResolvedValueOnce({ status: 200, ok: true, json: () => Promise.resolve(fakeMetrics) })
+      .mockResolvedValue({ status: 503, ok: false });
+    const onError = jest.fn();
+    const { result } = renderHook(() => useMetricsPolling("conn-1", jest.fn(), onError));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10);
+    });
+    expect(result.current.lastError).toBeNull();
+    const firstSuccess = result.current.updatedAt;
+    expect(firstSuccess).not.toBeNull();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(15000);
+    });
+    const firstFailure = result.current.lastError;
+    expect(firstFailure?.message).toBe("Metrics unavailable (HTTP 503)");
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(15000);
+    });
+    // The toast callback fires once per streak; the returned status tracks
+    // every failure so the card can show its age.
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(result.current.lastError!.at).toBeGreaterThan(firstFailure!.at);
+    expect(result.current.updatedAt).toBe(firstSuccess);
+  });
+
   test("skips polls while the page is hidden and polls when it is shown", async () => {
     const hidden = jest.spyOn(document, "hidden", "get").mockReturnValue(false);
     try {

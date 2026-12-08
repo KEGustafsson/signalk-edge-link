@@ -6,6 +6,8 @@ interface Props {
   onDismiss: () => void;
 }
 
+const AUTO_DISMISS_MS = 4000;
+
 export function Notification({ message, type, onDismiss }: Props) {
   // Hold onDismiss in a ref so the auto-dismiss timer is keyed on the message
   // alone. Callers commonly pass a fresh inline arrow each render, which
@@ -22,10 +24,13 @@ export function Notification({ message, type, onDismiss }: Props) {
     onDismissRef.current = onDismiss;
   });
 
+  // Errors stay until dismissed: a failure that vanished after 4 s left the
+  // dashboard showing stale values with nothing saying why.
   useEffect(() => {
-    const timer = setTimeout(() => onDismissRef.current(), 4000);
+    if (type === "error") return;
+    const timer = setTimeout(() => onDismissRef.current(), AUTO_DISMISS_MS);
     return () => clearTimeout(timer);
-  }, [message]);
+  }, [message, type]);
 
   return (
     // role=status + aria-live so save results and auth errors are announced;
@@ -37,6 +42,14 @@ export function Notification({ message, type, onDismiss }: Props) {
       aria-live={type === "error" ? "assertive" : "polite"}
     >
       {message}
+      <button
+        type="button"
+        className="notification-dismiss"
+        aria-label="Dismiss notification"
+        onClick={onDismiss}
+      >
+        ×
+      </button>
     </div>
   );
 }
