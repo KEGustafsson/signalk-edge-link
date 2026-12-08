@@ -181,7 +181,7 @@ Each link also reports `address` and `port`.
 
 ## Fleet Sharing Metrics
 
-`GET /metrics` reports the first connection only; `GET /connections/:id/metrics` reports a given connection. Both include a `fleet` object once fleet sharing has started on that connection ([configuration](configuration-reference.md#fleet-sharing-advancedv3-only), [protocol](protocol-v3-spec.md)); before that, and on connections with fleet sharing off, `fleet` is `null`. When sharing stops (connection stopped, or socket recovery in progress), the counters stay so Prometheus counters do not reset. A server's `state` then reads `disabled`; a client keeps its last `state` until its fleet stream changes. Server and client fields share the object; each side increments only its own. Prometheus exports every numeric field as `signalk_edge_link_fleet_*` (`members`, `contextsKnown` and `minRateFactor` as gauges, the rest as `_total` counters), and `state` as the `fleet_active` gauge (1 when `active`), with only the `mode` and `instance` labels — no vessel, context or path labels. Fleet series appear only while `fleet` is non-null.
+`GET /metrics` reports the first connection only; `GET /connections/:id/metrics` reports a given connection. Both include a `fleet` object once fleet sharing has started on that connection ([configuration](configuration-reference.md#fleet-sharing-advancedv3-only), [protocol](protocol-v3-spec.md)); before that, and on connections with fleet sharing off, `fleet` is `null`. When sharing stops (connection stopped, or socket recovery in progress), the counters stay so Prometheus counters do not reset. A server's `state` then reads `disabled`; a client keeps its last `state` until its fleet stream changes. Server and client fields share the object; each side increments only its own. Prometheus exports every numeric field as `signalk_edge_link_fleet_*` (`members`, `contextsKnown` and `minRateFactor` as gauges, the rest as `_total` counters), and `state` as the `fleet_active` gauge (1 when `active`), with only the `mode`, `instance` and `connection` labels — no vessel, context or path labels. Fleet series appear only while `fleet` is non-null.
 
 | Field                | Side   | Prometheus                                           | Description                                                                                                                                                                                                                                                                                                                                             |
 | -------------------- | ------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -222,15 +222,15 @@ FLEET_DATA reaches a vessel only while its NAT mapping is open. The client's out
 
 `GET /status` and `GET /metrics` include a `managementAuth` block **only when a management token is configured** (`managementApiToken` or `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`); in open-access mode it is omitted, and `/prometheus` likewise omits `signalk_edge_link_management_auth_requests_total`.
 
-| Field      | Description                                                                                                                                                           |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `total`    | Management auth decisions since route registration                                                                                                                    |
-| `allowed`  | Decisions that allowed the request                                                                                                                                    |
-| `denied`   | Decisions that rejected the request                                                                                                                                   |
-| `byReason` | Counts by reason: `open_access`, `valid_token`, `missing_token`, `invalid_token`, `token_required_unconfigured`, `config_read_error`                                  |
-| `byAction` | Per route action (`status.read`, `metrics.read`, ...; see [api-reference.md](api-reference.md#endpoint-index)): `total`, `allowed`, `denied`, `reasons`, `byDecision` |
+| Field      | Description                                                                                                                                                                                                                                  |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `total`    | Management auth decisions since route registration                                                                                                                                                                                           |
+| `allowed`  | Decisions that allowed the request                                                                                                                                                                                                           |
+| `denied`   | Decisions that rejected the request                                                                                                                                                                                                          |
+| `byReason` | Counts by reason: `open_access`, `valid_token`, `missing_token`, `invalid_token`, `token_required_unconfigured`, `config_read_error`, `auth_rate_limited` (failed-auth budget exhausted, [security.md](security.md#management-api-security)) |
+| `byAction` | Per route action (`status.read`, `metrics.read`, ...; see [api-reference.md](api-reference.md#endpoint-index)): `total`, `allowed`, `denied`, `reasons`, `byDecision`                                                                        |
 
-Prometheus: `signalk_edge_link_management_auth_requests_total{decision, reason, action}` (counter). These series carry no `mode` or `instance` label. Token values, transport secrets, client addresses, user agents and raw request paths are never recorded.
+Prometheus: `signalk_edge_link_management_auth_requests_total{decision, reason, action}` (counter). These series carry no `mode`, `instance` or `connection` label. Token values, transport secrets, client addresses, user agents and raw request paths are never recorded.
 
 ---
 
@@ -247,7 +247,8 @@ Alerts run on Advanced (v3) client instances. A metric alerts when its value is 
 | `queueDepth`     | 100             | 500              |
 
 - Notifications (only with `enableNotifications: true`) go to `notifications.signalk-edge-link.<instanceId>.<metric>` (`notifications.signalk-edge-link.<metric>` without an instance ID), with state `warn` for warning and `alert` for critical, and `normal` when the condition clears.
-- Notifications per metric are limited to one per 60 s cooldown; while a level is notified, a change to a different level, up or down, is sent immediately. After a clear the cooldown still runs, so a new alert inside it waits until it expires. A clear is sent only for a metric that was notified.
+- Notifications per metric are limited to one per 60 s cooldown. A level more severe than any already notified in the current cooldown is sent immediately (warning → critical, or an alert after a clear that is above the level cleared); critical → warning, and a re-alert at a level already notified, wait until the cooldown expires. A clear is sent only for a metric that was notified.
+- Stopping, restarting, renaming or deleting the instance, which includes the restart after `enableNotifications` is turned off, sends a `normal` clear for every metric still notified.
 - `activeAlerts` in `GET /monitoring/alerts` and the gauge follow the live condition regardless of cooldown.
 - Prometheus: `signalk_edge_link_alert_<metric>` gauge, 0=ok, 1=warning, 2=critical. One series per metric in `alertThresholds` (plus any active alert), published even when not alerting, so `== 0` rules work. `<metric>` has characters outside `[a-zA-Z0-9_]` replaced by `_`.
 
@@ -297,7 +298,7 @@ When an instance ID is configured, the paths are namespaced as `networking.edgeL
 | `alert_<metric>`                                            | [Alerts](#alerts)                                               |
 | Management auth                                             | [Management API Auth Telemetry](#management-api-auth-telemetry) |
 
-Every series except the management-auth one carries a `mode` label (`"client"` or `"server"`), plus an `instance` label when an instance ID is configured. Smart-batching series are client only; RTT, jitter and link-quality series are omitted until the link has a timed RTT; loss and retransmit-rate series are omitted only while their own value is absent; bonding series appear only with bonding enabled.
+Every series except the management-auth one carries a `mode` label (`"client"` or `"server"`), plus `connection` and `instance` labels, both set to the instance ID, when one is configured. Query by `connection`: Prometheus attaches its own `instance` label (the scrape target) to every series, so with the default `honor_labels: false` the plugin's `instance` is stored as `exported_instance`. `instance` is kept for existing dashboards. Each metric family is one contiguous block, with its `# HELP` and `# TYPE` once, followed by the samples of every instance. Smart-batching series are client only; RTT, jitter and link-quality series are omitted until the link has a timed RTT; loss and retransmit-rate series are omitted only while their own value is absent; bonding series appear only with bonding enabled.
 
 ### Prometheus scrape configuration
 
@@ -316,7 +317,7 @@ scrape_configs:
       - targets: ["signalk-server:3000"]
 ```
 
-Drop the `authorization` block only on an install with no token; [security.md](security.md) explains why that state is not recommended. No Grafana dashboard JSON is bundled; build one from these series.
+Leave `honor_labels` at its default (`false`) so the target's `instance` label is kept, and select a connection with the `connection` label, for example `signalk_edge_link_rtt_milliseconds{connection="vessel-client"}`. Drop the `authorization` block only on an install with no token; [security.md](security.md) explains why that state is not recommended. No Grafana dashboard JSON is bundled; build one from these series.
 
 ---
 

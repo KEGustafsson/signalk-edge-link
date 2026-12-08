@@ -290,8 +290,14 @@ export function formatPrometheusMetrics(
   const metricMeta = opts.sharedMeta instanceof Set ? opts.sharedMeta : new Set<string>();
   const instanceId: string | null = state.instanceId || null;
 
-  // Base labels present on every time-series.
-  const baseLabels: Record<string, string> = instanceId ? { mode, instance: instanceId } : { mode };
+  // Base labels present on every time-series. `instance` collides with the
+  // target label Prometheus attaches to every scrape, so under the default
+  // honor_labels: false it arrives as `exported_instance`. `connection`
+  // carries the same ID under a name Prometheus leaves alone; `instance` stays
+  // for existing dashboards.
+  const baseLabels: Record<string, string> = instanceId
+    ? { mode, instance: instanceId, connection: instanceId }
+    : { mode };
 
   const e = new MetricEmitter(baseLabels, metricMeta);
 
@@ -307,6 +313,43 @@ export function formatPrometheusMetrics(
 
   e.lines.push(""); // trailing newline
   return e.lines.join("\n");
+}
+
+/** Metric family a sample, HELP or TYPE line belongs to. */
+function exposedFamilyName(line: string): string {
+  if (line.startsWith("# HELP ") || line.startsWith("# TYPE ")) {
+    return line.split(" ")[2] || "";
+  }
+  const match = /^[a-zA-Z_:][a-zA-Z0-9_:]*/.exec(line);
+  return match ? match[0] : "";
+}
+
+/**
+ * Join per-instance expositions so every family's lines are contiguous.
+ *
+ * Each part emits all its families in turn, and a shared `sharedMeta` set
+ * writes HELP/TYPE only with the first part, so concatenating parts leaves a
+ * second instance's samples after unrelated families. The text format
+ * requires all lines of one family to form a single group.
+ */
+export function mergePrometheusExpositions(parts: string[]): string {
+  const families = new Map<string, string[]>();
+  for (const part of parts) {
+    for (const line of part.split("\n")) {
+      if (!line) {
+        continue;
+      }
+      const name = exposedFamilyName(line);
+      const group = families.get(name);
+      if (group) {
+        group.push(line);
+      } else {
+        families.set(name, [line]);
+      }
+    }
+  }
+  const lines = [...families.values()].flat();
+  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
 }
 
 /** Formats management-auth counters as a separate Prometheus block; kept isolated from formatPrometheusMetrics so routes that don't expose the management API can omit it from scrape output without mutating the shared metricMeta set. */

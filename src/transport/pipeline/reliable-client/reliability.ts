@@ -123,6 +123,7 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
         break;
       }
       await udpSendAsync(ctx, retransmitPacket, mut.lastAckRinfo.address, mut.lastAckRinfo.port);
+      mut.monitoringHooks?.packetCapture?.capture(retransmitPacket, "send", mut.lastAckRinfo);
       metrics.retransmissions = (metrics.retransmissions ?? 0) + 1;
       if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
         mut.monitoringHooks.packetLossTracker.record(true);
@@ -292,6 +293,10 @@ export async function receiveNAK(
     for (const { sequence, packet: retransmitPacket, attempt } of toRetransmit) {
       app.debug(`Retransmitting seq=${sequence}, attempt=${attempt}`);
       await udpSendAsync(ctx, retransmitPacket, udpAddress, udpPort);
+      mut.monitoringHooks?.packetCapture?.capture(retransmitPacket, "send", {
+        address: udpAddress,
+        port: udpPort
+      });
       metrics.retransmissions = (metrics.retransmissions ?? 0) + 1;
       if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
         mut.monitoringHooks.packetLossTracker.record(true);

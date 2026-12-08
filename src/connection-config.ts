@@ -197,6 +197,82 @@ function validateFleetSharing(
   return null;
 }
 
+/** Validates an `alertThresholds` object; shared with POST /monitoring/alerts. */
+export function validateAlertThresholds(value: unknown, p = ""): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return `${p}alertThresholds must be an object`;
+  }
+  const validMetrics = ["rtt", "packetLoss", "retransmitRate", "jitter", "queueDepth"];
+  for (const [metric, threshold] of Object.entries(value as Record<string, unknown>)) {
+    if (!validMetrics.includes(metric)) {
+      return `${p}alertThresholds: unknown metric '${metric}'`;
+    }
+    if (!threshold || typeof threshold !== "object" || Array.isArray(threshold)) {
+      return `${p}alertThresholds.${metric} must be an object`;
+    }
+    const t = threshold as Record<string, unknown>;
+    if (t.warning !== undefined && !isFiniteNumber(t.warning)) {
+      return `${p}alertThresholds.${metric}.warning must be a finite number`;
+    }
+    if (t.critical !== undefined && !isFiniteNumber(t.critical)) {
+      return `${p}alertThresholds.${metric}.critical must be a finite number`;
+    }
+    // Domain-specific range checks
+    const ratioMetrics = ["packetLoss", "retransmitRate"];
+    if (ratioMetrics.includes(metric)) {
+      if (t.warning !== undefined && ((t.warning as number) < 0 || (t.warning as number) > 1)) {
+        return `${p}alertThresholds.${metric}.warning must be between 0 and 1`;
+      }
+      if (t.critical !== undefined && ((t.critical as number) < 0 || (t.critical as number) > 1)) {
+        return `${p}alertThresholds.${metric}.critical must be between 0 and 1`;
+      }
+    } else {
+      // rtt, jitter, queueDepth must be positive
+      if (t.warning !== undefined && (t.warning as number) <= 0) {
+        return `${p}alertThresholds.${metric}.warning must be > 0`;
+      }
+      if (t.critical !== undefined && (t.critical as number) <= 0) {
+        return `${p}alertThresholds.${metric}.critical must be > 0`;
+      }
+    }
+    if (
+      t.warning !== undefined &&
+      t.critical !== undefined &&
+      (t.warning as number) > (t.critical as number)
+    ) {
+      return `${p}alertThresholds.${metric}.warning must be <= critical`;
+    }
+  }
+  return null;
+}
+
+/** Validates `bonding.failover` thresholds; shared with POST /bonding, which passes an empty label. */
+export function validateBondingFailover(value: unknown, label = "bonding.failover"): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return `${label} must be an object`;
+  }
+  const failoverChecks: [string, number, number][] = [
+    ["rttThreshold", 100, 5000],
+    ["lossThreshold", 0.01, 0.5],
+    ["healthCheckInterval", 500, 10000],
+    ["failbackDelay", 5000, 300000],
+    ["heartbeatTimeout", 1000, 30000]
+  ];
+  for (const [key, min, max] of failoverChecks) {
+    const error = numberRangeError(
+      value as Record<string, unknown>,
+      key,
+      min,
+      max,
+      label ? `${label}.${key}` : key
+    );
+    if (error) {
+      return error;
+    }
+  }
+  return null;
+}
+
 /** Coerce legacy boolean `serverType` values to `"server"` / `"client"` strings. */
 export function normalizeServerType(serverType: unknown): string | undefined {
   if (serverType === true) {
@@ -471,58 +547,9 @@ export function validateConnectionConfig(connection: unknown, prefix = ""): stri
   }
 
   if (conn.alertThresholds !== undefined) {
-    if (
-      !conn.alertThresholds ||
-      typeof conn.alertThresholds !== "object" ||
-      Array.isArray(conn.alertThresholds)
-    ) {
-      return `${p}alertThresholds must be an object`;
-    }
-    const validMetrics = ["rtt", "packetLoss", "retransmitRate", "jitter", "queueDepth"];
-    for (const [metric, threshold] of Object.entries(
-      conn.alertThresholds as Record<string, unknown>
-    )) {
-      if (!validMetrics.includes(metric)) {
-        return `${p}alertThresholds: unknown metric '${metric}'`;
-      }
-      if (!threshold || typeof threshold !== "object" || Array.isArray(threshold)) {
-        return `${p}alertThresholds.${metric} must be an object`;
-      }
-      const t = threshold as Record<string, unknown>;
-      if (t.warning !== undefined && !isFiniteNumber(t.warning)) {
-        return `${p}alertThresholds.${metric}.warning must be a finite number`;
-      }
-      if (t.critical !== undefined && !isFiniteNumber(t.critical)) {
-        return `${p}alertThresholds.${metric}.critical must be a finite number`;
-      }
-      // Domain-specific range checks
-      const ratioMetrics = ["packetLoss", "retransmitRate"];
-      if (ratioMetrics.includes(metric)) {
-        if (t.warning !== undefined && ((t.warning as number) < 0 || (t.warning as number) > 1)) {
-          return `${p}alertThresholds.${metric}.warning must be between 0 and 1`;
-        }
-        if (
-          t.critical !== undefined &&
-          ((t.critical as number) < 0 || (t.critical as number) > 1)
-        ) {
-          return `${p}alertThresholds.${metric}.critical must be between 0 and 1`;
-        }
-      } else {
-        // rtt, jitter, queueDepth must be positive
-        if (t.warning !== undefined && (t.warning as number) <= 0) {
-          return `${p}alertThresholds.${metric}.warning must be > 0`;
-        }
-        if (t.critical !== undefined && (t.critical as number) <= 0) {
-          return `${p}alertThresholds.${metric}.critical must be > 0`;
-        }
-      }
-      if (
-        t.warning !== undefined &&
-        t.critical !== undefined &&
-        (t.warning as number) > (t.critical as number)
-      ) {
-        return `${p}alertThresholds.${metric}.warning must be <= critical`;
-      }
+    const alertError = validateAlertThresholds(conn.alertThresholds, p);
+    if (alertError) {
+      return alertError;
     }
   }
 
@@ -644,31 +671,9 @@ export function validateConnectionConfig(connection: unknown, prefix = ""): stri
       return `${p}bonding.backup.address and bonding.backup.port are required when udpPort is 65535 (the default backup port udpPort + 1 is out of range)`;
     }
     if (bonding.failover !== undefined) {
-      if (
-        !bonding.failover ||
-        typeof bonding.failover !== "object" ||
-        Array.isArray(bonding.failover)
-      ) {
-        return `${p}bonding.failover must be an object`;
-      }
-      const failoverChecks: [string, number, number, string][] = [
-        ["rttThreshold", 100, 5000, `${p}bonding.failover.rttThreshold`],
-        ["lossThreshold", 0.01, 0.5, `${p}bonding.failover.lossThreshold`],
-        ["healthCheckInterval", 500, 10000, `${p}bonding.failover.healthCheckInterval`],
-        ["failbackDelay", 5000, 300000, `${p}bonding.failover.failbackDelay`],
-        ["heartbeatTimeout", 1000, 30000, `${p}bonding.failover.heartbeatTimeout`]
-      ];
-      for (const [key, min, max, label] of failoverChecks) {
-        const error = numberRangeError(
-          bonding.failover as Record<string, unknown>,
-          key,
-          min,
-          max,
-          label
-        );
-        if (error) {
-          return error;
-        }
+      const failoverError = validateBondingFailover(bonding.failover, `${p}bonding.failover`);
+      if (failoverError) {
+        return failoverError;
       }
     }
   }

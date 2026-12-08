@@ -6,8 +6,8 @@ import {
   validateUniqueServerPorts,
   findConnectionIndexByInstanceId
 } from "../connection-config";
-import { validateRuntimeConfigBody } from "./config-validation";
-import { wrap } from "./handler-utils";
+import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
+import { wrap, readRuntimeConfigFile } from "./handler-utils";
 import {
   sendAlertsState,
   sendPacketLossView,
@@ -45,7 +45,6 @@ function register(router: Router, ctx: RouteContext): void {
     getBundleById,
     getEffectiveNetworkQuality,
     getConfigFilePath,
-    loadConfigFile,
     saveConfigFile,
     buildFullMetricsResponse,
     pluginRef,
@@ -73,7 +72,8 @@ function register(router: Router, ctx: RouteContext): void {
       return options.connections.map((c: ConnectionConfig) => ({ ...c }));
     }
 
-    if (options && options.serverType) {
+    // `serverType: false` is the legacy boolean for client mode.
+    if (options && options.serverType !== undefined) {
       return [{ ...options, name: String(options.name || "default") } as ConnectionConfig];
     }
 
@@ -290,6 +290,11 @@ function register(router: Router, ctx: RouteContext): void {
 
         const connections = getCurrentConnectionsConfig();
         connections.push(sanitized);
+
+        const duplicateIdError = findDuplicateConnectionIds(connections);
+        if (duplicateIdError) {
+          return res.status(400).json({ error: duplicateIdError });
+        }
 
         const portError = validateUniqueServerPorts(connections);
         if (portError) {
@@ -510,8 +515,8 @@ function register(router: Router, ctx: RouteContext): void {
         if (!filePath) {
           return res.status(400).json({ error: "Invalid filename" });
         }
-        const config = await loadConfigFile(filePath);
-        res.contentType("application/json").send(JSON.stringify(config || {}));
+        const config = await readRuntimeConfigFile(filePath);
+        res.contentType("application/json").send(JSON.stringify(config));
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
         if (app?.error)

@@ -62,6 +62,12 @@ function resolvePerMetricCooldown(config: Record<string, unknown>): Map<string, 
   return perMetricCooldown;
 }
 
+const LEVEL_RANK: Record<string, number> = { warning: 1, critical: 2 };
+
+function levelRank(level: string | undefined): number {
+  return level === undefined ? 0 : (LEVEL_RANK[level] ?? 0);
+}
+
 export class AlertManager {
   app: AlertApp;
   instanceId: string;
@@ -80,6 +86,8 @@ export class AlertManager {
    * gauge while notifications about it stay rate-limited.
    */
   _notifiedLevel: Map<string, string>;
+  /** Most severe level announced per metric since its cooldown window began. */
+  _windowPeakLevel: Map<string, string>;
 
   /**
    * @param {Object} app - Signal K app instance
@@ -104,6 +112,7 @@ export class AlertManager {
     this.activeAlerts = new Map(); // metricName -> { level, timestamp, value }
     this._lastAlertTime = new Map(); // metricName -> timestamp
     this._notifiedLevel = new Map(); // metricName -> last announced level
+    this._windowPeakLevel = new Map(); // metricName -> peak level this window
   }
 
   /**
@@ -146,17 +155,7 @@ export class AlertManager {
       };
       this.activeAlerts.set(metricName, alert);
 
-      const lastTime = this._lastAlertTime.get(metricName) || 0;
-      const effectiveCooldown = this._perMetricCooldown.get(metricName) ?? this.cooldown;
-      const cooldownExpired = Date.now() - lastTime >= effectiveCooldown;
-      // Compare against what was last announced, not against the live state:
-      // a severity the operator has not been told about is still news.
-      const notified = this._notifiedLevel.get(metricName);
-      const isEscalation = notified !== undefined && notified !== level;
-
-      if (isEscalation || cooldownExpired) {
-        this._lastAlertTime.set(metricName, Date.now());
-        this._notifiedLevel.set(metricName, level);
+      if (this._claimNotification(metricName, level)) {
         this._emitAlert(alert);
         return alert;
       }
@@ -175,6 +174,31 @@ export class AlertManager {
     }
 
     return null;
+  }
+
+  /**
+   * Decide whether an alert at `level` is announced now, and record it if so.
+   *
+   * Only a severity above everything announced in the current cooldown window
+   * skips the cooldown. De-escalation, and a re-alert after a clear at a level
+   * already announced, wait for it; otherwise a value hovering at a threshold
+   * notifies on every check.
+   * @private
+   */
+  _claimNotification(metricName: string, level: string): boolean {
+    const lastTime = this._lastAlertTime.get(metricName) || 0;
+    const effectiveCooldown = this._perMetricCooldown.get(metricName) ?? this.cooldown;
+    const cooldownExpired = Date.now() - lastTime >= effectiveCooldown;
+    const peak = cooldownExpired ? undefined : this._windowPeakLevel.get(metricName);
+    if (!cooldownExpired && levelRank(level) <= levelRank(peak)) {
+      return false;
+    }
+    if (cooldownExpired) {
+      this._lastAlertTime.set(metricName, Date.now());
+    }
+    this._windowPeakLevel.set(metricName, level);
+    this._notifiedLevel.set(metricName, level);
+    return true;
   }
 
   /**
@@ -290,9 +314,15 @@ export class AlertManager {
   }
 
   /**
-   * Reset all active alerts
+   * Reset all active alerts. Clears every notification still raised, so a
+   * stopped, removed or renamed instance does not leave alerts in the tree.
    */
   reset(): void {
+    for (const metricName of this._notifiedLevel.keys()) {
+      this._emitClear(metricName);
+    }
+    this._notifiedLevel.clear();
+    this._windowPeakLevel.clear();
     this.activeAlerts.clear();
     this._lastAlertTime.clear();
   }

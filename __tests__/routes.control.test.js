@@ -192,7 +192,11 @@ describe("POST /delta-timer", () => {
     const state = {
       isServerMode: false,
       pipeline: {
-        getCongestionControl: () => ({ enableAutoMode, getCurrentDeltaTimer: getCurrent })
+        getCongestionControl: () => ({
+          enableAutoMode,
+          getCurrentDeltaTimer: getCurrent,
+          getState: () => ({ enabled: true })
+        })
       }
     };
     controlRoutes.register(router, makeCtx({ getFirstBundle: () => ({ state }) }));
@@ -202,6 +206,65 @@ describe("POST /delta-timer", () => {
     expect(enableAutoMode).toHaveBeenCalledTimes(1);
     expect(res.statusCode).toBe(200);
     expect(res.body.mode).toBe("auto");
+  });
+
+  test("auto mode answers 409 when congestion control is disabled", () => {
+    const enableAutoMode = jest.fn();
+    const router = makeRouterCollector();
+    const state = {
+      isServerMode: false,
+      pipeline: {
+        getCongestionControl: () => ({
+          enableAutoMode,
+          getCurrentDeltaTimer: () => 1000,
+          getState: () => ({ enabled: false })
+        })
+      }
+    };
+    controlRoutes.register(router, makeCtx({ getFirstBundle: () => ({ state }) }));
+    const handler = findHandler(router, "post", "/delta-timer");
+    const res = makeResponse();
+    handler({ body: { mode: "auto" } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toMatch(/congestionControl\.enabled/);
+    expect(enableAutoMode).not.toHaveBeenCalled();
+  });
+
+  test("a manual value re-arms the running batch timer", () => {
+    const router = makeRouterCollector();
+    const rescheduleDeltaTimer = jest.fn();
+    const state = {
+      isServerMode: false,
+      stopped: false,
+      deltaTimer: setTimeout(() => {}, 60000),
+      deltaTimerTime: 10000,
+      rescheduleDeltaTimer,
+      pipeline: null
+    };
+    controlRoutes.register(router, makeCtx({ getFirstBundle: () => ({ state }) }));
+    const handler = findHandler(router, "post", "/delta-timer");
+    const res = makeResponse();
+    handler({ body: { value: 200 } }, res);
+    clearTimeout(state.deltaTimer);
+    expect(res.statusCode).toBe(200);
+    expect(state.deltaTimerTime).toBe(200);
+    expect(rescheduleDeltaTimer).toHaveBeenCalledTimes(1);
+  });
+
+  test("a manual value does not arm a timer that is not running", () => {
+    const router = makeRouterCollector();
+    const rescheduleDeltaTimer = jest.fn();
+    const state = {
+      isServerMode: false,
+      stopped: true,
+      deltaTimer: null,
+      rescheduleDeltaTimer,
+      pipeline: null
+    };
+    controlRoutes.register(router, makeCtx({ getFirstBundle: () => ({ state }) }));
+    const handler = findHandler(router, "post", "/delta-timer");
+    handler({ body: { value: 200 } }, makeResponse());
+    expect(rescheduleDeltaTimer).not.toHaveBeenCalled();
   });
 
   test("returns 400 for non-number value", () => {
@@ -467,5 +530,40 @@ describe("POST /bonding/failover", () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.activeLink).toBe("backup");
+  });
+});
+
+describe("POST /delta-timer re-arm wiring", () => {
+  test("a connection exposes rescheduleDeltaTimer on its state", () => {
+    const { createConnection } = require("../lib/app/connection");
+    const app = {
+      debug: jest.fn(),
+      error: jest.fn(),
+      setPluginStatus: jest.fn(),
+      handleMessage: jest.fn(),
+      reportOutputMessages: jest.fn(),
+      getSelfPath: jest.fn(),
+      getDataDirPath: jest.fn(() => "/nonexistent")
+    };
+    const inst = createConnection(
+      app,
+      {
+        name: "c",
+        serverType: "client",
+        udpPort: 14446,
+        udpAddress: "127.0.0.1",
+        protocolVersion: 3,
+        secretKey: "0123456789abcdef0123456789abcdef"
+      },
+      "c",
+      "signalk-edge-link",
+      jest.fn()
+    );
+    const state = inst.getState();
+    expect(typeof state.rescheduleDeltaTimer).toBe("function");
+    state.deltaTimerTime = 60000;
+    state.rescheduleDeltaTimer();
+    expect(state.deltaTimer).not.toBeNull();
+    clearTimeout(state.deltaTimer);
   });
 });

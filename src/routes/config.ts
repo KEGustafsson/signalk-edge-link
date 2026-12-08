@@ -8,10 +8,11 @@ import type { ConnectionConfig } from "../foundation/types";
 import {
   validateConnectionConfig,
   sanitizeConnectionConfig,
-  validateUniqueServerPorts
+  validateUniqueServerPorts,
+  normalizeServerType
 } from "../connection-config";
-import { validateRuntimeConfigBody } from "./config-validation";
-import { wrap } from "./handler-utils";
+import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
+import { wrap, readRuntimeConfigFile } from "./handler-utils";
 
 /**
  * Registers config routes: /paths, /plugin-config (GET+POST), /plugin-schema,
@@ -29,7 +30,6 @@ function register(router: Router, ctx: RouteContext): void {
     getFirstBundle,
     getFirstClientBundle,
     getConfigFilePath,
-    loadConfigFile,
     saveConfigFile,
     managementAuthMiddleware
   } = ctx;
@@ -67,7 +67,8 @@ function register(router: Router, ctx: RouteContext): void {
       }));
     }
 
-    if (config && typeof config === "object" && config.serverType) {
+    // `serverType: false` is the legacy boolean for client mode.
+    if (config && typeof config === "object" && config.serverType !== undefined) {
       return [{ ...config }];
     }
 
@@ -93,16 +94,18 @@ function register(router: Router, ctx: RouteContext): void {
   }
 
   function getLegacyConnectionIdentityKey(connection: Record<string, unknown>): string | null {
+    // Normalized so the legacy boolean `serverType: false` matches "client".
+    const serverType = normalizeServerType(connection.serverType);
     if (
       !connection.name ||
-      !connection.serverType ||
+      !serverType ||
       connection.udpPort === undefined ||
       connection.udpPort === null
     ) {
       return null;
     }
 
-    return `legacy:${connection.name}::${connection.serverType}::${connection.udpPort}`;
+    return `legacy:${connection.name}::${serverType}::${connection.udpPort}`;
   }
 
   function getConnectionIdentityKey(connection: Record<string, unknown>): string | null {
@@ -132,8 +135,13 @@ function register(router: Router, ctx: RouteContext): void {
         continue;
       }
 
-      if (persistedByIdentity.has(identityKey)) {
-        duplicateIdentityKeys.add(identityKey);
+      const existing = persistedByIdentity.get(identityKey);
+      if (existing) {
+        // Stored copies of one block (same id, same key) are not ambiguous:
+        // whichever matches, the restored key is the same.
+        if (existing.secretKey !== persisted.secretKey) {
+          duplicateIdentityKeys.add(identityKey);
+        }
         continue;
       }
 
@@ -262,13 +270,18 @@ function register(router: Router, ctx: RouteContext): void {
           connectionList = req.body.connections.map((connection: unknown) => ({
             ...(connection as object)
           }));
-        } else if (req.body.serverType) {
+        } else if (req.body.serverType !== undefined) {
           connectionList = [{ ...req.body }];
         } else {
           return res.status(400).json({
             success: false,
             error: "Request body must have a 'connections' array or a top-level 'serverType' field"
           });
+        }
+
+        const duplicateIdError = findDuplicateConnectionIds(connectionList);
+        if (duplicateIdError) {
+          return res.status(400).json({ success: false, error: duplicateIdError });
         }
 
         try {
@@ -471,9 +484,9 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: "Invalid filename" });
         }
 
+        const config = await readRuntimeConfigFile(filePath);
         res.contentType("application/json");
-        const config = await loadConfigFile(filePath);
-        res.send(JSON.stringify(config || {}));
+        res.send(JSON.stringify(config));
       } catch (error: unknown) {
         // Log the detail (may include absolute paths) but return a generic
         // message so filesystem layout is not disclosed to API callers.

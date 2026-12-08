@@ -206,6 +206,13 @@ The planned key-rotation and key-agreement work is in [future-security-and-proto
 
 When `managementApiToken` is set, every management route requires it; with `requireManagementApiToken: true` and no token, the routes fail closed with 403. Token handling, the web UI token sources and the auth telemetry block (which excludes token values, transport secrets, client addresses, user agents and raw request paths) are in [management-tools.md](management-tools.md).
 
+Token guessing is limited and logged:
+
+- A source that presents 10 wrong tokens within 60 s gets `429 Too many failed authentication attempts, please try again later` on every management request for the rest of that 60 s window, a correct token included, so a guesser cannot tell which guess was right. A source is an IPv4 address or an IPv6 /64. A request with no token does not count. The same address resolution as the general 120 requests/min limit applies, including the `trust proxy` handling.
+- These refusals count in the auth telemetry as reason `auth_rate_limited`.
+- A denied request (missing or wrong token, or over the budget) is logged at error level as `[management-api] denied request from <address> action=<action> reason=<reason>`, at most once per minute per source; the next line for that source adds how many denials it left out. The token is never logged.
+- Budgets and log spacing are kept in memory and reset when the plugin stops.
+
 ### Dependency / supply-chain audit policy
 
 | Where                                                                       | Command                                   | Blocks                                                                                                                                                                                        |
@@ -221,5 +228,5 @@ The audit test skips its assertions with a warning when the registry is unreacha
 Packet capture and PCAP export (`/capture/*`) record raw on-the-wire bytes: encrypted payloads, sequence numbers and peer addresses. With no forward secrecy, a stored capture becomes decryptable if the key is later compromised.
 
 - Protect the capture endpoints with a `managementApiToken`; do not run the management API in open-access mode with captures enabled.
-- Keep captures only as long as the analysis needs, then delete them.
+- Keep captures only as long as the analysis needs, then delete them. `POST /capture/clear` empties the in-memory buffer without stopping capture; stopping the plugin also empties it.
 - Store and transfer exported PCAP files as you would the shared key.

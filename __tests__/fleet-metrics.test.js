@@ -35,19 +35,21 @@ describe("fleet Prometheus metrics", () => {
     fleet.state = "active";
     const text = render(metrics);
     expect(validatePrometheusFormat(text).valid).toBe(true);
-    expect(text).toMatch(/signalk_edge_link_fleet_members\{mode="server",instance="hub"\} 3/);
+    expect(text).toMatch(
+      /signalk_edge_link_fleet_members\{mode="server",instance="hub",connection="hub"\} 3/
+    );
     expect(text).toMatch(/signalk_edge_link_fleet_packets_sent_total\{[^}]*\} 12/);
     expect(text).toMatch(/signalk_edge_link_fleet_origin_drops_total\{[^}]*\} 2/);
     expect(text).toContain("# TYPE signalk_edge_link_fleet_hello_deferred_total counter");
     expect(text).toMatch(
-      /signalk_edge_link_fleet_hello_deferred_total\{mode="server",instance="hub"\} 7(?:\n|$)/
+      /signalk_edge_link_fleet_hello_deferred_total\{mode="server",instance="hub",connection="hub"\} 7(?:\n|$)/
     );
     expect(text).toMatch(/signalk_edge_link_fleet_active\{[^}]*\} 1/);
     expect(text).toMatch(/signalk_edge_link_fleet_min_rate_factor\{[^}]*\} 0\.5(?:\n|$)/);
     for (const line of text
       .split("\n")
       .filter((l) => l.includes("_fleet_") && !l.startsWith("#"))) {
-      expect(line).toMatch(/^\S+\{mode="server",instance="hub"\} \d+(?:\.\d+)?$/);
+      expect(line).toMatch(/^\S+\{mode="server",instance="hub",connection="hub"\} \d+(?:\.\d+)?$/);
     }
   });
 });

@@ -421,6 +421,7 @@ export function buildConnectionContext(args: BuildContextArgs): ConnectionContex
   attachCoreHelpers(ctx);
   ctx.services = buildServices(ctx, new MetaCache());
   ctx.configHandlers = createConfigHandlers(ctx, ctx.services.scheduleDeltaTimer);
+  ctx.state.rescheduleDeltaTimer = ctx.services.scheduleDeltaTimer;
 
   return ctx;
 }

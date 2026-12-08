@@ -6,7 +6,24 @@
  * @module routes/handler-utils
  */
 
+import { loadConfigFileSafe } from "../foundation/config-io";
 import type { RouteHandler, RouteRequest, RouteResponse } from "./types";
+
+/**
+ * Read a runtime config file for a GET route: `{}` when it does not exist yet,
+ * a thrown error when it cannot be read or is not JSON, so a corrupt file is
+ * reported instead of being served as an empty config.
+ */
+export async function readRuntimeConfigFile(filePath: string): Promise<unknown> {
+  const result = await loadConfigFileSafe(filePath);
+  if (result.status === "ok") {
+    return result.data ?? {};
+  }
+  if (result.status === "not_found") {
+    return {};
+  }
+  throw new Error(`${result.status}: ${result.message}`);
+}
 
 /**
  * Wrap a (possibly async) handler so a sync throw or a rejected promise

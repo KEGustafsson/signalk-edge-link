@@ -222,6 +222,7 @@ export async function handleControlPacket(
       app.debug(`Dropped control packet from unexpected source ${rinfo.address}:${rinfo.port}`);
       return;
     }
+    mut.monitoringHooks?.packetCapture?.capture(msg, "recv", rinfo);
 
     // The server binds control-packet auth tags to THIS client's epoch (it
     // learned it from our HELLO), so verification uses our own epoch.
