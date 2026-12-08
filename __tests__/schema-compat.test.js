@@ -246,4 +246,27 @@ describe("port fields and bonding links match the validator", () => {
       })
     ).toBe(true);
   });
+
+  test("the plugin schema requires complete bonding links only on reliable connections", () => {
+    const validator = require("@rjsf/validator-ajv8").default;
+    const { buildConnectionItemSchema } = require("../lib/shared/connection-schema");
+    const { validateConnectionConfig } = require("../lib/connection-config");
+    const item = buildConnectionItemSchema();
+    const connection = (protocolVersion) => ({
+      name: "boat",
+      serverType: "client",
+      udpPort: 4446,
+      udpAddress: "10.0.0.9",
+      secretKey: "0123456789abcdef0123456789abcdef",
+      protocolVersion,
+      ...(protocolVersion === 1 ? { testAddress: "127.0.0.1", testPort: 80 } : {}),
+      bonding: { enabled: true, primary: { interface: "10.0.0.5" } }
+    });
+
+    // v1 ignores bonding, so both the validator and the schema accept it.
+    expect(validateConnectionConfig(connection(1))).toBeNull();
+    expect(validator.isValid(item, connection(1), item)).toBe(true);
+    expect(validateConnectionConfig(connection(3))).not.toBeNull();
+    expect(validator.isValid(item, connection(3), item)).toBe(false);
+  });
 });

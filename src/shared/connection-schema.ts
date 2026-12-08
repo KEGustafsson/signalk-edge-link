@@ -624,16 +624,6 @@ export const bondingProperty: SchemaFragment = {
   title: "Connection Bonding (reliable protocol v3 only)",
   description:
     "Requires reliable protocol v3. Dual-link bonding with automatic failover between primary and backup connections.",
-  // validateConnectionConfig requires a given link's address and port only when
-  // bonding is enabled: a link object replaces the udpAddress/udpPort fallback
-  // whole. A disabled bonding block may keep an incomplete link.
-  if: { properties: { enabled: { const: true } }, required: ["enabled"] },
-  then: {
-    properties: {
-      primary: { required: ["address", "port"] },
-      backup: { required: ["address", "port"] }
-    }
-  },
   properties: {
     enabled: {
       type: "boolean",
@@ -807,6 +797,40 @@ export const alertThresholdsProperty: SchemaFragment = {
   }
 };
 
+// validateConnectionConfig requires a given bonding link's address and port
+// only on a reliable (v2+) connection with bonding enabled: a link object
+// replaces the udpAddress/udpPort fallback whole. v1 ignores bonding, and a
+// disabled bonding block may keep an incomplete link.
+const bondingEnabledCondition: SchemaFragment = {
+  properties: { enabled: { const: true } },
+  required: ["enabled"]
+};
+const bondingLinksRequired: SchemaFragment = {
+  properties: {
+    primary: { required: ["address", "port"] },
+    backup: { required: ["address", "port"] }
+  }
+};
+
+/** Bonding as the webapp offers it: only on reliable connections. */
+const reliableBondingProperty: SchemaFragment = {
+  ...bondingProperty,
+  if: bondingEnabledCondition,
+  then: bondingLinksRequired
+};
+
+/** The same requirement on a connection whose protocol version may be v1. */
+const clientBondingLinkRequirement: SchemaFragment = {
+  if: {
+    properties: {
+      protocolVersion: { anyOf: [{ type: "number", minimum: 2 }, { const: "advanced" }] },
+      bonding: bondingEnabledCondition
+    },
+    required: ["protocolVersion", "bonding"]
+  },
+  then: { properties: { bonding: bondingLinksRequired } }
+};
+
 // ── Builder consumed by the backend (`plugin.schema` in src/index.ts) ─────────
 
 /**
@@ -852,7 +876,8 @@ export function buildConnectionItemSchema(): SchemaFragment {
             // validateConnectionConfig — they are exposed in the schema so
             // legacy v1 clients can still set them, but they are not required
             // because reliable v3 clients omit them entirely.
-            required: ["udpAddress"]
+            required: ["udpAddress"],
+            ...clientBondingLinkRequirement
           }
         ]
       }
@@ -929,7 +954,7 @@ export function buildWebappConnectionSchema(
     if (isReliableProtocol) {
       props.reliability = clientReliabilityProperty;
       props.congestionControl = congestionControlProperty;
-      props.bonding = bondingProperty;
+      props.bonding = reliableBondingProperty;
       props.alertThresholds = alertThresholdsProperty;
       props.fleetSharing = clientFleetSharingProperty;
     } else {
