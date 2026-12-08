@@ -8,19 +8,19 @@ scope: full repo
 
 ## Tech Debt
 
-**Large lifecycle orchestrator in `src/app/connection.ts`:**
+**Lifecycle orchestration in `src/app/connection.ts` and `src/app/connection/`:**
 
-- Issue: `src/app/connection.ts` owns plugin-instance lifecycle, sockets, timers, config watchers, Signal K subscriptions, metadata/source snapshot dispatch, and pipeline startup/teardown in one large module.
+- Issue: plugin-instance lifecycle, sockets, timers, config watchers, Signal K subscriptions, metadata/source snapshot dispatch, and pipeline startup/teardown are coordinated by `src/app/connection.ts` and its helpers in `src/app/connection/` (`start-client.ts`, `start-server.ts`, `lifecycle-ops.ts`, `socket-recovery.ts`, …), which share one mutable instance context.
 - Why: The module is the natural point where Signal K app state, connection options, and runtime resources meet.
 - Impact: Changes to one feature can accidentally affect stop/start ordering, cleanup, or recovery behavior for unrelated features.
 - Fix approach: Extract focused lifecycle helpers only when changing that area, and keep regression tests around socket recovery, timer cleanup, and watcher cleanup.
 
-**Reliable transport complexity in `src/transport/pipeline/reliable-client.ts` and `src/transport/pipeline/reliable-server.ts`:**
+**Reliable transport complexity in `src/transport/pipeline/reliable-client{,/*}.ts` and `src/transport/pipeline/reliable-server{,/*}.ts`:**
 
-- Issue: Reliability, retransmission, telemetry, metadata/source snapshots, congestion, and bonding behavior are concentrated in large pipeline modules.
+- Issue: Reliability, retransmission, telemetry, metadata/source snapshots, fleet sharing, congestion, and bonding behavior interact across the pipeline modules and their per-concern helpers, which share one pipeline context per side.
 - Why: v2/v3 behavior evolved from an initially simpler UDP pipeline.
 - Impact: Packet-order, stale session, and reconnect edge cases are easy to miss without targeted tests.
-- Fix approach: Prefer small helper extraction plus tests in `__tests__/v2/` and `test/integration/` when touching these modules.
+- Fix approach: Prefer small helper extraction plus tests in `__tests__/v2/` and `__tests__/integration/` when touching these modules.
 
 **Documentation drift between docs and source layout:**
 
@@ -61,18 +61,11 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 **Browser token handling requires operator care:**
 
-- Risk: Management tokens stored in `localStorage` can be exposed by browser-side compromise; query tokens can leak through history/logs if explicitly enabled.
-- Current mitigation: `src/webapp/utils/apiFetch.ts` disables query-token use by default and supports injected runtime token configuration.
+- Risk: Management tokens stored in `localStorage` can be exposed by browser-side compromise; query tokens can leak through history/logs if explicitly enabled. The web UI writes the token to `localStorage` itself: from the token form shown after a 401/403 and when a new `managementApiToken` is saved in the configuration panel (`src/webapp/utils/authToken.ts`, `src/webapp/components/TokenPrompt.tsx`).
+- Current mitigation: `src/webapp/utils/apiFetch.ts` disables query-token use by default and supports injected runtime token configuration; the UI offers "Forget stored token" to remove the stored copy.
 - Recommendations: Prefer `window.__EDGE_LINK_AUTH__.token` injection or trusted network access for production UI usage.
 
 ## Performance Bottlenecks
-
-**Synchronous option persistence for alert threshold updates:**
-
-- Problem: `POST /monitoring/alerts` persists changes through `app.savePluginOptions` on each request.
-- Evidence: `src/routes/monitoring.ts` calls `app.savePluginOptions` inline on every `POST /monitoring/alerts`; no debounce or coalescing is in place.
-- Cause: Alert updates are persisted immediately for durability.
-- Improvement path: Debounce or coalesce alert persistence per connection, then add tests for persistence ordering and failure responses.
 
 **Ordering cost on the retransmit-queue oldest-N path:**
 
@@ -85,13 +78,13 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 - Problem: Protocol v2/v3 and optional compression/encoding features improve WAN behavior but can increase CPU and memory load on constrained devices.
 - Evidence: Operator guidance exists in `docs/performance-tuning.md` and benchmark reports under `docs/performance/`.
-- Improvement path: Run relevant benchmark scripts under `test/benchmarks/` when changing packet size, batching, compression, or retransmit behavior.
+- Improvement path: Run relevant benchmark scripts under `__tests__/benchmarks/` when changing packet size, batching, compression, or retransmit behavior.
 
 ## Fragile Areas
 
 **Timer and socket cleanup:**
 
-- Why fragile: `src/app/connection.ts`, `src/transport/pipeline/reliable-client.ts`, `src/transport/pipeline/reliable-server.ts`, `src/bonding.ts`, and `src/sequence.ts` create timers, intervals, sockets, and listener callbacks.
+- Why fragile: `src/app/connection.ts` and `src/app/connection/`, the reliable pipelines (`src/transport/pipeline/reliable-client{,/*}.ts`, `src/transport/pipeline/reliable-server{,/*}.ts`), `src/transport/bonding.ts`, and `src/transport/reliability/sequence.ts` create timers, intervals, sockets, and listener callbacks.
 - Common failures: Leaked timers after stop, duplicate socket listeners after recovery, stale pipeline workers, or cleanup order regressions.
 - Safe modification: Pair every new timer/listener/resource with explicit cleanup and add tests around stop/restart/recovery.
 - Test coverage: `__tests__/app/socket-recovery.test.js` covers client socket recovery and `__tests__/app/server-socket-recovery.test.js` covers server-mode re-bind (backoff, listening-gated success, fatal-code handling, shutdown guards).
@@ -108,14 +101,14 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 - Why fragile: `lib/` and `public/` are ignored build outputs but are the package payload.
 - Common failures: Publishing stale built output after source changes if `npm run build` is skipped.
 - Safe modification: Always run `npm run build` before packaging or publishing.
-- Test coverage: `.github/workflows/publish-packages.yml` runs lint, type checks, build, and tests before packing.
+- Test coverage: `.github/workflows/publish-packages.yml` runs lint, type checks, build, and tests before packing, and the `prepublishOnly` script runs `npm run verify:ci-local` before `npm publish`.
 
 ## Scaling Limits
 
 **In-memory client session tracking:**
 
-- Current capacity: Server pipeline limits client sessions globally and per source IP in `src/transport/pipeline/reliable-server.ts`.
-- Limit: `MAX_CLIENT_SESSIONS` and the per-IP cap guard resource growth but also define maximum simultaneous remote session behavior.
+- Current capacity: Server pipeline limits client sessions globally (`MAX_CLIENT_SESSIONS`, enforced in `src/transport/pipeline/reliable-server/sessions.ts`) and per source IP (`MAX_SESSIONS_PER_IP` in `src/transport/pipeline/reliable-server/context.ts`).
+- Limit: Both caps guard resource growth but also define maximum simultaneous remote session behavior.
 - Symptoms at limit: Session eviction, rejected new sessions, and debug/error logs.
 - Scaling path: Adjust constants carefully with DoS and memory tests if higher fan-in is needed.
 
@@ -133,12 +126,6 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 - Risk: the Node floor is `engines.node` in `package.json`, and the versions CI tests and publishes on are set in `.github/workflows/`. Some dependencies may evolve with higher runtime expectations over time.
 - Impact: Servers below the `engines.node` floor must upgrade Node before installing this version.
 - Migration plan: Keep dependency updates tested on the declared minimum or raise `engines.node` deliberately with release notes.
-
-**Frontend TypeScript strictness differs from backend:**
-
-- Risk: `tsconfig.json` is strict for backend code, while `tsconfig.webapp.json` sets `strict: false` and `noImplicitAny: false`.
-- Impact: Webapp type regressions can slip through more easily than backend type regressions.
-- Migration plan: Tighten webapp strictness incrementally with focused component/util fixes.
 
 ## Missing Critical Features
 
@@ -159,13 +146,6 @@ _No outstanding critical-feature gaps in this area at the time of last mapping p
 - Risk: Regressions in rare error/recovery paths can escape broad tests.
 - Priority: High for protocol/lifecycle changes.
 - Difficulty to test: Requires carefully controlled sockets, timers, filesystem watcher behavior, and packet-loss scenarios.
-
-**Route persistence side effects:**
-
-- What's not fully covered: Persistence throttling/coalescing behavior is not implemented for alert updates.
-- Risk: A future fix could accidentally drop operator updates or persist stale thresholds.
-- Priority: Medium.
-- Difficulty to test: Needs fake `savePluginOptions` callbacks and timer control.
 
 ---
 
