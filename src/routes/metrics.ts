@@ -1,6 +1,7 @@
 import {
   formatManagementAuthPrometheusMetrics,
-  formatPrometheusMetrics
+  formatPrometheusMetrics,
+  mergePrometheusExpositions
 } from "../domain/metrics/prometheus";
 import { RouteRequest, RouteResponse, Router, RouteContext } from "./types";
 
@@ -178,7 +179,7 @@ function register(router: Router, ctx: RouteContext): void {
         }
 
         res.set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
-        res.send(parts.join(""));
+        res.send(mergePrometheusExpositions(parts));
       } catch (err: unknown) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
       }
