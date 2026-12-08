@@ -208,7 +208,7 @@ When `managementApiToken` is set, every management route requires it; with `requ
 
 Token guessing is limited and logged:
 
-- A source that presents 10 wrong tokens within 60 s gets `429 Too many failed authentication attempts, please try again later` on every management request for the rest of that 60 s window, a correct token included, so a guesser cannot tell which guess was right. A source is an IPv4 address or an IPv6 /64. A request with no token does not count. The same address resolution as the general 120 requests/min limit applies, including the `trust proxy` handling.
+- A source that presents 10 wrong tokens within 60 s gets `429 Too many failed authentication attempts, please try again later` on every management request for the rest of that 60 s window, a correct token included, so a guesser cannot tell which guess was right. A source is an IPv4 address or an IPv6 /64; an IPv4-mapped IPv6 address (`::ffff:192.0.2.7`, `0:0:0:0:0:ffff:c000:207`, or any other spelling) counts as its IPv4 address. A request with no token does not count. The same address resolution as the general 120 requests/min limit applies, including the `trust proxy` handling.
 - These refusals count in the auth telemetry as reason `auth_rate_limited`.
 - A denied request (missing or wrong token, or over the budget) is logged at error level as `[management-api] denied request from <address> action=<action> reason=<reason>`, at most once per minute per source; the next line for that source adds how many denials it left out. The token is never logged.
 - Budgets and log spacing are kept in memory and reset when the plugin stops.

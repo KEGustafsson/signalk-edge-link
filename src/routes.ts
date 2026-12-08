@@ -48,8 +48,26 @@ const AUTH_FAILURE_MAX_PER_WINDOW = 10;
 /** Minimum spacing between denied-request log lines for one source. */
 const AUTH_DENIAL_LOG_INTERVAL_MS = 60000;
 
+/** The eight 16-bit groups of a valid IPv6 address, `::` and a dotted IPv4 tail expanded. */
+function ipv6Groups(addr: string): number[] {
+  let text = addr;
+  const lastColon = text.lastIndexOf(":");
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const [a, b, c, d] = tail.split(".").map(Number);
+    text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, rest] = text.split("::");
+  const headGroups = head ? head.split(":") : [];
+  const tailGroups = rest ? rest.split(":") : [];
+  const fill =
+    rest === undefined ? [] : new Array(8 - headGroups.length - tailGroups.length).fill("0");
+  return [...headGroups, ...fill, ...tailGroups].map((g) => parseInt(g, 16));
+}
+
 /**
- * Bucket key for failed-auth accounting: the IPv4 address, or the /64 of an
+ * Bucket key for failed-auth accounting: the IPv4 address (an IPv4-mapped
+ * IPv6 address in any spelling counts as its IPv4 address), or the /64 of an
  * IPv6 address, since one host usually controls a whole /64 and could
  * otherwise rotate addresses to reset its budget.
  */
@@ -62,30 +80,19 @@ function authFailureSourceKey(address: string | null): string {
   if (zoneIndex >= 0) {
     addr = addr.slice(0, zoneIndex);
   }
-  if (/^::ffff:/i.test(addr) && net.isIPv4(addr.slice(7))) {
-    addr = addr.slice(7);
-  }
   if (net.isIPv4(addr)) {
     return addr;
   }
   if (!net.isIPv6(addr)) {
     return `other:${addr.slice(0, 64)}`;
   }
-  const groupCount = (part: string) =>
-    part ? part.split(":").reduce((n, g) => n + (g.includes(".") ? 2 : 1), 0) : 0;
-  const [head, tail] = addr.split("::");
-  const headGroups = head ? head.split(":") : [];
-  const groups =
-    tail === undefined
-      ? headGroups
-      : [
-          ...headGroups,
-          ...new Array(8 - groupCount(head) - groupCount(tail)).fill("0"),
-          ...(tail ? tail.split(":") : [])
-        ];
+  const groups = ipv6Groups(addr);
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
+  }
   return `${groups
     .slice(0, 4)
-    .map((g) => parseInt(g, 16).toString(16))
+    .map((g) => g.toString(16))
     .join(":")}::/64`;
 }
 

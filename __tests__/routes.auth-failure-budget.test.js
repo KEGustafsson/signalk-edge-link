@@ -71,6 +71,35 @@ describe("management auth failure budget", () => {
     expect((await status("2001:db8:1:3::1", TOKEN)).statusCode).toBe(200);
   });
 
+  test("every spelling of an IPv4-mapped address counts as that IPv4 address", async () => {
+    const { status } = setup();
+    const spellings = [
+      "::ffff:192.0.2.7",
+      "0:0:0:0:0:ffff:192.0.2.7",
+      "0:0:0:0:0:ffff:c000:207",
+      "::ffff:c000:207",
+      "::FFFF:C000:0207"
+    ];
+    for (let i = 0; i < 10; i++) {
+      await status(spellings[i % spellings.length], `guess-${i}`);
+    }
+    for (const spelling of spellings) {
+      expect((await status(spelling, TOKEN)).statusCode).toBe(429);
+    }
+    expect((await status("192.0.2.7", TOKEN)).statusCode).toBe(429);
+    expect((await status("0:0:0:0:0:ffff:192.0.2.8", TOKEN)).statusCode).toBe(200);
+    expect((await status("::ffff:c000:208", TOKEN)).statusCode).toBe(200);
+  });
+
+  test("equivalent spellings of one IPv6 /64 share a budget", async () => {
+    const { status } = setup();
+    for (let i = 0; i < 10; i++) {
+      await status(`2001:0db8:0001:0002:0:0:0:${i + 1}`, `guess-${i}`);
+    }
+    expect((await status("2001:DB8:1:2::9", TOKEN)).statusCode).toBe(429);
+    expect((await status("2001:db8:1:2:0:0:1.2.3.4", TOKEN)).statusCode).toBe(429);
+  });
+
   test("missing tokens do not spend the budget", async () => {
     const { status } = setup();
     for (let i = 0; i < 20; i++) {
