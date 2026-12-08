@@ -290,6 +290,12 @@ async function resolveRuntimeDir(
     app.debug(`[${instanceId}] Moved runtime files instances/${instanceId} → instances/${dirName}`);
     return target;
   } catch (err: unknown) {
+    // A concurrent start of this connection (stop() then start() while the
+    // first start is still here) may have completed the move first; then the
+    // legacy directory is gone and the target holds the files.
+    if (await isDirectory(target)) {
+      return target;
+    }
     const e = err as NodeJS.ErrnoException;
     app.error(
       `[${instanceId}] Could not move instances/${instanceId} to instances/${dirName} (${e.code ?? e.message}); using instances/${instanceId} for now`

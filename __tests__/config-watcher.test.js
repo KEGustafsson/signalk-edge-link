@@ -823,6 +823,32 @@ describe("initializePersistentStorage", () => {
       expect(app.error).toHaveBeenCalledWith(expect.stringContaining("(EXDEV)"));
     });
 
+    test("uses the moved directory when a concurrent start moved it first", async () => {
+      const legacy = path.join(tmpDir, "instances", "boat");
+      await fs.promises.mkdir(legacy, { recursive: true });
+      await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
+      const realRename = fs.promises.rename.bind(fs.promises);
+      // The other start's rename wins; this one then finds no source.
+      const renameSpy = jest.spyOn(fs.promises, "rename").mockImplementationOnce(async (a, b) => {
+        await realRename(a, b);
+        throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+      });
+      const app = makeApp();
+      const state = makeState("skel-abc-1234");
+      try {
+        await initializePersistentStorage({ instanceId: "boat", app, state });
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      expect(state.runtimeDir).toBe(path.join(tmpDir, "instances", "id_skel-abc-1234"));
+      expect(fs.existsSync(legacy)).toBe(false);
+      expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+      expect(app.error).not.toHaveBeenCalled();
+    });
+
     test("without a connectionId the slug directory is kept", async () => {
       const state = makeState(undefined);
       await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state });
