@@ -81,6 +81,16 @@ export interface ClientMutableState {
   helloRetryDelay: number;
   /** True once any control packet has proved the server sees this source port. */
   helloAcknowledged: boolean;
+  /** Latched true by the first confirmation; picks the "waiting" status. */
+  serverConfirmed: boolean;
+  /** HELLOs carry `resync: true` until the handshake is confirmed. */
+  pendingResync: boolean;
+  /** Last bonding initialisation error; null while bonding is up or unused. */
+  bondingError: string | null;
+  /** Pending bonding initialisation retry. */
+  bondingRetryTimer: ReturnType<typeof setTimeout> | null;
+  /** Last link status message this pipeline published. */
+  lastStatus: string | null;
   recoveryDrainInFlight: boolean;
   telemetrySendInFlight: boolean;
 }
@@ -184,6 +194,11 @@ export function createMutableState(): ClientMutableState {
     helloRetryTimer: null,
     helloRetryDelay: HELLO_RETRY_BASE_MS,
     helloAcknowledged: false,
+    serverConfirmed: false,
+    pendingResync: false,
+    bondingError: null,
+    bondingRetryTimer: null,
+    lastStatus: null,
     recoveryDrainInFlight: false,
     telemetrySendInFlight: false
   };

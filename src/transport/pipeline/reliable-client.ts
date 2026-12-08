@@ -58,6 +58,8 @@ import {
   stopHeartbeat,
   startHeartbeat,
   initBonding,
+  retryBondingInit,
+  resyncAfterLinkSwitch,
   stopBonding
 } from "./reliable-client/lifecycle";
 import { createFleetClientRuntime, sendFleetNak, stopFleetClient } from "./reliable-client/fleet";
@@ -274,8 +276,11 @@ function buildSendApi(ctx: ClientContext) {
     setFullStatusRequestHandler(handler: (() => void) | null) {
       ctx.mut.fullStatusRequestHandler = handler;
     },
-    sendHello(udpAddress: string, udpPort: number) {
-      return sendHello(ctx, udpAddress, udpPort);
+    sendHello(udpAddress: string, udpPort: number, options?: { resync?: boolean }) {
+      return sendHello(ctx, udpAddress, udpPort, options);
+    },
+    resyncAfterLinkSwitch(udpAddress: string, udpPort: number) {
+      return resyncAfterLinkSwitch(ctx, udpAddress, udpPort);
     },
     startHeartbeat(udpAddress: string, udpPort: number, options?: { heartbeatInterval?: number }) {
       return startHeartbeat(ctx, udpAddress, udpPort, options);
@@ -324,6 +329,12 @@ function buildControlApi(ctx: ClientContext) {
     },
     initBonding(bondingConfig: Record<string, unknown>) {
       return initBonding(ctx, bondingConfig);
+    },
+    retryBondingInit(
+      bondingConfig: Record<string, unknown>,
+      onReady: (manager: BondingManager) => void
+    ) {
+      return retryBondingInit(ctx, bondingConfig, onReady);
     },
     stopBonding() {
       return stopBonding(ctx);

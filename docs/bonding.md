@@ -48,6 +48,8 @@ Probes are `HBPROBE` packets with an 8-byte truncated HMAC-SHA256 tag keyed by `
 - Automatic failover never switches to a backup that is `down`. A manual switch with `POST /bonding/failover` does not check link status; check `GET /bonding` first.
 - The 5 s minimum on the primary (from startup or the last failback) stops a primary near the threshold from flapping on every health check. A `down` primary skips it.
 - `failbackDelay` (default 30000 ms) is counted from the moment of failover. A `down` backup skips it and the RTT/loss hysteresis: traffic returns to any primary that is not `down`.
+- After each switch the client re-sends HELLO from the new link with `resync: true`, restarts its value-dedup and path-throttle baselines so the next deltas carry absolute values, and starts a recovery burst for packets the old link left unacknowledged. The HELLO repeats with `resync: true` until the server answers on the new link.
+- Only control packets arriving on the active link confirm the handshake or count as ACK liveness; an ACK on the standby link still removes the packets it acknowledges.
 - With `enableNotifications: true` on the client connection, each switch in either direction sets `notifications.signalk-edge-link.<instanceId>.linkFailover` (or `notifications.signalk-edge-link.linkFailover` without an instance ID) to state `alert`, methods `visual` and `sound`, message `Link switched: <from> to <to>`. A failover is also logged as an error: `[FAILOVER] Switching from primary to backup link`.
 
 ---
@@ -81,6 +83,8 @@ Vessel (client):
 ```
 
 `udpAddress` and `udpPort` are required even with bonding. If `primary` is omitted at runtime, the client uses `udpAddress`:`udpPort`; if `backup` is omitted, `udpAddress`:`udpPort + 1`. With `udpPort` 65535 there is no `udpPort + 1`, so validation then requires `backup.address` and `backup.port`. `main-backup` is the only mode.
+
+If bonding cannot start, for example because an `interface` address is not assigned yet, the client sends on its plain socket, reports `Connected on one link; bonding unavailable (retrying): <error>` as an unhealthy status, and retries after 5 s, doubling up to 60 s, until bonding starts or the connection stops. Once it starts, the client re-sends HELLO from the bonding link as after a switch.
 
 Shore: two independent server connections with the same key, one per port:
 

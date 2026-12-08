@@ -211,7 +211,7 @@ function createStatusHelper(
   const appProxy = new Proxy(app, {
     get(target: SignalKApp, prop: string) {
       if (prop === "setPluginStatus" || prop === "setProviderStatus") {
-        return (msg: string) => setStatus(msg);
+        return (msg: string, healthyOverride?: boolean) => setStatus(msg, healthyOverride);
       }
       return (target as unknown as Record<string, unknown>)[prop];
     }

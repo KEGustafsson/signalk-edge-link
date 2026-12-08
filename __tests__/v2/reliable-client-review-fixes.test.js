@@ -2,9 +2,9 @@
 
 /**
  * Regression tests for the reliable client review items: ACK range (F2),
- * blackout loss and ACK age (F22), active-link liveness (F26c), server ACK
- * delay in RTT (F27), retransmit spacing (F28) and the monotonic ACK clock
- * (I6).
+ * link-switch resync (F4), blackout loss and ACK age (F22), bonding init retry
+ * and active-link liveness (F26), server ACK delay in RTT (F27), retransmit
+ * spacing (F28), link status (I3) and the monotonic ACK clock (I6).
  *
  * performance.now() is driven by hand so ACK ages and retransmit spacing are
  * exact; the 1 s metrics tick runs on Jest's fake setInterval.
@@ -15,6 +15,7 @@ const { createPipelineV2Client } = require("../../lib/pipeline-v2-client");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { RetransmitQueue } = require("../../lib/retransmit-queue");
 const { BondingManager } = require("../../lib/bonding");
+const valueDedup = require("../../src/codec/value-dedup");
 
 const SECRET = "12345678901234567890123456789012";
 const PEER = { address: "127.0.0.1", port: 4446 };
@@ -289,7 +290,7 @@ describe("F26(c): liveness only from the active link", () => {
   }
 
   test("an ACK on the standby link acknowledges but does not refresh liveness", async () => {
-    const { pipeline, metrics } = await bondedClient();
+    const { pipeline, metrics, app } = await bondedClient();
     await sendDeltas(pipeline, 2);
     mono += 15000;
 
@@ -297,10 +298,13 @@ describe("F26(c): liveness only from the active link", () => {
     expect(pipeline.getRetransmitQueue().getSize()).toBe(0);
     tick(pipeline);
     expect(metrics.ackAgeMs).toBe(15000);
+    // The standby packet did not confirm the handshake either.
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("Waiting for server", true);
 
     await onLink(pipeline, "primary", ack(FIRST_SEQ + 1));
     tick(pipeline);
     expect(metrics.ackAgeMs).toBe(0);
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("Connected", true);
     pipeline.stop();
   });
 
@@ -319,9 +323,31 @@ describe("F26(c): liveness only from the active link", () => {
   });
 });
 
+describe("I3: client link status", () => {
+  test("waits for the server, reports silence, recovers without repeating itself", async () => {
+    const { pipeline, app } = makeClient();
+    tick(pipeline);
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("Waiting for server", true);
+
+    await sendDeltas(pipeline, 1);
+    mono += 11000;
+    tick(pipeline);
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("No response from server for 11s", false);
+
+    await deliver(pipeline, ack(FIRST_SEQ));
+    tick(pipeline);
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("Connected", true);
+
+    const calls = app.setPluginStatus.mock.calls.length;
+    tick(pipeline);
+    tick(pipeline);
+    expect(app.setPluginStatus.mock.calls.length).toBe(calls);
+  });
+});
+
 describe("I6: ACK age ignores wall-clock steps", () => {
-  test("a forward Date.now() step does not trigger a re-handshake", async () => {
-    const { pipeline, metrics, sent } = makeClient();
+  test("a forward Date.now() step neither re-handshakes nor reports silence", async () => {
+    const { pipeline, app, sent } = makeClient();
     await sendDeltas(pipeline, 2);
     await deliver(pipeline, ack(FIRST_SEQ));
     tick(pipeline);
@@ -335,6 +361,90 @@ describe("I6: ACK age ignores wall-clock steps", () => {
       Date.now = realNow;
     }
     expect(helloPayloads(sent).length).toBe(hellos);
-    expect(metrics.ackAgeMs).toBe(0);
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("Connected", true);
+  });
+});
+
+describe("F4: resync after a bonding link switch", () => {
+  test("sends a resync HELLO, resets the dedup baseline and resends the queue", async () => {
+    const reset = jest.spyOn(valueDedup, "resetValueDedupState");
+    const { pipeline, state, sent } = makeClient({ useValueDedup: true });
+    await sendDeltas(pipeline, 2);
+    mono += 500;
+    const sendsBefore = state.socketUdp.send.mock.calls.length;
+
+    await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await flush();
+
+    expect(reset).toHaveBeenCalled();
+    const hellos = helloPayloads(sent);
+    expect(hellos[hellos.length - 1].resync).toBe(true);
+    // HELLO plus both unacknowledged DATA packets.
+    expect(state.socketUdp.send.mock.calls.length - sendsBefore).toBe(3);
+    pipeline.stop();
+  });
+
+  test("HELLO retries keep the resync flag until the server confirms", async () => {
+    const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port, { resync: true });
+    jest.advanceTimersByTime(1000);
+    await flush();
+    let hellos = helloPayloads(sent);
+    expect(hellos).toHaveLength(2);
+    expect(hellos.every((h) => h.resync === true)).toBe(true);
+
+    await deliver(pipeline, ack(FIRST_SEQ - 1));
+    await pipeline.sendHello(PEER.address, PEER.port);
+    hellos = helloPayloads(sent);
+    expect(hellos[hellos.length - 1].resync).toBeUndefined();
+    pipeline.stop();
+  });
+});
+
+describe("F26(b): bonding initialisation retry", () => {
+  const cfg = {
+    primary: { address: PEER.address, port: PEER.port, interface: "192.0.2.1" },
+    backup: { address: PEER.address, port: PEER.port + 1 }
+  };
+
+  test("a failed start degrades the status and a retry brings bonding up", async () => {
+    const init = jest
+      .spyOn(BondingManager.prototype, "initialize")
+      .mockRejectedValueOnce(new Error("EADDRNOTAVAIL"))
+      .mockResolvedValue(undefined);
+    const { pipeline, app } = makeClient();
+    await deliver(pipeline, ack(FIRST_SEQ - 1)); // handshake confirmed
+
+    await expect(pipeline.initBonding(cfg)).rejects.toThrow("EADDRNOTAVAIL");
+    tick(pipeline);
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith(
+      expect.stringContaining("bonding unavailable"),
+      false
+    );
+
+    const onReady = jest.fn();
+    pipeline.retryBondingInit(cfg, onReady);
+    jest.advanceTimersByTime(5000);
+    await flush();
+
+    expect(init).toHaveBeenCalledTimes(2);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(pipeline.getBondingManager()).not.toBeNull();
+    tick(pipeline);
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("Connected", true);
+    pipeline.stop();
+  });
+
+  test("stop() cancels a pending retry", async () => {
+    const init = jest
+      .spyOn(BondingManager.prototype, "initialize")
+      .mockRejectedValue(new Error("EADDRNOTAVAIL"));
+    const { pipeline } = makeClient();
+    await expect(pipeline.initBonding(cfg)).rejects.toThrow();
+    pipeline.retryBondingInit(cfg, jest.fn());
+    pipeline.stop();
+    jest.advanceTimersByTime(10 * 60 * 1000);
+    await flush();
+    expect(init).toHaveBeenCalledTimes(1);
   });
 });
