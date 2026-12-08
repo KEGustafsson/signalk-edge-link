@@ -40,7 +40,9 @@ describe("GET /prometheus exposition", () => {
     for (const line of samples) {
       const instance = /instance="([^"]*)"/.exec(line);
       const connection = /connection="([^"]*)"/.exec(line);
-      expect(connection && connection[1]).toBe(instance && instance[1]);
+      expect(instance).not.toBeNull();
+      expect(connection).not.toBeNull();
+      expect(connection[1]).toBe(instance[1]);
     }
   });
 
