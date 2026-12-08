@@ -5,6 +5,7 @@ const {
   SOURCE_REPLICATION_SCHEMA_VERSION
 } = require("../../lib/source-replication");
 const { mergeSourceSnapshot } = require("../../lib/source-snapshot");
+const { SOURCE_REGISTRY_MAX_RECORDS } = require("../../lib/foundation/constants");
 
 describe("source replication registry", () => {
   test("preserves client source payload without label parsing side-effects", () => {
@@ -129,6 +130,37 @@ describe("source replication registry", () => {
       "client-b"
     );
     expect(registry.getMetrics().conflicts).toBeGreaterThan(0);
+  });
+
+  test("an omitted source keeps the record's identity after the remembered one is evicted", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const n2k = { label: "N2K", type: "NMEA2000", src: "3", pgn: 129026 };
+    const update = ($source, source) => ({
+      timestamp: "2026-04-27T00:00:00.000Z",
+      $source,
+      ...(source ? { source } : {}),
+      values: [{ path: "navigation.speedOverGround", value: 1 }]
+    });
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("n2k.3", n2k)] },
+      "client-a"
+    );
+    // Another client's (context, $source) pairs push client-a's remembered
+    // source out of the shared cache; client-a still omits it.
+    for (let i = 0; i < SOURCE_REGISTRY_MAX_RECORDS; i++) {
+      registry.upsertFromDelta(
+        {
+          context: `vessels.urn:mrn:imo:mmsi:${230000000 + i}`,
+          updates: [update("ais.1", { label: "ais", type: "NMEA0183" })]
+        },
+        "client-b"
+      );
+    }
+    registry.upsertFromDelta({ context: "vessels.self", updates: [update("n2k.3")] }, "client-a");
+
+    const record = registry.snapshot().sources.find((s) => s.raw.$source === "n2k.3");
+    expect(record.identity).toMatchObject({ label: "N2K", type: "NMEA2000", pgn: 129026 });
+    expect(record.raw.source).toEqual(n2k);
   });
 
   test("an omitted source is taken from the same context, not another one", () => {

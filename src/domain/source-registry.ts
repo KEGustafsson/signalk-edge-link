@@ -190,7 +190,8 @@ interface RegistryContext {
    * `tsMs` is the carrying update's timestamp, so a delayed older update does
    * not replace a newer source; -Infinity when it had none (the sender applies
    * the same rule, see codec/source-elision.ts). Insertion-ordered LRU bounded
-   * like `records`.
+   * like `records` and shared by all clients, so it can forget a pair whose
+   * sender still omits the source; see upsertSingleUpdate.
    */
   lastSources: Map<string, { source: Record<string, unknown>; tsMs: number }>;
 }
@@ -346,6 +347,20 @@ function mergeExistingRecord(
   return conflictCounter.count;
 }
 
+/** Count an update that leaves `existing` unchanged as seen. */
+function touchRecord(
+  ctx: RegistryContext,
+  existing: SourceReplicationRecord,
+  nowIso: string
+): void {
+  existing.lastSeenAt = nowIso;
+  // Refresh LRU position so an actively-seen record is not evicted
+  // ahead of stale ones at the head of the insertion-order Map.
+  ctx.records.delete(existing.key);
+  ctx.records.set(existing.key, existing);
+  ctx.metrics.noops++;
+}
+
 /** Upsert a single update into the registry (one iteration of the loop). */
 function upsertSingleUpdate(
   ctx: RegistryContext,
@@ -355,15 +370,9 @@ function upsertSingleUpdate(
 ): void {
   const { records, metrics } = ctx;
   const updateTs = normalizeText(incoming.timestamp);
-  const parsedIncomingTs = updateTs ? Date.parse(updateTs) : NaN;
-  const updateTsMs = Number.isFinite(parsedIncomingTs) ? parsedIncomingTs : Date.now();
-  const update = withRememberedSource(
-    ctx,
-    incoming,
-    context,
-    sourceClientInstanceId,
-    parsedIncomingTs
-  );
+  const parsedTs = updateTs ? Date.parse(updateTs) : NaN;
+  const updateTsMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+  const update = withRememberedSource(ctx, incoming, context, sourceClientInstanceId, parsedTs);
   const identity = toCanonicalIdentity(update, sourceClientInstanceId);
   if (!identity) {
     metrics.missingIdentity++;
@@ -373,6 +382,14 @@ function upsertSingleUpdate(
   const nowIso = new Date().toISOString();
 
   const existing = records.get(key);
+  const sameClient = existing?.provenance?.sourceClientInstanceId === sourceClientInstanceId;
+  if (existing && sameClient && !(update.source && typeof update.source === "object")) {
+    // A `$source`-only update from the client that last updated the record
+    // adds nothing to its identity. Merging it would replace the label and
+    // type with `legacy` values whenever the remembered source was evicted
+    // while the sender still omits it.
+    return touchRecord(ctx, existing, nowIso);
+  }
   const mergedBase = buildMergedBase(
     update,
     identity,
@@ -388,13 +405,7 @@ function upsertSingleUpdate(
 
   const mergeHash = toMergeHash(mergedBase);
   if (existing && existing.mergeHash === mergeHash) {
-    existing.lastSeenAt = nowIso;
-    // Refresh LRU position so an actively-seen record is not evicted
-    // ahead of stale ones at the head of the insertion-order Map.
-    records.delete(key);
-    records.set(key, existing);
-    metrics.noops++;
-    return;
+    return touchRecord(ctx, existing, nowIso);
   }
 
   mergedBase.lastSeenAt = nowIso;
