@@ -6,7 +6,7 @@ import {
   validateUniqueServerPorts,
   findConnectionIndexByInstanceId
 } from "../connection-config";
-import { validateRuntimeConfigBody } from "./config-validation";
+import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
 import { wrap } from "./handler-utils";
 import {
   sendAlertsState,
@@ -291,6 +291,11 @@ function register(router: Router, ctx: RouteContext): void {
 
         const connections = getCurrentConnectionsConfig();
         connections.push(sanitized);
+
+        const duplicateIdError = findDuplicateConnectionIds(connections);
+        if (duplicateIdError) {
+          return res.status(400).json({ error: duplicateIdError });
+        }
 
         const portError = validateUniqueServerPorts(connections);
         if (portError) {

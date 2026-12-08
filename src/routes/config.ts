@@ -11,7 +11,7 @@ import {
   validateUniqueServerPorts,
   normalizeServerType
 } from "../connection-config";
-import { validateRuntimeConfigBody } from "./config-validation";
+import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
 import { wrap } from "./handler-utils";
 
 /**
@@ -136,8 +136,13 @@ function register(router: Router, ctx: RouteContext): void {
         continue;
       }
 
-      if (persistedByIdentity.has(identityKey)) {
-        duplicateIdentityKeys.add(identityKey);
+      const existing = persistedByIdentity.get(identityKey);
+      if (existing) {
+        // Stored copies of one block (same id, same key) are not ambiguous:
+        // whichever matches, the restored key is the same.
+        if (existing.secretKey !== persisted.secretKey) {
+          duplicateIdentityKeys.add(identityKey);
+        }
         continue;
       }
 
@@ -273,6 +278,11 @@ function register(router: Router, ctx: RouteContext): void {
             success: false,
             error: "Request body must have a 'connections' array or a top-level 'serverType' field"
           });
+        }
+
+        const duplicateIdError = findDuplicateConnectionIds(connectionList);
+        if (duplicateIdError) {
+          return res.status(400).json({ success: false, error: duplicateIdError });
         }
 
         try {
