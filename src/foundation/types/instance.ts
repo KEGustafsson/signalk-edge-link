@@ -64,6 +64,9 @@ export interface InstanceState {
   subscriptionFile: string | null;
   /** Path to the NMEA sentence filter file; null if not set. */
   sentenceFilterFile: string | null;
+  /** Directory holding this connection's runtime files (client mode, set at
+   *  start); keyed by connectionId when the connection has one. */
+  runtimeDir?: string | null;
   /** NMEA sentence types excluded from forwarding. */
   excludedSentences: string[];
   /** Timestamp (ms since epoch) of the last successfully received packet. */

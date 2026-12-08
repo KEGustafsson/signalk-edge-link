@@ -11,11 +11,12 @@
 
 import { promises as fsPromises, watch, FSWatcher } from "fs";
 import { join } from "path";
+import { createHash } from "crypto";
 import { loadConfigFileSafe, saveConfigFile } from "../../foundation/config-io";
 import { DEFAULT_DELTA_TIMER, WATCHER_RECOVERY_DELAY } from "../../foundation/constants";
 import type { SignalKApp } from "../../foundation/types";
 
-const { readFile, writeFile, mkdir } = fsPromises;
+const { readFile, writeFile, mkdir, stat } = fsPromises;
 
 interface WatcherRecoveryOpts {
   filePath: string | null;
@@ -224,11 +225,77 @@ interface InitPersistentStorageOpts {
   instanceId: string;
   app: SignalKApp;
   state: {
+    options?: { connectionId?: string } | null;
+    runtimeDir?: string | null;
     deltaTimerFile: string | null;
     subscriptionFile: string | null;
     sentenceFilterFile: string | null;
     excludedSentences: string[];
   };
+}
+
+/**
+ * Directory name under `instances/` for a connection's runtime files.
+ *
+ * Keyed by the stable connectionId so a rename or a reorder keeps the files.
+ * The `id_` / `idh_` prefixes contain `_`, which slugify() never emits, so
+ * they cannot collide with a legacy slug directory. An id outside
+ * `[a-z0-9-]` is hashed: connectionId is any string up to 80 characters, and
+ * case-insensitive filesystems would merge ids that differ only in case.
+ * A connection without a connectionId keeps the legacy slug directory.
+ */
+export function runtimeDirName(connectionId: unknown, instanceId: string): string {
+  const id = typeof connectionId === "string" ? connectionId.trim() : "";
+  if (!id) {
+    return instanceId;
+  }
+  if (/^[a-z0-9-]{1,80}$/.test(id)) {
+    return `id_${id}`;
+  }
+  return `idh_${createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the runtime directory, moving the legacy `instances/<instanceId>`
+ * directory to the connectionId-keyed one the first time a connection with a
+ * connectionId starts. The legacy directory is the one this connection used
+ * under its current name, so it is this connection's. If the move fails the
+ * legacy directory stays in use for this run and the move is retried at the
+ * next start.
+ */
+async function resolveRuntimeDir(
+  instancesDir: string,
+  dirName: string,
+  instanceId: string,
+  app: SignalKApp
+): Promise<string> {
+  const target = join(instancesDir, dirName);
+  if (dirName === instanceId || (await isDirectory(target))) {
+    return target;
+  }
+  const legacy = join(instancesDir, instanceId);
+  if (!(await isDirectory(legacy))) {
+    return target;
+  }
+  try {
+    await fsPromises.rename(legacy, target);
+    app.debug(`[${instanceId}] Moved runtime files instances/${instanceId} → instances/${dirName}`);
+    return target;
+  } catch (err: unknown) {
+    const e = err as NodeJS.ErrnoException;
+    app.error(
+      `[${instanceId}] Could not move instances/${instanceId} to instances/${dirName} (${e.code ?? e.message}); using instances/${instanceId} for now`
+    );
+    return legacy;
+  }
 }
 
 /**
@@ -239,8 +306,12 @@ export async function initializePersistentStorage({
   app,
   state
 }: InitPersistentStorageOpts): Promise<void> {
-  const instanceDir = join(app.getDataDirPath(), "instances", instanceId);
+  const instancesDir = join(app.getDataDirPath(), "instances");
+  const dirName = runtimeDirName(state.options?.connectionId, instanceId);
+  await mkdir(instancesDir, { recursive: true });
+  const instanceDir = await resolveRuntimeDir(instancesDir, dirName, instanceId, app);
   await mkdir(instanceDir, { recursive: true });
+  state.runtimeDir = instanceDir;
 
   await migrateLegacyConfigFiles({
     instanceId,

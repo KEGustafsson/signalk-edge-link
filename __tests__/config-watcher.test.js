@@ -8,7 +8,8 @@ const {
   createDebouncedConfigHandler,
   createWatcherWithRecovery,
   migrateLegacyConfigFiles,
-  initializePersistentStorage
+  initializePersistentStorage,
+  runtimeDirName
 } = require("../lib/config-watcher");
 const { FILE_WATCH_DEBOUNCE_DELAY, WATCHER_RECOVERY_DELAY } = require("../lib/constants");
 
@@ -691,5 +692,87 @@ describe("initializePersistentStorage", () => {
     await initializePersistentStorage({ instanceId: "custom", app, state });
 
     expect(state.excludedSentences).toEqual(["GSV"]);
+  });
+
+  describe("runtime directory keyed by connectionId", () => {
+    const makeApp = () => ({ debug: jest.fn(), error: jest.fn(), getDataDirPath: () => tmpDir });
+    const makeState = (connectionId) => ({
+      options: connectionId === undefined ? {} : { connectionId },
+      deltaTimerFile: null,
+      subscriptionFile: null,
+      sentenceFilterFile: null,
+      excludedSentences: []
+    });
+    const curated = { context: "vessels.self", subscribe: [{ path: "navigation.*" }] };
+
+    test("a rename keeps the same runtime files", async () => {
+      // Regression: the directory was the slug of the name, so a rename
+      // started on default files (subscription "*") and orphaned the old ones.
+      const before = makeState("skel-abc-1234");
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state: before });
+      expect(before.runtimeDir).toBe(path.join(tmpDir, "instances", "id_skel-abc-1234"));
+      await fs.promises.writeFile(before.subscriptionFile, JSON.stringify(curated));
+
+      const after = makeState("skel-abc-1234");
+      await initializePersistentStorage({ instanceId: "renamed", app: makeApp(), state: after });
+
+      expect(after.subscriptionFile).toBe(before.subscriptionFile);
+      expect(JSON.parse(await fs.promises.readFile(after.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+    });
+
+    test("moves the legacy slug directory on first start with a connectionId", async () => {
+      const legacy = path.join(tmpDir, "instances", "boat");
+      await fs.promises.mkdir(legacy, { recursive: true });
+      await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
+      await fs.promises.writeFile(path.join(legacy, "replay_epoch.json"), '{"epoch":7}');
+
+      const state = makeState("skel-abc-1234");
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state });
+
+      const target = path.join(tmpDir, "instances", "id_skel-abc-1234");
+      expect(state.runtimeDir).toBe(target);
+      expect(fs.existsSync(legacy)).toBe(false);
+      expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+      expect(fs.existsSync(path.join(target, "replay_epoch.json"))).toBe(true);
+    });
+
+    test("keeps using the legacy directory when the move fails", async () => {
+      const legacy = path.join(tmpDir, "instances", "boat");
+      await fs.promises.mkdir(legacy, { recursive: true });
+      await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
+      const renameSpy = jest
+        .spyOn(fs.promises, "rename")
+        .mockRejectedValueOnce(Object.assign(new Error("cross-device"), { code: "EXDEV" }));
+      const app = makeApp();
+      const state = makeState("skel-abc-1234");
+      try {
+        await initializePersistentStorage({ instanceId: "boat", app, state });
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      expect(state.runtimeDir).toBe(legacy);
+      expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+      expect(app.error).toHaveBeenCalledWith(expect.stringContaining("(EXDEV)"));
+    });
+
+    test("without a connectionId the slug directory is kept", async () => {
+      const state = makeState(undefined);
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state });
+      expect(state.runtimeDir).toBe(path.join(tmpDir, "instances", "boat"));
+    });
+
+    test("an id with characters outside [a-z0-9-] is hashed to a safe name", () => {
+      const name = runtimeDirName("Boat/../A", "boat");
+      expect(name).toMatch(/^idh_[0-9a-f]{32}$/);
+      expect(runtimeDirName("Boat/../a", "boat")).not.toBe(name);
+      expect(runtimeDirName("  ", "boat")).toBe("boat");
+    });
   });
 });

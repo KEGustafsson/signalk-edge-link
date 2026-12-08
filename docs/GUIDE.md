@@ -172,7 +172,7 @@ Configuration is a `connections` array; each entry is one independent link. A le
 
 ## 8. Runtime Configuration Files
 
-Each client connection has three JSON files that change behavior without a plugin restart. They live in `<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<instanceId>/` and are reloaded 300 ms after a change.
+Each client connection has three JSON files that change behavior without a plugin restart. They live in `<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<dir>/`, where `<dir>` is derived from the connection's `connectionId` (or the slug of its name when it has none, see [configuration-reference.md](configuration-reference.md#runtime-configuration-files-hot-reload)), and are reloaded 300 ms after a change.
 
 | File                   | Controls                                                                                                                                                                          |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
