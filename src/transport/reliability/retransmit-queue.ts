@@ -31,18 +31,23 @@ function heapNodeBefore(a: AgeHeapNode, b: AgeHeapNode): boolean {
 
 interface QueueEntry {
   packet: Buffer;
+  /**
+   * Last (re)transmit time, `Date.now()` ms. Kept on the wall clock for
+   * external readers (the fleet sender); the queue itself uses `lastSentAt`.
+   */
   timestamp: number;
+  /** Last (re)transmit time, `performance.now()` ms. */
+  lastSentAt: number;
+  /**
+   * First send time, `performance.now()` ms. Ages are intervals, so they use
+   * the monotonic clock: with `Date.now()` one NTP step forward expired the
+   * whole queue at once.
+   */
   originalTimestamp: number;
   /**
-   * Send time on a monotonic, sub-millisecond clock, for RTT sampling only.
-   *
-   * Separate from `originalTimestamp` because the two need different clocks.
-   * The age-based retransmit and eviction logic compares against `Date.now()`
-   * and must keep doing so; RTT cannot use that clock at all. `Date.now()` has
-   * whole-millisecond resolution, so on a stable link every sample comes back
-   * as the same integer, the variance across them is exactly 0, and jitter is
-   * reported as a hard 0 ms no matter how it is rounded afterwards. It is also
-   * not monotonic — an NTP step mid-flight yields a negative or absurd RTT.
+   * Send time for RTT sampling; same clock and value as `originalTimestamp`.
+   * `Date.now()` has whole-millisecond resolution, so on a stable link every
+   * sample came back as the same integer and jitter was reported as 0 ms.
    */
   sentAtHr: number;
   attempts: number;
@@ -61,12 +66,12 @@ interface RetransmitQueueConfig {
    *
    * Acknowledged removals never fire this.
    */
-  onPacketDropped?: (sequence: number, reason: DropReason) => void;
+  onPacketDropped?: (sequence: number, reason: DropReason, attempts: number) => void;
 }
 
 export type DropReason = "evicted" | "abandoned" | "expired";
 
-interface RetransmitPacket {
+export interface RetransmitPacket {
   sequence: number;
   packet: Buffer;
   attempt: number;
@@ -87,7 +92,7 @@ export class RetransmitQueue {
   abandonedCount: number;
   /** Most recent abandoned sequence, for operator diagnostics. */
   lastAbandonedSeq: number | null;
-  private onPacketDropped?: (sequence: number, reason: DropReason) => void;
+  private onPacketDropped?: (sequence: number, reason: DropReason, attempts: number) => void;
   /**
    * Lazy-deletion min-heap over `originalTimestamp`, so `_evictOldest` — which
    * runs on every `add()` once the queue is full, i.e. per outbound packet
@@ -113,12 +118,12 @@ export class RetransmitQueue {
    * Report an unacknowledged drop without letting a listener's throw unwind
    * the queue operation that triggered it.
    */
-  private notifyDropped(sequence: number, reason: DropReason): void {
+  private notifyDropped(sequence: number, reason: DropReason, attempts: number): void {
     if (!this.onPacketDropped) {
       return;
     }
     try {
-      this.onPacketDropped(sequence >>> 0, reason);
+      this.onPacketDropped(sequence >>> 0, reason, attempts);
     } catch {
       // A failing observer must not corrupt queue bookkeeping.
     }
@@ -136,13 +141,14 @@ export class RetransmitQueue {
       this._evictOldest();
     }
 
-    const now = Date.now();
+    const now = performance.now();
     const order = ++this.addCounter;
     this.queue.set(sequence, {
       packet: packet,
-      timestamp: now,
+      timestamp: Date.now(),
+      lastSentAt: now,
       originalTimestamp: now,
-      sentAtHr: performance.now(),
+      sentAtHr: now,
       attempts: 0,
       heapOrder: order
     });
@@ -276,14 +282,23 @@ export class RetransmitQueue {
    * Increments attempt counter and removes packets that exceed maxRetransmits.
    *
    * @param sequences - Sequences to retransmit
+   * @param minSpacingMs - Skip, without spending an attempt, any entry
+   *   retransmitted less than this many ms ago. A NAK repeats every nakTimeout
+   *   and a recovery burst ticks every 200 ms; without spacing, all of
+   *   `maxRetransmits` went inside one round trip and a packet still in flight
+   *   on a slow link was abandoned.
    * @returns Array of retransmit packet descriptors
    */
-  retransmit(sequences: number[]): RetransmitPacket[] {
+  retransmit(sequences: number[], minSpacingMs = 0): RetransmitPacket[] {
     const packets: RetransmitPacket[] = [];
+    const now = performance.now();
 
     for (const seq of sequences) {
       const entry = this.queue.get(seq);
       if (!entry) {
+        continue;
+      }
+      if (minSpacingMs > 0 && entry.attempts > 0 && now - entry.lastSentAt < minSpacingMs) {
         continue;
       }
 
@@ -294,13 +309,14 @@ export class RetransmitQueue {
         this.queue.delete(seq);
         this.abandonedCount++;
         this.lastAbandonedSeq = seq >>> 0;
-        this.notifyDropped(seq, "abandoned");
+        this.notifyDropped(seq, "abandoned", entry.attempts);
         continue;
       }
 
       // Increment attempts
       entry.attempts++;
       entry.timestamp = Date.now();
+      entry.lastSentAt = now;
 
       packets.push({
         sequence: seq,
@@ -322,14 +338,19 @@ export class RetransmitQueue {
    *   a recovery burst and a NAK handler could both select the same sequences
    *   in rapid succession — passing the burst interval here prevents the burst
    *   from re-sending packets that were already retransmitted recently via NAK.
+   * @param minSendAge - Skip never-retransmitted entries first sent less than
+   *   this many ms ago: their ACK cannot have arrived yet (0 = no filter).
    * @returns Sequence numbers
    */
-  getOldestSequences(limit = 100, minRetransmitAge = 0): number[] {
-    const cutoff = minRetransmitAge > 0 ? Date.now() - minRetransmitAge : 0;
+  getOldestSequences(limit = 100, minRetransmitAge = 0, minSendAge = 0): number[] {
+    const now = performance.now();
     const eligible: Array<{ seq: number; at: number }> = [];
     for (const [seq, entry] of this.queue.entries()) {
-      if (minRetransmitAge > 0 && entry.attempts > 0 && entry.timestamp > cutoff) {
+      if (minRetransmitAge > 0 && entry.attempts > 0 && now - entry.lastSentAt < minRetransmitAge) {
         // This sequence was retransmitted too recently — skip it.
+        continue;
+      }
+      if (minSendAge > 0 && entry.attempts === 0 && now - entry.originalTimestamp < minSendAge) {
         continue;
       }
       eligible.push({ seq, at: entry.originalTimestamp });
@@ -392,7 +413,7 @@ export class RetransmitQueue {
     // dominant per-packet cost. The heap is ordered by the immutable
     // originalTimestamp, so once its live root is young enough, so is every
     // other live entry; stale nodes are skipped exactly as in _evictOldest.
-    const now = Date.now();
+    const now = performance.now();
     let removed = 0;
 
     while (this.ageHeap.length > 0) {
@@ -407,7 +428,7 @@ export class RetransmitQueue {
       }
       this._heapPop();
       this.queue.delete(top.seq);
-      this.notifyDropped(top.seq, "expired");
+      this.notifyDropped(top.seq, "expired", entry.attempts);
       removed++;
     }
 
@@ -415,15 +436,15 @@ export class RetransmitQueue {
       // Same degraded path as _evictOldest: a heap that ran dry with entries
       // still queued means the bookkeeping slipped, and the scan keeps expiry
       // correct at the old O(n) cost rather than leaving entries immortal.
-      const toDelete: number[] = [];
+      const toDelete: Array<[number, number]> = [];
       for (const [seq, entry] of this.queue.entries()) {
         if (now - entry.originalTimestamp > maxAge) {
-          toDelete.push(seq);
+          toDelete.push([seq, entry.attempts]);
         }
       }
-      for (const seq of toDelete) {
+      for (const [seq, attempts] of toDelete) {
         this.queue.delete(seq);
-        this.notifyDropped(seq, "expired");
+        this.notifyDropped(seq, "expired", attempts);
       }
       removed += toDelete.length;
     }
@@ -450,7 +471,7 @@ export class RetransmitQueue {
       }
       this._heapPop();
       this.queue.delete(top.seq);
-      this.notifyDropped(top.seq, "evicted");
+      this.notifyDropped(top.seq, "evicted", entry.attempts);
       return;
     }
 
@@ -466,8 +487,9 @@ export class RetransmitQueue {
       }
     }
     if (oldestKey !== null) {
+      const attempts = this.queue.get(oldestKey)?.attempts ?? 0;
       this.queue.delete(oldestKey);
-      this.notifyDropped(oldestKey, "evicted");
+      this.notifyDropped(oldestKey, "evicted", attempts);
     }
   }
 

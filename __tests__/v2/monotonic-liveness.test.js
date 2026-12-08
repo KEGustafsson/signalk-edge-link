@@ -2,11 +2,12 @@
 
 /**
  * Review item I6: liveness intervals measured with Date.now(). One NTP step
- * forward marked bonding links down; a step back froze congestion
- * adjustment. These intervals now use
+ * forward expired the whole retransmit queue and marked bonding links down;
+ * a step back froze congestion adjustment. These intervals now use
  * performance.now(), which a wall-clock step does not move.
  */
 
+const { RetransmitQueue } = require("../../lib/retransmit-queue");
 const { CongestionControl } = require("../../lib/congestion");
 const { BondingManager, LinkStatus } = require("../../lib/bonding");
 
@@ -32,6 +33,16 @@ function withWallClockOffset(offsetMs, fn) {
 }
 
 describe("wall-clock steps do not move liveness intervals", () => {
+  test("a forward step does not expire the retransmit queue", () => {
+    const queue = new RetransmitQueue();
+    for (let i = 0; i < 5; i++) {
+      queue.add(i, Buffer.from([i]));
+    }
+    const expired = withWallClockOffset(HOUR, () => queue.expireOld(120000));
+    expect(expired).toBe(0);
+    expect(queue.getSize()).toBe(5);
+  });
+
   test("a backward step does not stall congestion adjustment", () => {
     let mono = 1000;
     const spy = jest.spyOn(performance, "now").mockImplementation(() => mono);

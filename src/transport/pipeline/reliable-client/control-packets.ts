@@ -164,12 +164,43 @@ function isExpectedPeer(ctx: ClientContext, rinfo: dgram.RemoteInfo): boolean {
   return withinResolveGrace;
 }
 
+/**
+ * With bonding, only the active link's socket sends DATA and HELLO. A packet
+ * on the standby link (or the plain socket) comes from a session that link
+ * left behind and says nothing about the active one.
+ */
+function arrivedOnActiveLink(ctx: ClientContext, linkName: string | undefined): boolean {
+  const manager = ctx.mut.bondingManager;
+  return manager ? linkName === manager.getActiveLinkName() : true;
+}
+
+/**
+ * Retransmit and recovery destination. Never derived from the packet source:
+ * retransmits and recovery drains go to the configured peer (or the active
+ * bonding link), which `udpSendAsync` resolves.
+ */
+function configuredPeer(
+  ctx: ClientContext,
+  rinfo: dgram.RemoteInfo
+): { address: string; port: number } {
+  const options = ctx.state.options;
+  return {
+    address: options?.udpAddress ?? rinfo.address,
+    port: options?.udpPort ?? rinfo.port
+  };
+}
+
+/**
+ * `linkName` names the bonding link the packet arrived on; undefined for the
+ * plain client socket.
+ */
 export async function handleControlPacket(
   ctx: ClientContext,
   msg: Buffer,
-  rinfo: dgram.RemoteInfo
+  rinfo: dgram.RemoteInfo,
+  linkName?: string
 ): Promise<void> {
-  const { app, metricsApi, packetParser, mut, state } = ctx;
+  const { app, metricsApi, packetParser, mut } = ctx;
   const { metrics } = metricsApi;
   try {
     if (!packetParser.isV2Packet(msg)) {
@@ -186,18 +217,24 @@ export async function handleControlPacket(
     // learned it from our HELLO), so verification uses our own epoch.
     const parsed = packetParser.parseHeader(msg, { epoch: ctx.connectionEpoch });
 
-    // Any authenticated control packet proves the server has a session bound to
-    // this source port, which is what HELLO establishes.
-    confirmHelloAcknowledged(ctx);
+    const onActiveLink = arrivedOnActiveLink(ctx, linkName);
 
-    // Never derive a send destination from the packet source: retransmits and
-    // recovery drains go to the configured peer (or the active bonding link),
-    // which `udpSendAsync` resolves.
-    const peerAddress = state.options?.udpAddress ?? rinfo.address;
-    const peerPort = state.options?.udpPort ?? rinfo.port;
+    // Any authenticated control packet on the active link proves the server
+    // has a session bound to this source port, which is what HELLO
+    // establishes.
+    if (onActiveLink) {
+      confirmHelloAcknowledged(ctx);
+    }
+
+    const { address: peerAddress, port: peerPort } = configuredPeer(ctx, rinfo);
 
     if (parsed.type === PacketType.ACK) {
-      receiveACK(ctx, parsed, { address: peerAddress, port: peerPort } as dgram.RemoteInfo);
+      receiveACK(
+        ctx,
+        parsed,
+        { address: peerAddress, port: peerPort } as dgram.RemoteInfo,
+        onActiveLink
+      );
     } else if (parsed.type === PacketType.NAK) {
       await receiveNAK(ctx, parsed, peerAddress, peerPort);
     } else if (parsed.type === PacketType.META_REQUEST) {

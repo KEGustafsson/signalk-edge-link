@@ -187,7 +187,7 @@ export function maybeRehandshake(ctx: ClientContext): void {
   // for. An idle client with an empty queue has nothing to diagnose.
   if (ctx.retransmitQueue.getSize() === 0) return;
 
-  if (Date.now() - mut.lastAckAt < HELLO_REHANDSHAKE_ACK_IDLE_MS) return;
+  if (performance.now() - mut.lastAckAt < HELLO_REHANDSHAKE_ACK_IDLE_MS) return;
 
   ctx.app.debug(
     `v3 no ACK for ${HELLO_REHANDSHAKE_ACK_IDLE_MS}ms with packets outstanding — re-running HELLO handshake`
@@ -319,15 +319,16 @@ export async function initBonding(
   mut.bondingManager = bondingManager;
   bondingManager.setMetricsPublisher(metricsPublisher);
 
-  bondingManager.onControlPacket((_linkName: string, msg: Buffer, rinfo: dgram.RemoteInfo) => {
+  bondingManager.onControlPacket((linkName: string, msg: Buffer, rinfo: dgram.RemoteInfo) => {
     if (!mut.bondingManager) {
       return;
     }
     // Pass the datagram's actual source through. Deriving it from the link's
     // configured address instead made `isExpectedPeer` compare the peer against
     // itself, so it always matched and the off-path spoofing check silently did
-    // nothing on bonded connections.
-    handleControlPacket(ctx, msg, rinfo);
+    // nothing on bonded connections. The link name decides whether the packet
+    // counts as proof that the active link works.
+    handleControlPacket(ctx, msg, rinfo, linkName);
   });
 
   try {

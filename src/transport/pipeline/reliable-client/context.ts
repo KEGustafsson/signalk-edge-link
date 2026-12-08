@@ -38,6 +38,8 @@ import type { FleetClientRuntime } from "./fleet";
 
 /** Reliability tuning derived once from `state.options.reliability`. */
 export interface ReliabilitySettings {
+  /** Server NAK repeat interval; floor of the client's retransmit spacing. */
+  nakTimeout: number;
   retransmitMaxAge: number;
   retransmitMinAge: number;
   retransmitRttMultiplier: number;
@@ -65,6 +67,7 @@ export interface ClientMutableState {
   metaEnvelopeSeq: number;
   sourceEnvelopeSeq: number;
   lastAckedSeq: number | null;
+  /** Last ACK proving the active link delivers; `performance.now()` ms. */
   lastAckAt: number;
   lastAckRinfo: { address: string; port: number } | null;
   recoveryDrainTimer: ReturnType<typeof setInterval> | null;
@@ -136,6 +139,7 @@ export function buildReliabilitySettings(
 ): ReliabilitySettings {
   const cfg = reliabilityConfig || {};
   return {
+    nakTimeout: cfg.nakTimeout ?? 100,
     retransmitMaxAge: cfg.retransmitMaxAge ?? 120000,
     retransmitMinAge: cfg.retransmitMinAge ?? 10000,
     retransmitRttMultiplier: cfg.retransmitRttMultiplier ?? 12,
@@ -172,7 +176,7 @@ export function createMutableState(): ClientMutableState {
     metaEnvelopeSeq: 0,
     sourceEnvelopeSeq: 0,
     lastAckedSeq: null,
-    lastAckAt: now,
+    lastAckAt: performance.now(),
     lastAckRinfo: null,
     recoveryDrainTimer: null,
     heartbeatTimer: null,

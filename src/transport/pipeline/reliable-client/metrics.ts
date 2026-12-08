@@ -173,6 +173,24 @@ function emitTelemetryDelta(ctx: ClientContext, rates: PeriodRates): void {
   }
 }
 
+/** Ms since the last ACK that proved the active link delivers. */
+function ackAgeMs(ctx: ClientContext): number {
+  return Math.max(0, Math.round(performance.now() - ctx.mut.lastAckAt));
+}
+
+/**
+ * Feed the congestion controller while ACKs are missing. receiveACK is its
+ * only other input, so in a blackout it kept the last healthy sample and
+ * never backed off. Outstanding packets unacknowledged for the recovery ACK
+ * gap are reported as total loss.
+ */
+function feedCongestionWithoutAck(ctx: ClientContext, ackAge: number): void {
+  if (ctx.retransmitQueue.getSize() === 0 || ackAge < ctx.reliability.recoveryAckGapMs) {
+    return;
+  }
+  ctx.congestionControl.updateMetrics({ rtt: -1, packetLoss: 1 });
+}
+
 /** Collect and publish metrics to Signal K. */
 export function publishMetrics(ctx: ClientContext): void {
   const { metricsApi, mut } = ctx;
@@ -180,6 +198,9 @@ export function publishMetrics(ctx: ClientContext): void {
   updateBandwidthRates(false);
 
   pruneRetransmitQueue(ctx, "metrics");
+  const ackAge = ackAgeMs(ctx);
+  metrics.ackAgeMs = ackAge;
+  feedCongestionWithoutAck(ctx, ackAge);
   maybeRehandshake(ctx);
   fleetMaintenance(ctx, () => {
     const options = ctx.state.options;

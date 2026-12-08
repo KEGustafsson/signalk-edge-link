@@ -134,6 +134,10 @@ export interface Metrics {
   rejectedControlPackets?: number;
   /** Packets dropped after exhausting retransmit attempts (unrecoverable loss). */
   packetsAbandoned?: number;
+  /** ACKs ignored because they acknowledge a sequence this client never sent. */
+  outOfRangeAcks?: number;
+  /** Client: ms since the last ACK that proved the active link delivers. */
+  ackAgeMs?: number;
   /** Receive-side gaps given up on after exhausting NAK rounds. */
   abandonedSequences?: number;
   rateLimitedPackets?: number;
