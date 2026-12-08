@@ -60,4 +60,27 @@ describe("connection manager", () => {
     );
     expect(plugin._currentOptions.serverType).toBe("client");
   });
+
+  test("a corrupt subscription.json at start leaves the client unhealthy", async () => {
+    fs.mkdirSync(path.join(dataDir, "instances", "c1"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "instances", "c1", "subscription.json"), "{ broken");
+
+    await plugin.start({
+      connections: [
+        {
+          name: "c1",
+          serverType: "client",
+          udpPort: 4582,
+          udpAddress: "127.0.0.1",
+          secretKey: KEY,
+          protocolVersion: 3
+        }
+      ]
+    });
+
+    expect(app.subscriptionmanager.subscribe).not.toHaveBeenCalled();
+    expect(app.setPluginError).toHaveBeenLastCalledWith(
+      "0/1 active — c1: subscription.json invalid or unreadable — nothing is being sent"
+    );
+  });
 });

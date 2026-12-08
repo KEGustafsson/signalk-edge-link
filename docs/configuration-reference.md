@@ -234,7 +234,7 @@ Client connections keep three JSON files that the dashboard and the API (`GET`/`
 <signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<instanceId>/
 ```
 
-`<instanceId>` is the slug of the connection `name`. A missing file is created with the default content: `{ "deltaTimer": 1000 }`, `{ "context": "*", "subscribe": [{ "path": "*" }] }` and `{ "excludedSentences": ["GSV"] }`. The JSON blocks below are examples; the tables give the defaults.
+`<instanceId>` is the slug of the connection `name`. A missing file is created with the default content: `{ "deltaTimer": 1000 }`, `{ "context": "*", "subscribe": [{ "path": "*" }] }` and `{ "excludedSentences": ["GSV"] }`. A file that exists but is empty or not valid JSON is never replaced by the default: a running connection keeps its previous configuration and logs an error. If `subscription.json` cannot be loaded when a client starts, nothing is subscribed, the connection reports the unhealthy status `subscription.json invalid or unreadable — nothing is being sent`, and the file is re-read on every change and every 30 s until it loads. The JSON blocks below are examples; the tables give the defaults.
 
 ### delta_timer.json
 

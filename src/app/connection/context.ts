@@ -71,6 +71,7 @@ export interface ConnectionServices
   metaCache: MetaCache;
   parseMetaConfig: (raw: unknown) => MetaConfig | null;
   invalidateSubscriptionGeneration: () => void;
+  loadInitialSubscription: SubscriptionManager["loadInitial"];
 }
 
 /** Config-watcher change handlers used during client setup. */
