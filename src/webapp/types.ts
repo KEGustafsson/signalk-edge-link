@@ -174,7 +174,17 @@ export interface BondingData {
   enabled: boolean;
   mode?: string;
   activeLink?: string;
-  links?: Record<string, { status: string; rtt?: number; loss?: number }>;
+  links?: Record<
+    string,
+    {
+      status: string;
+      rtt?: number;
+      loss?: number;
+      /** Heartbeat counters (linkHealthSnapshot); 0 means the figure was never measured. */
+      heartbeatsSent?: number;
+      heartbeatResponses?: number;
+    }
+  >;
 }
 
 export interface DeltaTimerConfig {

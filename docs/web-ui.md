@@ -111,6 +111,8 @@ On the Subscription Configuration card, **Save Subscription** reads the JSON edi
 - Each field is reported separately, so one field can be `N/A` while others have values, for example with a peer on an older version or a field the ingest validator rejected.
 - **Link Quality** is shown only when RTT, jitter, packet loss and retransmit rate are all present.
 
+The Congestion Control and Connection Bonding cards use `N/A` the same way. Congestion Control shows Avg RTT and Avg Packet Loss as `N/A` while both are still 0 (no ACK has reached the controller yet). Connection Bonding shows a link's RTT as `N/A` until a heartbeat has been answered and its Packet Loss as `N/A` until a heartbeat has been sent; a link in the `UNKNOWN` state (before its first health check) has a grey badge, `ACTIVE` and `STANDBY` green, `DOWN` red. While a **Force Failover** request is in flight the button reads "Failing over…" and is disabled.
+
 ### Reading a relay (proxy) node
 
 A relay runs two connections in one Signal K instance: a server that receives hop 1 and a client that forwards hop 2. It shows two tabs, and each tab describes only its own hop.
