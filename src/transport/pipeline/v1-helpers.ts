@@ -20,6 +20,7 @@ import {
   quantizeDelta,
   sanitizeDeltaForSignalK,
   throttleDelta,
+  resetPathThrottleState,
   type PathThrottleState
 } from "../../codec/delta-sanitizer";
 import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../codec/source-dispatch";
@@ -360,10 +361,9 @@ export async function packCrypt(
       metrics.smartBatching.oversizedPackets++;
     }
 
+    await udpSendAsync(ctx, packet, udpAddress, udpPort);
     metrics.bandwidth.bytesOut += packet.length;
     metrics.bandwidth.packetsOut++;
-
-    await udpSendAsync(ctx, packet, udpAddress, udpPort);
     metrics.deltasSent++;
 
     updateSmartBatch(ctx, packet.length, sentItems.length);
@@ -371,6 +371,12 @@ export async function packCrypt(
     state.lastPacketTime = Date.now();
   } catch (error: unknown) {
     reportPackCryptError(app, recordError, error);
+    // The throttle recorded these values as sent; the batcher retries the
+    // batch, and a stale "sent" entry would drop them again on the retry.
+    resetPathThrottleState(throttleState);
+    // Rethrown so the batcher retries and, after its last attempt, counts
+    // the batch in droppedDeltaBatches instead of treating it as delivered.
+    throw error;
   }
 }
 
@@ -438,7 +444,7 @@ export function udpSendAsync(
       app.debug(`UDP send error (${err.code}), retry ${retryCount}/${3}`);
     },
     onError(err: NodeJS.ErrnoException, retryCount: number) {
-      metrics.udpSendErrors++;
+      // recordError("udpSend") increments metrics.udpSendErrors.
       app.error(`UDP send error to ${host}:${port} - ${err.message} (code: ${err.code})`);
       recordError("udpSend", `UDP send error: ${err.message} (${err.code})`);
       if (retryCount >= 3) {
