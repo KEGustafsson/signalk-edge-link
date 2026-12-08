@@ -68,7 +68,9 @@ describe("connection manager", () => {
       const real = realCreateSocket(...args);
       const origBind = real.bind.bind(real);
       real.bind = (port, ...rest) => {
-        if (port !== 4590) return origBind(port, ...rest);
+        if (port !== 4590) {
+          return origBind(port, ...rest);
+        }
         process.nextTick(() => {
           const err = new Error("bind EADDRINUSE 0.0.0.0:4590");
           err.code = "EADDRINUSE";
