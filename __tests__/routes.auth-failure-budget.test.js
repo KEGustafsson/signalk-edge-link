@@ -143,6 +143,24 @@ describe("management auth failure budget", () => {
     expect((await status("203.0.113.1", TOKEN)).statusCode).toBe(200);
   });
 
+  test("a source counted in the shared budget stays there after an entry expires", async () => {
+    const { status } = setup(createRoutesWithMaxKeys(3));
+    await status("192.0.2.1", "guess");
+    now += 30_000;
+    await status("192.0.2.2", "guess");
+    await status("192.0.2.3", "guess");
+    for (let i = 0; i < 9; i++) {
+      await status("203.0.113.1", `guess-${i}`);
+    }
+
+    now += 30_000;
+    await status("203.0.113.1", "guess-9");
+    expect((await status("203.0.113.1", TOKEN)).statusCode).toBe(429);
+
+    now += 30_000;
+    expect((await status("203.0.113.1", TOKEN)).statusCode).toBe(200);
+  });
+
   test("new sources share one budget while the source map holds only lockouts", async () => {
     const { status } = setup(createRoutesWithMaxKeys(3));
     for (const source of ["192.0.2.1", "192.0.2.2", "192.0.2.3"]) {

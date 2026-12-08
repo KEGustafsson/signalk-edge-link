@@ -587,12 +587,16 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       entry.count++;
       return;
     }
+    // While the shared overflow budget is in its window, sources without their
+    // own entry keep counting there even if an entry has since expired, so a
+    // source cannot reset its count by moving out of the overflow budget.
+    const overflowActive = !!authFailureOverflow && now < authFailureOverflow.resetTime;
     if (
       !entry &&
-      authFailureMap.size >= RATE_LIMIT_MAX_KEYS &&
-      !evictExpiredAuthFailureEntry(now)
+      (overflowActive ||
+        (authFailureMap.size >= RATE_LIMIT_MAX_KEYS && !evictExpiredAuthFailureEntry(now)))
     ) {
-      if (authFailureOverflow && now < authFailureOverflow.resetTime) {
+      if (authFailureOverflow && overflowActive) {
         authFailureOverflow.count++;
       } else {
         authFailureOverflow = { count: 1, resetTime: now + RATE_LIMIT_WINDOW };
