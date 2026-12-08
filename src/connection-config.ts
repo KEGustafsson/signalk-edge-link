@@ -637,6 +637,18 @@ export function validateConnectionConfig(connection: unknown, prefix = ""): stri
         if (link.interface !== undefined && typeof link.interface !== "string") {
           return `${p}bonding.${linkKey}.interface must be a string`;
         }
+        // A given link object replaces the udpAddress/udpPort fallback whole
+        // (start-client.ts), so a missing port sends to port undefined and a
+        // missing address sends to localhost. v1 never starts bonding.
+        if (
+          _pv >= 2 &&
+          bonding.enabled === true &&
+          (typeof link.address !== "string" ||
+            link.address.trim() === "" ||
+            link.port === undefined)
+        ) {
+          return `${p}bonding.${linkKey}.address and bonding.${linkKey}.port are required when bonding is enabled`;
+        }
       }
     }
     // Validate that primary and backup links are different

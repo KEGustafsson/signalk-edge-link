@@ -168,11 +168,11 @@ Configuration is a `connections` array; each entry is one independent link. A le
 - `name` (max 40 characters) labels the connection in the UI and logs and names its runtime config directory.
 - Server connections must not contain `congestionControl`, `bonding`, `alertThresholds` or `skipOwnData`. The full validation rules are in [configuration-reference.md](configuration-reference.md).
 
-**Partial startup failure.** A connection that fails to start (for example `EADDRINUSE` on its `udpPort`, or an interface that is not up yet) does not stop the others. It stays registered and shows as unhealthy, and the plugin status reads `N/M active — <name>: <error>`. The failed connection is retried with exponential backoff from 30 s up to 300 s, so it comes up once the cause clears. If every connection fails, the status is `Startup failed: <first error>`.
+**Partial startup failure.** A connection that fails to start (for example `EADDRINUSE` on its `udpPort`, or an interface that is not up yet) does not stop the others. It stays registered and shows as unhealthy, and the plugin status reads `N/M active — <name>: <error>`. The failed connection is retried with exponential backoff from 30 s up to 300 s, so it comes up once the cause clears. If every connection fails, the status is `Startup failed: <first error>`. A connection whose configuration fails validation is not started and not retried; it is listed in `/status` and `/connections` as unhealthy with the status `Configuration error: <validation error>`, and the other connections start. Duplicate server ports still stop every connection.
 
 ## 8. Runtime Configuration Files
 
-Each client connection has three JSON files that change behavior without a plugin restart. They live in `<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<instanceId>/` and are reloaded 300 ms after a change.
+Each client connection has three JSON files that change behavior without a plugin restart. They live in `<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<dir>/`, where `<dir>` is derived from the connection's `connectionId` (or the slug of its name when it has none, see [configuration-reference.md](configuration-reference.md#runtime-configuration-files-hot-reload)), and are reloaded 300 ms after a change.
 
 | File                   | Controls                                                                                                                                                                          |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

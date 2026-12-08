@@ -8,7 +8,8 @@ const {
   createDebouncedConfigHandler,
   createWatcherWithRecovery,
   migrateLegacyConfigFiles,
-  initializePersistentStorage
+  initializePersistentStorage,
+  runtimeDirName
 } = require("../lib/config-watcher");
 const { FILE_WATCH_DEBOUNCE_DELAY, WATCHER_RECOVERY_DELAY } = require("../lib/constants");
 
@@ -142,6 +143,32 @@ describe("createDebouncedConfigHandler", () => {
       expect(processConfig).toHaveBeenCalledWith(fallback);
       expect(app.error).not.toHaveBeenCalled();
     });
+  });
+
+  test("treats a zero-byte file as an error, not as missing", async () => {
+    // A truncated subscription.json must not become the subscribe-everything
+    // fallback; the previous configuration stays in place.
+    const emptyPath = path.join(tmpDir, "subscription.json");
+    await fs.promises.writeFile(emptyPath, "");
+    const processConfig = jest.fn().mockResolvedValue(undefined);
+    const app = { debug: jest.fn(), error: jest.fn() };
+    const state = { configDebounceTimers: {}, configContentHashes: {} };
+
+    const handleChange = createDebouncedConfigHandler({
+      name: "Subscription",
+      getFilePath: () => emptyPath,
+      processConfig,
+      state,
+      instanceId: "default",
+      app,
+      readFallback: { context: "*", subscribe: [{ path: "*" }] }
+    });
+
+    await expect(handleChange.flush()).resolves.toBe(false);
+    expect(processConfig).not.toHaveBeenCalled();
+    expect(app.error).toHaveBeenCalledWith(
+      expect.stringContaining("Subscription file is empty — keeping previous configuration")
+    );
   });
 
   test("does not invoke processConfig once state.stopped is set during debounce", async () => {
@@ -366,6 +393,66 @@ describe("createWatcherWithRecovery", () => {
 
     expect(fs.watch).toHaveBeenCalledTimes(1);
     jest.advanceTimersByTime(WATCHER_RECOVERY_DELAY);
+    expect(fs.watch).toHaveBeenCalledTimes(2);
+  });
+
+  test("keeps retrying at the capped interval after the backoff attempts run out", () => {
+    // Regression: recovery gave up after 10 attempts (~435 s), so a file that
+    // was deleted and later recreated by an API save never reloaded.
+    jest.useFakeTimers();
+    let failing = true;
+    jest.spyOn(fs, "watch").mockImplementation((_filePath, callback) => {
+      if (failing) {
+        throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+      }
+      const watcher = { callback, close: jest.fn(), on: jest.fn(() => watcher) };
+      return watcher;
+    });
+    const app = { debug: jest.fn(), error: jest.fn() };
+    const onChange = jest.fn();
+    const handle = createWatcherWithRecovery({
+      filePath: path.join(tmpDir, "watch.json"),
+      onChange,
+      name: "Watch",
+      instanceId: "default",
+      app,
+      state: { stopped: false }
+    });
+
+    jest.advanceTimersByTime(60 * 60 * 1000);
+    const callsAfterAnHour = fs.watch.mock.calls.length;
+    expect(callsAfterAnHour).toBeGreaterThan(20);
+    expect(app.error).toHaveBeenCalledWith(
+      expect.stringContaining("watcher recovery failed after 10 attempts, retrying every 60s")
+    );
+
+    failing = false;
+    jest.advanceTimersByTime(60000);
+    expect(handle.watcher).not.toBeNull();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    handle.close();
+  });
+
+  test("two rename events from one atomic save schedule a single recreate", () => {
+    jest.useFakeTimers();
+    const watchers = mockFsWatch();
+    const app = { debug: jest.fn(), error: jest.fn() };
+    createWatcherWithRecovery({
+      filePath: path.join(tmpDir, "watch.json"),
+      onChange: jest.fn(),
+      name: "Watch",
+      instanceId: "default",
+      app,
+      state: { stopped: false }
+    });
+
+    watchers[0].callback("change");
+    watchers[0].callback("rename");
+    watchers[0].callback("rename");
+    jest.advanceTimersByTime(WATCHER_RECOVERY_DELAY);
+
+    expect(fs.watch).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(10 * WATCHER_RECOVERY_DELAY);
     expect(fs.watch).toHaveBeenCalledTimes(2);
   });
 
@@ -605,5 +692,87 @@ describe("initializePersistentStorage", () => {
     await initializePersistentStorage({ instanceId: "custom", app, state });
 
     expect(state.excludedSentences).toEqual(["GSV"]);
+  });
+
+  describe("runtime directory keyed by connectionId", () => {
+    const makeApp = () => ({ debug: jest.fn(), error: jest.fn(), getDataDirPath: () => tmpDir });
+    const makeState = (connectionId) => ({
+      options: connectionId === undefined ? {} : { connectionId },
+      deltaTimerFile: null,
+      subscriptionFile: null,
+      sentenceFilterFile: null,
+      excludedSentences: []
+    });
+    const curated = { context: "vessels.self", subscribe: [{ path: "navigation.*" }] };
+
+    test("a rename keeps the same runtime files", async () => {
+      // Regression: the directory was the slug of the name, so a rename
+      // started on default files (subscription "*") and orphaned the old ones.
+      const before = makeState("skel-abc-1234");
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state: before });
+      expect(before.runtimeDir).toBe(path.join(tmpDir, "instances", "id_skel-abc-1234"));
+      await fs.promises.writeFile(before.subscriptionFile, JSON.stringify(curated));
+
+      const after = makeState("skel-abc-1234");
+      await initializePersistentStorage({ instanceId: "renamed", app: makeApp(), state: after });
+
+      expect(after.subscriptionFile).toBe(before.subscriptionFile);
+      expect(JSON.parse(await fs.promises.readFile(after.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+    });
+
+    test("moves the legacy slug directory on first start with a connectionId", async () => {
+      const legacy = path.join(tmpDir, "instances", "boat");
+      await fs.promises.mkdir(legacy, { recursive: true });
+      await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
+      await fs.promises.writeFile(path.join(legacy, "replay_epoch.json"), '{"epoch":7}');
+
+      const state = makeState("skel-abc-1234");
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state });
+
+      const target = path.join(tmpDir, "instances", "id_skel-abc-1234");
+      expect(state.runtimeDir).toBe(target);
+      expect(fs.existsSync(legacy)).toBe(false);
+      expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+      expect(fs.existsSync(path.join(target, "replay_epoch.json"))).toBe(true);
+    });
+
+    test("keeps using the legacy directory when the move fails", async () => {
+      const legacy = path.join(tmpDir, "instances", "boat");
+      await fs.promises.mkdir(legacy, { recursive: true });
+      await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
+      const renameSpy = jest
+        .spyOn(fs.promises, "rename")
+        .mockRejectedValueOnce(Object.assign(new Error("cross-device"), { code: "EXDEV" }));
+      const app = makeApp();
+      const state = makeState("skel-abc-1234");
+      try {
+        await initializePersistentStorage({ instanceId: "boat", app, state });
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      expect(state.runtimeDir).toBe(legacy);
+      expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+      expect(app.error).toHaveBeenCalledWith(expect.stringContaining("(EXDEV)"));
+    });
+
+    test("without a connectionId the slug directory is kept", async () => {
+      const state = makeState(undefined);
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state });
+      expect(state.runtimeDir).toBe(path.join(tmpDir, "instances", "boat"));
+    });
+
+    test("an id with characters outside [a-z0-9-] is hashed to a safe name", () => {
+      const name = runtimeDirName("Boat/../A", "boat");
+      expect(name).toMatch(/^idh_[0-9a-f]{32}$/);
+      expect(runtimeDirName("Boat/../a", "boat")).not.toBe(name);
+      expect(runtimeDirName("  ", "boat")).toBe("boat");
+    });
   });
 });

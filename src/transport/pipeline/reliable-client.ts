@@ -341,6 +341,9 @@ function buildControlApi(ctx: ClientContext) {
  * its subscription and delta-timer files; null when the app has no data dir.
  */
 function learnedContextsFile(app: SignalKApp, state: InstanceState): string | null {
+  if (state.runtimeDir) {
+    return path.join(state.runtimeDir, "fleet-learned.json");
+  }
   if (typeof app.getDataDirPath !== "function" || !state.instanceId) {
     return null;
   }

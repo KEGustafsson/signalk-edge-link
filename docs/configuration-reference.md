@@ -146,7 +146,7 @@ Under `bonding`. Behavior: [bonding.md](bonding.md). Primary and backup must dif
 | `failover.failbackDelay`       | number  | `30000`         | 5000–300000 ms  | Wait after the primary recovers before switching back. |
 | `failover.heartbeatTimeout`    | number  | `5000`          | 1000–30000 ms   | A link with no response for this long is marked DOWN.  |
 
-If `primary` or `backup` is missing at runtime, the client uses `udpAddress:udpPort` for the primary and `udpAddress:udpPort+1` for the backup. With `udpPort` 65535 that backup port does not exist, so validation then requires `backup.address` and `backup.port`.
+If `primary` or `backup` is missing at runtime, the client uses `udpAddress:udpPort` for the primary and `udpAddress:udpPort+1` for the backup. A `primary` or `backup` object that is present replaces that fallback whole, so with `enabled: true` validation requires both its `address` (non-empty) and `port`; `interface` stays optional. With `udpPort` 65535 the fallback backup port does not exist, so validation then requires `backup.address` and `backup.port`.
 
 ---
 
@@ -231,10 +231,10 @@ A complete pair is in [`samples/v3-fleet-sharing.json`](../samples/v3-fleet-shar
 Client connections keep three JSON files that the dashboard and the API (`GET`/`POST /config/:filename`, see [api-reference.md](api-reference.md)) can change without a plugin restart. The plugin watches them (300 ms debounce) and reloads on change. Location:
 
 ```text
-<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<instanceId>/
+<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<dir>/
 ```
 
-`<instanceId>` is the slug of the connection `name`. A missing file is created with the default content: `{ "deltaTimer": 1000 }`, `{ "context": "*", "subscribe": [{ "path": "*" }] }` and `{ "excludedSentences": ["GSV"] }`. The JSON blocks below are examples; the tables give the defaults.
+`<dir>` is `id_<connectionId>` for a connection with a `connectionId` (`idh_` followed by 32 hex characters of its SHA-256 when the ID has characters other than lowercase letters, digits and `-`), so renaming or reordering connections keeps their files. A connection without a `connectionId` uses the slug of its `name` (the instance ID), and a rename then starts from default files. On the first start with a `connectionId`, an existing `instances/<instanceId>/` directory for the connection's current name is moved to `instances/<dir>/`; if the move fails, the error is logged, the old directory is used for that run and the move is retried at the next start. The directory also holds `replay_epoch.json` and `fleet-learned.json`. A missing file is created with the default content: `{ "deltaTimer": 1000 }`, `{ "context": "*", "subscribe": [{ "path": "*" }] }` and `{ "excludedSentences": ["GSV"] }`. A file that exists but is empty or not valid JSON is never replaced by the default: a running connection keeps its previous configuration and logs an error. If `subscription.json` cannot be loaded when a client starts, nothing is subscribed, the connection reports the unhealthy status `subscription.json invalid or unreadable — nothing is being sent`, and the file is re-read on every change and every 30 s until it loads. The JSON blocks below are examples; the tables give the defaults.
 
 ### delta_timer.json
 

@@ -1,0 +1,138 @@
+"use strict";
+
+/**
+ * A subscription.json that cannot be loaded at client start must mark the
+ * connection unhealthy and keep retrying, instead of leaving the client
+ * running with no subscription under a "Connected" status.
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const {
+  createSubscriptionManager,
+  SUBSCRIPTION_LOAD_FAILED_STATUS
+} = require("../../lib/domain/subscription-manager");
+
+async function until(predicate) {
+  for (let i = 0; i < 2000 && !predicate(); i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  expect(predicate()).toBe(true);
+}
+
+function makeManager(subscriptionFile) {
+  const state = {
+    subscriptionFile,
+    instanceStatus: "Connected",
+    isHealthy: true,
+    localSubscription: null,
+    unsubscribes: [],
+    subscribing: false,
+    readyToSend: true,
+    stopped: false,
+    metaConfig: null,
+    subscriptionRetryTimer: null,
+    configDebounceTimers: {},
+    configContentHashes: {}
+  };
+  const subscribe = jest.fn();
+  const deps = {
+    state,
+    app: { debug: jest.fn(), error: jest.fn(), subscriptionmanager: { subscribe } },
+    instanceId: "c1",
+    recordError: jest.fn(),
+    processDelta: jest.fn(),
+    setStatus: jest.fn((msg, healthy) => {
+      state.instanceStatus = msg;
+      state.isHealthy = healthy;
+    }),
+    metaCache: { clear: jest.fn() },
+    parseMetaConfig: jest.fn(() => null),
+    restartMetadataTimer: jest.fn(),
+    scheduleMetadataSnapshot: jest.fn(),
+    replayValuesSnapshot: jest.fn()
+  };
+  return { manager: createSubscriptionManager(deps), deps, state, subscribe };
+}
+
+describe("subscription manager initial load", () => {
+  let tmpDir;
+  let file;
+
+  beforeEach(async () => {
+    tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "skel-sub-load-"));
+    file = path.join(tmpDir, "subscription.json");
+  });
+
+  afterEach(async () => {
+    jest.useRealTimers();
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  test("a corrupt file marks the instance unhealthy and a fixed file clears it", async () => {
+    await fs.promises.writeFile(file, "{ not json");
+    const { manager, deps, state, subscribe } = makeManager(file);
+
+    await manager.loadInitial();
+
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(state.instanceStatus).toBe(SUBSCRIPTION_LOAD_FAILED_STATUS);
+    expect(state.isHealthy).toBe(false);
+    expect(deps.recordError).toHaveBeenCalledWith("subscription", SUBSCRIPTION_LOAD_FAILED_STATUS);
+
+    // What a watcher event does once the operator fixes the file.
+    await fs.promises.writeFile(file, JSON.stringify({ context: "*", subscribe: [{ path: "a" }] }));
+    await expect(manager.handleSubscriptionChange.flush()).resolves.toBe(true);
+
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(state.instanceStatus).toBe("Connected");
+    expect(state.isHealthy).toBe(true);
+    manager.invalidateGeneration();
+  });
+
+  test("retries the load on a timer until it succeeds", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+    await fs.promises.writeFile(file, "");
+    const { manager, state, subscribe } = makeManager(file);
+
+    await manager.loadInitial();
+    expect(state.instanceStatus).toBe(SUBSCRIPTION_LOAD_FAILED_STATUS);
+    expect(jest.getTimerCount()).toBe(1);
+
+    // Still broken at the first retry: re-armed.
+    jest.advanceTimersByTime(30000);
+    expect(jest.getTimerCount()).toBe(0);
+    await until(() => jest.getTimerCount() === 1);
+    expect(subscribe).not.toHaveBeenCalled();
+
+    await fs.promises.writeFile(file, JSON.stringify({ context: "*", subscribe: [{ path: "a" }] }));
+    jest.advanceTimersByTime(30000);
+    await until(() => subscribe.mock.calls.length === 1);
+
+    expect(state.instanceStatus).toBe("Connected");
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("stopping cancels the pending retry", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+    await fs.promises.writeFile(file, "{");
+    const { manager } = makeManager(file);
+
+    await manager.loadInitial();
+    expect(jest.getTimerCount()).toBe(1);
+
+    manager.invalidateGeneration();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("a valid file leaves the status alone", async () => {
+    await fs.promises.writeFile(file, JSON.stringify({ context: "*", subscribe: [{ path: "a" }] }));
+    const { manager, deps, subscribe } = makeManager(file);
+
+    await manager.loadInitial();
+
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(deps.setStatus).not.toHaveBeenCalled();
+  });
+});

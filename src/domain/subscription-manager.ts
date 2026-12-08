@@ -34,6 +34,12 @@ const SUBSCRIPTION_RETRY_SLOW_DELAY = 5 * 60 * 1000; // 5 minutes
 // Async subscription errors separated by at least this much quiet time are
 // treated as unrelated: the error-driven retry escalation starts over.
 const SUBSCRIPTION_ERROR_ESCALATION_RESET_MS = 10 * 60 * 1000; // 10 minutes
+// Re-read interval while the first load of subscription.json keeps failing.
+// File events also retry; this covers an unreadable file that never changes.
+const SUBSCRIPTION_LOAD_RETRY_MS = 30000;
+/** Instance status while no subscription has ever loaded. */
+export const SUBSCRIPTION_LOAD_FAILED_STATUS =
+  "subscription.json invalid or unreadable — nothing is being sent";
 
 /** Injected dependencies for `createSubscriptionManager`. */
 export interface SubscriptionManagerDeps {
@@ -59,6 +65,11 @@ export interface SubscriptionManager {
   handleSubscriptionChange: DebouncedConfigHandler;
   /** Bump the active generation so in-flight delta handlers stop delivering. */
   invalidateGeneration(): void;
+  /**
+   * First load at client start. On failure the instance is marked unhealthy
+   * and the load is retried until it succeeds or the connection stops.
+   */
+  loadInitial(): Promise<void>;
 }
 
 /** Shared mutable context for the subscription manager's module-level helpers. */
@@ -71,6 +82,9 @@ interface SubscriptionContext {
   /** Timestamp (ms) of the last error-driven retry scheduling; used for the
    *  quiet-period escalation reset. */
   lastErrorRetryAt: number;
+  /** True from a failed loadInitial() until a load succeeds. */
+  initialLoadPending: boolean;
+  initialLoadRetryTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /** Collapse a wildcard (`path: "*"`) subscription to a single row, logging
@@ -485,28 +499,77 @@ function processSubscriptionConfig(ctx: SubscriptionContext, config: unknown): v
 
 /** Creates the subscription lifecycle manager; the returned generation counter lets in-flight delta handlers bail out immediately when the subscription is torn down without waiting for all async handlers to drain. */
 export function createSubscriptionManager(deps: SubscriptionManagerDeps): SubscriptionManager {
-  const { state, instanceId, app } = deps;
+  const { state, instanceId, app, setStatus, recordError } = deps;
   const ctx: SubscriptionContext = {
     deps,
     activeSubscriptionGeneration: 0,
     errorRetryAttempt: 0,
-    lastErrorRetryAt: 0
+    lastErrorRetryAt: 0,
+    initialLoadPending: false,
+    initialLoadRetryTimer: null
   };
+
+  function cancelInitialLoadRetry(): void {
+    if (ctx.initialLoadRetryTimer) {
+      clearTimeout(ctx.initialLoadRetryTimer);
+      ctx.initialLoadRetryTimer = null;
+    }
+  }
 
   // Subscription change handler (also wires up the main delta subscription)
   const handleSubscriptionChange = createDebouncedConfigHandler({
     name: "Subscription",
     getFilePath: () => state.subscriptionFile,
-    processConfig: (config: unknown) => processSubscriptionConfig(ctx, config),
+    processConfig: (config: unknown) => {
+      processSubscriptionConfig(ctx, config);
+      if (ctx.initialLoadPending) {
+        ctx.initialLoadPending = false;
+        cancelInitialLoadRetry();
+        app.debug(`[${instanceId}] subscription.json loaded after earlier failure`);
+        // Leave any status set since (subscribe failure, socket recovery).
+        if (state.instanceStatus === SUBSCRIPTION_LOAD_FAILED_STATUS) {
+          setStatus("Connected", true);
+        }
+      }
+    },
     state,
     instanceId,
     app,
     readFallback: { context: "*", subscribe: [{ path: "*" }] }
   });
 
-  function invalidateGeneration(): void {
-    ctx.activeSubscriptionGeneration++;
+  function scheduleInitialLoadRetry(): void {
+    cancelInitialLoadRetry();
+    ctx.initialLoadRetryTimer = setTimeout(() => {
+      ctx.initialLoadRetryTimer = null;
+      if (state.stopped || !ctx.initialLoadPending) {
+        return;
+      }
+      void handleSubscriptionChange.flush().then((ok) => {
+        if (!ok && ctx.initialLoadPending && !state.stopped) {
+          scheduleInitialLoadRetry();
+        }
+      });
+    }, SUBSCRIPTION_LOAD_RETRY_MS);
   }
 
-  return { handleSubscriptionChange, invalidateGeneration };
+  async function loadInitial(): Promise<void> {
+    // A failed first load used to only log: the client ran with no
+    // subscription while its status still read "Connected".
+    if ((await handleSubscriptionChange.flush()) || state.stopped) {
+      return;
+    }
+    ctx.initialLoadPending = true;
+    setStatus(SUBSCRIPTION_LOAD_FAILED_STATUS, false);
+    recordError("subscription", SUBSCRIPTION_LOAD_FAILED_STATUS);
+    scheduleInitialLoadRetry();
+  }
+
+  function invalidateGeneration(): void {
+    ctx.activeSubscriptionGeneration++;
+    ctx.initialLoadPending = false;
+    cancelInitialLoadRetry();
+  }
+
+  return { handleSubscriptionChange, invalidateGeneration, loadInitial };
 }

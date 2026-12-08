@@ -70,7 +70,7 @@ function createInitialState(
 ): InstanceState {
   return {
     instanceId,
-    instanceName: options.name || instanceId,
+    instanceName: typeof options.name === "string" && options.name ? options.name : instanceId,
     instanceStatus: "",
     isHealthy: false,
     options,
@@ -333,19 +333,21 @@ function buildServices(ctx: ConnectionContext, metaCache: MetaCache): Connection
   const boundProcessDelta = (delta: Delta): void => processDelta(ctx, delta);
   state.processDelta = boundProcessDelta;
 
-  const { handleSubscriptionChange, invalidateGeneration } = createSubscriptionManager({
-    state,
-    app,
-    instanceId,
-    recordError,
-    processDelta: boundProcessDelta,
-    setStatus: ctx.setStatus,
-    metaCache,
-    parseMetaConfig,
-    restartMetadataTimer,
-    scheduleMetadataSnapshot,
-    replayValuesSnapshot
-  });
+  const { handleSubscriptionChange, invalidateGeneration, loadInitial } = createSubscriptionManager(
+    {
+      state,
+      app,
+      instanceId,
+      recordError,
+      processDelta: boundProcessDelta,
+      setStatus: ctx.setStatus,
+      metaCache,
+      parseMetaConfig,
+      restartMetadataTimer,
+      scheduleMetadataSnapshot,
+      replayValuesSnapshot
+    }
+  );
 
   return {
     scheduleDeltaTimer,
@@ -363,7 +365,8 @@ function buildServices(ctx: ConnectionContext, metaCache: MetaCache): Connection
     restartSourceSnapshotTimer,
     handleSubscriptionChange,
     parseMetaConfig,
-    invalidateSubscriptionGeneration: invalidateGeneration
+    invalidateSubscriptionGeneration: invalidateGeneration,
+    loadInitialSubscription: loadInitial
   };
 }
 
@@ -415,6 +418,7 @@ export function buildConnectionContext(args: BuildContextArgs): ConnectionContex
     v1Pipeline: null,
     socketRecoveryBackoffMs: SOCKET_RECOVERY_BASE_MS,
     startingSocketError: null,
+    startFailure: null,
     fullStatusCascadeHandler: null
   };
 

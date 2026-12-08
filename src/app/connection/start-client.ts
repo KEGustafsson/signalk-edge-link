@@ -289,7 +289,7 @@ async function setupConfigWatchers(ctx: ConnectionContext): Promise<void> {
     state.configWatcherObjects = watchers.map((cfg) =>
       createWatcherWithRecovery({ ...cfg, instanceId, app, state })
     );
-    await services.handleSubscriptionChange.flush();
+    await services.loadInitialSubscription();
     app.debug(`[${instanceId}] Configuration file watchers initialized`);
   } catch (err: unknown) {
     app.error(

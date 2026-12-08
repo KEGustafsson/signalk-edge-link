@@ -98,7 +98,8 @@ export const commonConnectionProperties: Record<string, SchemaFragment> = {
     ]
   },
   udpPort: {
-    type: "number",
+    // "integer": validateConnectionConfig rejects a fractional port on save.
+    type: "integer",
     title: "UDP Port",
     description: "UDP port for data transmission (must match on both ends).",
     default: 4446,
@@ -270,7 +271,7 @@ export const v1ClientPingProperties: Record<string, SchemaFragment> = {
     default: "127.0.0.1"
   },
   testPort: {
-    type: "number",
+    type: "integer",
     title: "Connectivity Test Port (v1 only)",
     description: "Port used for reachability checks (e.g. 53, 80, or 443). v1 only.",
     default: 80,
@@ -646,10 +647,13 @@ export const bondingProperty: SchemaFragment = {
       type: "object",
       title: "Primary Link",
       description: "Primary connection (e.g. LTE modem).",
+      // validateConnectionConfig requires both when bonding is enabled: a
+      // given link object replaces the udpAddress/udpPort fallback whole.
+      required: ["address", "port"],
       properties: {
         address: { type: "string", title: "Server Address", default: "127.0.0.1" },
         port: {
-          type: "number",
+          type: "integer",
           title: "UDP Port",
           default: 4446,
           minimum: 1024,
@@ -666,10 +670,13 @@ export const bondingProperty: SchemaFragment = {
       type: "object",
       title: "Backup Link",
       description: "Backup connection (e.g. Starlink, satellite).",
+      // validateConnectionConfig requires both when bonding is enabled: a
+      // given link object replaces the udpAddress/udpPort fallback whole.
+      required: ["address", "port"],
       properties: {
         address: { type: "string", title: "Server Address", default: "127.0.0.1" },
         port: {
-          type: "number",
+          type: "integer",
           title: "UDP Port",
           default: 4447,
           minimum: 1024,
