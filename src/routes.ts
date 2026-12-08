@@ -979,6 +979,9 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
         // droppedDeltaBatches, and the one that could warn before loss starts.
         deltasBufferHighWaterMark: metrics.deltasBufferHighWaterMark || 0,
         suppressedOutboundDuplicates: metrics.suppressedOutboundDuplicates || 0,
+        outOfRangeAcks: metrics.outOfRangeAcks || 0,
+        unknownPathIdValues: metrics.unknownPathIdValues || 0,
+        ...(typeof metrics.ackAgeMs === "number" ? { ackAgeMs: metrics.ackAgeMs } : {}),
         errorCounts: { ...(metrics.errorCounts || {}) }
       },
       status: {
