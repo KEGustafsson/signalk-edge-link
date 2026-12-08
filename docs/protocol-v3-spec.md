@@ -273,7 +273,9 @@ Receivers MUST validate the merged tree to prevent an authenticated
 peer from polluting the local Signal K tree with arbitrary content:
 provider keys are restricted to printable ASCII, key length and string-
 value length are capped, the per-snapshot provider count is bounded,
-and recursion depth is limited. Exact numeric limits are
+the key count of every object in the merged tree is bounded, keys that
+name an `Object.prototype` member (`hasOwnProperty`, `toString`, ...)
+are rejected, and recursion depth is limited. Exact numeric limits are
 implementation-defined.
 
 ### v1 metadata transport

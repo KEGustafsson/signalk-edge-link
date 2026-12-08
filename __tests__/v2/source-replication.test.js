@@ -278,3 +278,45 @@ describe("provider cap against the live tree", () => {
     expect(Object.keys(root.sources).length).toBe(SOURCE_SNAPSHOT_MAX_PROVIDERS);
   });
 });
+
+describe("nested keys against the live tree", () => {
+  const { SOURCE_SNAPSHOT_MAX_OBJECT_KEYS } = require("../../lib/constants");
+
+  function makeApp(root) {
+    return { debug: jest.fn(), signalk: { retrieve: jest.fn(() => root) } };
+  }
+
+  test("Object.prototype member names are never merged", () => {
+    const root = { sources: { n2k: { label: "n2k" } } };
+    const app = makeApp(root);
+    for (const key of ["hasOwnProperty", "toString", "valueOf", "toJSON", "isPrototypeOf"]) {
+      mergeSourceSnapshot(app, { [key]: { label: "x" } });
+      mergeSourceSnapshot(app, { n2k: { [key]: "x" } });
+      mergeSourceSnapshot(app, { ais: { nested: { [key]: 1 } } });
+    }
+    expect(Object.keys(root.sources)).toEqual(["n2k"]);
+    expect(root.sources.n2k).toEqual({ label: "n2k" });
+    expect(Object.keys(root.sources.n2k)).toEqual(["label"]);
+    expect(JSON.parse(JSON.stringify(root.sources))).toEqual({ n2k: { label: "n2k" } });
+  });
+
+  test("rotating sub-keys cannot grow a provider past the per-object cap", () => {
+    // Regression: the cap applied only to providers, so each snapshot could
+    // add new sub-keys under an existing provider without bound.
+    const root = { sources: { n2k: {} } };
+    const app = makeApp(root);
+    for (let batch = 0; batch < 3; batch++) {
+      const device = {};
+      for (let i = 0; i < SOURCE_SNAPSHOT_MAX_OBJECT_KEYS; i++) {
+        device[`dev${batch}x${i}`] = { n2k: { pgns: {} } };
+      }
+      mergeSourceSnapshot(app, { n2k: device });
+    }
+    expect(Object.keys(root.sources.n2k).length).toBe(SOURCE_SNAPSHOT_MAX_OBJECT_KEYS);
+    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("per-object cap"));
+
+    // Existing sub-keys still update at the cap.
+    mergeSourceSnapshot(app, { n2k: { dev0x0: { n2k: { pgns: { 129025: "x" } } } } });
+    expect(root.sources.n2k.dev0x0.n2k.pgns).toEqual({ 129025: "x" });
+  });
+});
