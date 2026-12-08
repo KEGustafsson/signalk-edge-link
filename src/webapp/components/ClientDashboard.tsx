@@ -87,6 +87,10 @@ export function ClientDashboard({
   const [deltaTimerLoad, setDeltaTimerLoad] = useState<ConfigLoadState>(LOADING);
   const [subscriptionLoad, setSubscriptionLoad] = useState<ConfigLoadState>(LOADING);
   const [sentenceFilterLoad, setSentenceFilterLoad] = useState<ConfigLoadState>(LOADING);
+  const [failoverPending, setFailoverPending] = useState(false);
+  // The ref closes the gap before the disabled button re-renders: two clicks
+  // in one frame each flipped the active link.
+  const failoverPendingRef = useRef(false);
   const { request, authMessage } = useApi();
   const loadEpochRef = useRef(0);
   const v3EpochRef = useRef(0);
@@ -227,6 +231,9 @@ export function ClientDashboard({
   }, [connId, metrics?.protocolVersion, refreshTick, request, authMessage, onNotify]);
 
   const handleFailover = async () => {
+    if (failoverPendingRef.current) return;
+    failoverPendingRef.current = true;
+    setFailoverPending(true);
     try {
       const res = await request(bondingFailoverPath(connId), { method: "POST" });
       if (res.ok) {
@@ -262,6 +269,9 @@ export function ClientDashboard({
         e.isUnauthorized ? authMessage("triggering failover") : `Failover failed: ${e.message}`,
         "error"
       );
+    } finally {
+      failoverPendingRef.current = false;
+      setFailoverPending(false);
     }
   };
 
@@ -324,7 +334,11 @@ export function ClientDashboard({
               <BandwidthCard metrics={metrics} />
               <PathAnalyticsCard metrics={metrics} />
               <CongestionControlCard data={congestion} />
-              <BondingCard data={bonding} onFailover={handleFailover} />
+              <BondingCard
+                data={bonding}
+                onFailover={handleFailover}
+                failoverPending={failoverPending}
+              />
               <FleetCard fleet={metrics?.fleet} mode="client" />
               <MonitoringAlertsCard data={monitoring} />
             </>

@@ -5,9 +5,11 @@ import { Card, MetricItem, StatItem } from "./shared";
 interface Props {
   data: BondingData | null;
   onFailover: () => void;
+  /** True while a failover request is in flight; the button is disabled. */
+  failoverPending?: boolean;
 }
 
-export function BondingCard({ data, onFailover }: Props) {
+export function BondingCard({ data, onFailover, failoverPending = false }: Props) {
   if (!data?.enabled) return null;
 
   const modeLabel = (data.mode || "main-backup").replace(/-/g, " ");
@@ -50,8 +52,13 @@ export function BondingCard({ data, onFailover }: Props) {
         )}
 
         <div style={{ marginTop: "1rem" }}>
-          <button type="button" className="btn btn-secondary" onClick={onFailover}>
-            Force Failover
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={onFailover}
+            disabled={failoverPending}
+          >
+            {failoverPending ? "Failing over…" : "Force Failover"}
           </button>
         </div>
       </div>

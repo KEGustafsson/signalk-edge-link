@@ -105,3 +105,60 @@ describe("ClientDashboard config file loading", () => {
     expect(screen.queryByText(/Could not load/)).not.toBeInTheDocument();
   });
 });
+
+describe("ClientDashboard failover", () => {
+  test("a double click sends one failover request and disables the button meanwhile", async () => {
+    let releaseFailover: () => void = () => {};
+    const posts: string[] = [];
+    (apiFetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push(url);
+        return new Promise((resolve) => {
+          releaseFailover = () => resolve(jsonResponse(200, { activeLink: "backup" }));
+        });
+      }
+      if (url.endsWith("/bonding")) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            enabled: true,
+            mode: "main-backup",
+            activeLink: "primary",
+            links: { primary: { status: "active" }, backup: { status: "standby" } }
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse(200, {}));
+    });
+    render(
+      <ClientDashboard
+        connId="c1"
+        metrics={
+          {
+            mode: "client",
+            protocolVersion: 3,
+            stats: { deltasSent: 0 },
+            status: {},
+            uptime: { formatted: "" }
+          } as never
+        }
+        pluginConfig={null}
+        pluginSchema={null}
+        activeConnectionIndex={0}
+        onNotify={jest.fn()}
+        onPluginConfigSaved={jest.fn()}
+      />
+    );
+    const button = (await screen.findByText("Force Failover")) as HTMLButtonElement;
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    expect(posts).toHaveLength(1);
+    expect((screen.getByText("Failing over…") as HTMLButtonElement).disabled).toBe(true);
+
+    releaseFailover();
+    await waitFor(() =>
+      expect((screen.getByText("Force Failover") as HTMLButtonElement).disabled).toBe(false)
+    );
+    expect(posts).toHaveLength(1);
+  });
+});
