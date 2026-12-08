@@ -37,7 +37,14 @@ import {
 
 export type SourceTree = Record<string, unknown>;
 
-const BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype", "toJSON"]);
+
+/** A key that shadows an Object.prototype member (hasOwnProperty, toString,
+ *  valueOf, ...) breaks code that calls that member on the live /sources
+ *  object, so it is never merged. */
+function isBlockedKey(key: string): boolean {
+  return BLOCKED_KEYS.has(key) || Object.prototype.hasOwnProperty.call(Object.prototype, key);
+}
 // Provider/sub-keys come from a peer; constrain to printable ASCII without
 // control bytes so a malicious peer cannot pollute /signalk/v1/api/sources
 // with control characters or overlong strings that would explode
@@ -60,7 +67,7 @@ function clonePlain(value: unknown): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!BLOCKED_KEYS.has(key)) {
+    if (!isBlockedKey(key)) {
       out[key] = clonePlain(entry);
     }
   }
@@ -69,7 +76,7 @@ function clonePlain(value: unknown): unknown {
 
 function isAcceptableKey(key: string): boolean {
   return (
-    !BLOCKED_KEYS.has(key) &&
+    !isBlockedKey(key) &&
     key.length > 0 &&
     key.length <= SOURCE_SNAPSHOT_MAX_KEY_LENGTH &&
     KEY_PATTERN.test(key)
@@ -120,7 +127,16 @@ function isAcceptableValue(value: unknown, depth: number): boolean {
   }
 }
 
-function mergePlain(target: Record<string, unknown>, incoming: Record<string, unknown>): void {
+/**
+ * Merge `incoming` into `target` in place. Every merged object, not only the
+ * provider level, is capped at SOURCE_SNAPSHOT_MAX_OBJECT_KEYS keys: each
+ * snapshot passes validation on its own, so without the cap rotating sub-keys
+ * grew a provider's object without bound. Returns the number of new keys
+ * dropped by the cap.
+ */
+function mergePlain(target: Record<string, unknown>, incoming: Record<string, unknown>): number {
+  let dropped = 0;
+  let size = Object.keys(target).length;
   for (const [key, incomingValue] of Object.entries(incoming)) {
     if (!isAcceptableKey(key)) {
       continue;
@@ -128,13 +144,22 @@ function mergePlain(target: Record<string, unknown>, incoming: Record<string, un
     if (!isAcceptableValue(incomingValue, 1)) {
       continue;
     }
-    const currentValue = target[key];
+    const exists = Object.prototype.hasOwnProperty.call(target, key);
+    const currentValue = exists ? target[key] : undefined;
     if (isRecord(currentValue) && isRecord(incomingValue)) {
-      mergePlain(currentValue, incomingValue);
-    } else {
-      target[key] = clonePlain(incomingValue);
+      dropped += mergePlain(currentValue, incomingValue);
+      continue;
     }
+    if (!exists) {
+      if (size >= SOURCE_SNAPSHOT_MAX_OBJECT_KEYS) {
+        dropped++;
+        continue;
+      }
+      size++;
+    }
+    target[key] = clonePlain(incomingValue);
   }
+  return dropped;
 }
 
 function getSignalKRoot(app: Pick<SignalKApp, "debug">): Record<string, unknown> | null {
@@ -215,7 +240,12 @@ export function mergeSourceSnapshot(
       `[source-snapshot] rejected ${dropped}${truncated ? "+" : ""} provider key(s) (validation/cap)`
     );
   }
-  mergePlain(target, limited);
+  const cappedKeys = mergePlain(target, limited);
+  if (cappedKeys > 0) {
+    app.debug(
+      `[source-snapshot] dropped ${cappedKeys} new key(s) over the ${SOURCE_SNAPSHOT_MAX_OBJECT_KEYS}-key per-object cap`
+    );
+  }
   return Object.keys(target).length - before;
 }
 

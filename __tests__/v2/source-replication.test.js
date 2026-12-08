@@ -101,6 +101,36 @@ describe("source replication registry", () => {
     expect(metrics.noops).toBe(1);
   });
 
+  test("an update whose repeated source was omitted keeps the remembered identity", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const update = (ts, withSource) => ({
+      timestamp: ts,
+      $source: "n2k.3",
+      ...(withSource ? { source: { label: "N2K", type: "NMEA2000", src: "3", pgn: 129026 } } : {}),
+      values: [{ path: "navigation.speedOverGround", value: 1 }]
+    });
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:00.000Z", true)] },
+      "client-a"
+    );
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:01.000Z", false)] },
+      "client-a"
+    );
+
+    const [record] = registry.snapshot().sources;
+    expect(record.identity).toMatchObject({ label: "N2K", type: "NMEA2000", src: "3" });
+    expect(record.raw.source).toEqual({ label: "N2K", type: "NMEA2000", src: "3", pgn: 129026 });
+    expect(registry.getMetrics().conflicts).toBe(0);
+
+    // Another client's $source-only update does not borrow client-a's source.
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:02.000Z", false)] },
+      "client-b"
+    );
+    expect(registry.getMetrics().conflicts).toBeGreaterThan(0);
+  });
+
   test("uses source update timestamp precedence when merging identity upgrades", () => {
     const registry = createSourceRegistry({ debug: jest.fn() });
     registry.upsertFromDelta(
@@ -276,5 +306,47 @@ describe("provider cap against the live tree", () => {
     mergeSourceSnapshot(app, { prov0: { label: "p0", updated: true } });
     expect(root.sources.prov0).toEqual({ label: "p0", updated: true });
     expect(Object.keys(root.sources).length).toBe(SOURCE_SNAPSHOT_MAX_PROVIDERS);
+  });
+});
+
+describe("nested keys against the live tree", () => {
+  const { SOURCE_SNAPSHOT_MAX_OBJECT_KEYS } = require("../../lib/constants");
+
+  function makeApp(root) {
+    return { debug: jest.fn(), signalk: { retrieve: jest.fn(() => root) } };
+  }
+
+  test("Object.prototype member names are never merged", () => {
+    const root = { sources: { n2k: { label: "n2k" } } };
+    const app = makeApp(root);
+    for (const key of ["hasOwnProperty", "toString", "valueOf", "toJSON", "isPrototypeOf"]) {
+      mergeSourceSnapshot(app, { [key]: { label: "x" } });
+      mergeSourceSnapshot(app, { n2k: { [key]: "x" } });
+      mergeSourceSnapshot(app, { ais: { nested: { [key]: 1 } } });
+    }
+    expect(Object.keys(root.sources)).toEqual(["n2k"]);
+    expect(root.sources.n2k).toEqual({ label: "n2k" });
+    expect(Object.keys(root.sources.n2k)).toEqual(["label"]);
+    expect(JSON.parse(JSON.stringify(root.sources))).toEqual({ n2k: { label: "n2k" } });
+  });
+
+  test("rotating sub-keys cannot grow a provider past the per-object cap", () => {
+    // Regression: the cap applied only to providers, so each snapshot could
+    // add new sub-keys under an existing provider without bound.
+    const root = { sources: { n2k: {} } };
+    const app = makeApp(root);
+    for (let batch = 0; batch < 3; batch++) {
+      const device = {};
+      for (let i = 0; i < SOURCE_SNAPSHOT_MAX_OBJECT_KEYS; i++) {
+        device[`dev${batch}x${i}`] = { n2k: { pgns: {} } };
+      }
+      mergeSourceSnapshot(app, { n2k: device });
+    }
+    expect(Object.keys(root.sources.n2k).length).toBe(SOURCE_SNAPSHOT_MAX_OBJECT_KEYS);
+    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("per-object cap"));
+
+    // Existing sub-keys still update at the cap.
+    mergeSourceSnapshot(app, { n2k: { dev0x0: { n2k: { pgns: { 129025: "x" } } } } });
+    expect(root.sources.n2k.dev0x0.n2k.pgns).toEqual({ 129025: "x" });
   });
 });
