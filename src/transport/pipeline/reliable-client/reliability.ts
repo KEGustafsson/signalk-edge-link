@@ -15,6 +15,9 @@ import type { ClientContext } from "./context";
 import { udpSendAsync } from "./lifecycle";
 
 import { serialAhead } from "../../../foundation/serial";
+import { resetValueDedupState } from "../../../codec/value-dedup";
+import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
+import { resetSourceElision } from "../../../codec/source-elision";
 
 /** Returns true when seq is strictly ahead of reference in uint32 sequence space. */
 export const isSeqAhead = serialAhead;
@@ -62,6 +65,11 @@ export function pruneRetransmitQueue(ctx: ClientContext, reason: string): void {
     const dropped = retransmitQueue.getSize();
     retransmitQueue.clear();
     metrics.queueDepth = 0;
+    // The drained packets were never acknowledged, as for a single drop
+    // (onPacketDropped): resend absolute values and structured sources.
+    resetValueDedupState(ctx.dedupState);
+    resetPathThrottleState(ctx.throttleState);
+    resetSourceElision(ctx.state);
     app.debug(
       `Force-drained retransmit queue: dropped=${dropped} (${reason}, ackIdle=${ackIdleMs}ms)`
     );

@@ -19,7 +19,10 @@
  * either without one), the sender does not know which one the receiver
  * retains, so it keeps sending the source until an update with a later
  * timestamp than both carries it; after a change involving an update without
- * a timestamp, it always sends it.
+ * a timestamp, it always sends it. On the reliable pipeline the sender also
+ * omits a source only once the DATA packet that carried it has been
+ * acknowledged: until then a later packet could reach the receiver first and
+ * restore the source the receiver held before.
  *
  * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
  * their `source`: the receiver derives the dispatch key from it in that case.
@@ -52,11 +55,18 @@ export interface SourceElisionEntry {
    *  timestamp than this: up to this timestamp the receiver may retain a
    *  different source, depending on arrival order. */
   ambiguousUpToMs?: number;
+  /** DATA sequence of the packet that carried the source, when the state
+   *  tracks delivery; NaN until the packet is built. */
+  carrierSeq?: number;
 }
 
 export interface SourceElisionState {
   /** Per (context, `$source`). */
   sent: Map<string, SourceElisionEntry>;
+  /** Set by the reliable pipeline: whether the receiver has acknowledged the
+   *  DATA packet with this sequence. Without it, a sent source counts as
+   *  delivered (v1 has no acknowledgements). */
+  isDelivered?: (seq: number) => boolean;
 }
 
 export function createSourceElisionState(): SourceElisionState {
@@ -139,12 +149,46 @@ function retainedEntry(
   return entry;
 }
 
+function carrierDelivered(state: SourceElisionState, entry: SourceElisionEntry): boolean {
+  const seq = entry.carrierSeq;
+  if (seq === undefined || !state.isDelivered) return true;
+  return !Number.isNaN(seq) && state.isDelivered(seq);
+}
+
+function unambiguous(entry: SourceElisionEntry): boolean {
+  return entry.ambiguousUpToMs === undefined || entry.tsMs > entry.ambiguousUpToMs;
+}
+
+/** Which packet must be acknowledged before `entry`'s source is omitted.
+ *  Resending a source the receiver already retains unambiguously keeps the
+ *  earlier packet: its delivery is enough. After a reset (the receiver may
+ *  have lost its state), a change, or while it is ambiguous, the packet
+ *  carrying this update is needed. */
+function trackCarrier(
+  entry: SourceElisionEntry,
+  last: SourceElisionEntry | undefined,
+  carried: SourceElisionEntry[] | undefined
+): void {
+  if (last && last.repr === entry.repr && last.atMs !== -Infinity && unambiguous(last)) {
+    entry.carrierSeq = last.carrierSeq;
+    return;
+  }
+  entry.carrierSeq = NaN;
+  carried?.push(entry);
+}
+
 /** Whether the receiver is known to retain `repr` and was sent it recently. */
-function mayOmit(last: SourceElisionEntry, repr: string, nowMs: number): boolean {
+function mayOmit(
+  state: SourceElisionState,
+  last: SourceElisionEntry,
+  repr: string,
+  nowMs: number
+): boolean {
   return (
     last.repr === repr &&
     nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS &&
-    (last.ambiguousUpToMs === undefined || last.tsMs > last.ambiguousUpToMs)
+    unambiguous(last) &&
+    carrierDelivered(state, last)
   );
 }
 
@@ -153,7 +197,8 @@ function elideUpdate(
   context: string,
   update: DeltaUpdate,
   state: SourceElisionState,
-  nowMs: number
+  nowMs: number,
+  carried: SourceElisionEntry[] | undefined
 ): DeltaUpdate {
   const source = update?.source;
   const sourceRef = typeof update?.$source === "string" ? update.$source.trim() : "";
@@ -168,7 +213,7 @@ function elideUpdate(
     return update;
   }
   const last = state.sent.get(key);
-  if (last && mayOmit(last, repr, nowMs)) {
+  if (last && mayOmit(state, last, repr, nowMs)) {
     const { source: _omitted, ...rest } = update;
     return rest as DeltaUpdate;
   }
@@ -178,8 +223,12 @@ function elideUpdate(
     // explicitly until an update not older than the retained one carries it.
     return update;
   }
+  const entry = retainedEntry(last, repr, tsMs, nowMs);
+  if (state.isDelivered) {
+    trackCarrier(entry, last, carried);
+  }
   state.sent.delete(key);
-  state.sent.set(key, retainedEntry(last, repr, tsMs, nowMs));
+  state.sent.set(key, entry);
   if (state.sent.size > SOURCE_ELISION_MAX_ENTRIES) {
     const oldest = state.sent.keys().next();
     if (!oldest.done) state.sent.delete(oldest.value);
@@ -192,7 +241,8 @@ function elideUpdate(
 export function elideRepeatedSources(
   delta: Delta,
   state: SourceElisionState,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  carried?: SourceElisionEntry[]
 ): Delta {
   if (!delta || !Array.isArray(delta.updates)) {
     return delta;
@@ -201,7 +251,7 @@ export function elideRepeatedSources(
   let updates: DeltaUpdate[] | null = null;
   for (let i = 0; i < delta.updates.length; i++) {
     const update = delta.updates[i];
-    const next = elideUpdate(context, update, state, nowMs);
+    const next = elideUpdate(context, update, state, nowMs, carried);
     if (next !== update && updates === null) {
       updates = delta.updates.slice(0, i);
     }
@@ -213,13 +263,24 @@ export function elideRepeatedSources(
 }
 
 /** {@link elideRepeatedSources} over each delta of a send payload, in order.
- *  Returns the input reference when nothing is omitted. */
+ *  Returns the input reference when nothing is omitted. When the state tracks
+ *  delivery, the entries of the sources this payload carries are added to
+ *  `carried`; pass them to {@link assignCarrierSequence} once the packet has
+ *  its sequence. */
 export function elideRepeatedSourcesInPayload(
   payload: DeltaPayload,
   state: SourceElisionState,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  carried?: SourceElisionEntry[]
 ): DeltaPayload {
   // elideRepeatedSources never returns null, so only an empty payload maps to
   // null; it carries nothing to elide.
-  return mapDeltaPayload(payload, (d) => elideRepeatedSources(d, state, nowMs)) ?? payload;
+  return mapDeltaPayload(payload, (d) => elideRepeatedSources(d, state, nowMs, carried)) ?? payload;
+}
+
+/** Record the DATA sequence of the packet that carries these sources. */
+export function assignCarrierSequence(carried: SourceElisionEntry[], seq: number): void {
+  for (const entry of carried) {
+    entry.carrierSeq = seq;
+  }
 }

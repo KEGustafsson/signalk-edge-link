@@ -5,6 +5,7 @@ const {
   elideRepeatedSources,
   resetSourceElision,
   sourceElisionStateFor,
+  assignCarrierSequence,
   SOURCE_RESEND_INTERVAL_MS
 } = require("../../src/codec/source-elision");
 const { SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH } = require("../../src/foundation/constants");
@@ -162,6 +163,29 @@ describe("elideRepeatedSources", () => {
     expect(record.raw.source).toEqual(b);
   });
 
+  test("with delivery tracking, a source is omitted only once its packet is acknowledged", () => {
+    const state = createSourceElisionState();
+    const delivered = new Set();
+    state.isDelivered = (seq) => delivered.has(seq);
+    const a = { ...N2K_SOURCE, pgn: 129025 };
+    const b = { ...N2K_SOURCE, pgn: 129026 };
+    const send = (d, seq) => {
+      const carried = [];
+      const out = elideRepeatedSources(d, state, seq, carried);
+      assignCarrierSequence(carried, seq);
+      return out.updates[0].source;
+    };
+
+    expect(send(at(a, 10), 10)).toEqual(a);
+    expect(send(at(b, 10), 11)).toEqual(b);
+    expect(send(at(b, 11), 12)).toEqual(b);
+    // Packet 12 is not acknowledged yet: if packet 13 reached the receiver
+    // first, it would restore A, so B is still sent.
+    expect(send(at(b, 12), 13)).toEqual(b);
+    delivered.add(12);
+    expect(send(at(b, 13), 14)).toBeUndefined();
+  });
+
   test("a source too long to be remembered is always sent", () => {
     const state = createSourceElisionState();
     const long = { ...N2K_SOURCE, description: "x".repeat(SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH) };
@@ -242,9 +266,22 @@ describe("source elision in the send pipelines", () => {
     },
     v2: (state) => {
       const pipe = createPipeline(2, "client", makeApp(), state, createMetrics());
-      return (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+      // The receiver acknowledges each packet before the next send.
+      return async (d) => {
+        await pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+        ackAll(pipe);
+      };
     }
   };
+
+  /** Acknowledge every outstanding DATA packet. */
+  function ackAll(pipe) {
+    const queue = pipe.getRetransmitQueue();
+    const seqs = queue.getOldestSequences(1000, 0);
+    if (seqs.length > 0) {
+      queue.acknowledge(Math.max(...seqs));
+    }
+  }
 
   function withPath(path) {
     const d = delta();
@@ -312,7 +349,35 @@ describe("source elision in the send pipelines", () => {
     await send(withPath("navigation.speedOverGround"));
     expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
 
+    ackAll(pipe);
     await send(withPath("navigation.speedOverGround"));
     expect(sentUpdate(2)).not.toHaveProperty("source");
+  });
+
+  test("v2: a source is omitted only once the packet that carried it is acknowledged", async () => {
+    const pipe = createPipeline(2, "client", makeApp(), makeState(), createMetrics());
+    const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+
+    await send(withPath("navigation.speedOverGround"));
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(0).source).toEqual(N2K_SOURCE);
+    expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
+
+    ackAll(pipe);
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(2)).not.toHaveProperty("source");
+  });
+
+  test("v2: a force-drained retransmit queue resends its sources", async () => {
+    const state = makeState();
+    state.options.reliability = { forceDrainAfterAckIdle: true, forceDrainAfterMs: 0 };
+    const pipe = createPipeline(2, "client", makeApp(), state, createMetrics());
+    const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+
+    // With no ACK at all, every send drains the queue unacknowledged.
+    await send(withPath("navigation.speedOverGround"));
+    expect(pipe.getRetransmitQueue().getSize()).toBe(0);
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
   });
 });

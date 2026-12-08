@@ -24,9 +24,11 @@ import { dedupDeltaPayload, resetValueDedupState } from "../../../codec/value-de
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { encodeCompactPayload } from "../../../codec/compact-delta";
 import {
+  assignCarrierSequence,
   elideRepeatedSourcesInPayload,
   resetSourceElision,
-  sourceElisionStateFor
+  sourceElisionStateFor,
+  type SourceElisionEntry
 } from "../../../codec/source-elision";
 import { deltaBuffer, compressPayload, encodeMsgpack } from "../../../codec/compression";
 import {
@@ -106,7 +108,7 @@ export function recordPathLatencies(ctx: ClientContext, deltaPayload: DeltaPaylo
 function prepareDeltaPayload(
   ctx: ClientContext,
   delta: Delta | Delta[]
-): { processed: DeltaPayload; deduped: DeltaPayload } | null {
+): { processed: DeltaPayload; deduped: DeltaPayload; carried: SourceElisionEntry[] } | null {
   const { app, state } = ctx;
   const options = state.options;
   if (!options) {
@@ -139,14 +141,20 @@ function prepareDeltaPayload(
 
   // After filter and throttle, so an update they drop never marks its
   // structured source as sent.
-  const elidedDelta = elideRepeatedSourcesInPayload(throttledDelta, sourceElisionStateFor(state));
+  const carried: SourceElisionEntry[] = [];
+  const elidedDelta = elideRepeatedSourcesInPayload(
+    throttledDelta,
+    sourceElisionStateFor(state),
+    Date.now(),
+    carried
+  );
 
   const dedupedDelta = options.useValueDedup
     ? dedupDeltaPayload(elidedDelta, ctx.dedupState)
     : elidedDelta;
 
   const processed = options.usePathDictionary ? encodeDeltaPayload(dedupedDelta) : dedupedDelta;
-  return { processed, deduped: dedupedDelta };
+  return { processed, deduped: dedupedDelta, carried };
 }
 
 /** Update the smart-batching rolling average + monitoring after a send. */
@@ -302,7 +310,7 @@ export async function sendDelta(
     if (prepared === null) {
       return;
     }
-    const { processed: processedDelta, deduped: dedupedDelta } = prepared;
+    const { processed: processedDelta, deduped: dedupedDelta, carried } = prepared;
 
     // Serialize to buffer — compact mode requires msgpack (no gain in JSON)
     const serialized =
@@ -319,6 +327,8 @@ export async function sendDelta(
     recordPathLatencies(ctx, dedupedDelta);
 
     const { seq, packet } = await buildDataPacket(ctx, processedDelta, serialized, secretKey);
+    // A source this packet carries is omitted again only once it is ACKed.
+    assignCarrierSequence(carried, seq);
 
     metrics.bandwidth.bytesOut += packet.length;
     metrics.bandwidth.packetsOut++;

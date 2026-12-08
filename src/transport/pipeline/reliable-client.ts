@@ -24,7 +24,7 @@ import { PacketBuilder, PacketParser } from "../../codec/packet-codec";
 import { RetransmitQueue } from "../reliability/retransmit-queue";
 import { resetValueDedupState } from "../../codec/value-dedup";
 import { resetPathThrottleState } from "../../codec/delta-sanitizer";
-import { resetSourceElision } from "../../codec/source-elision";
+import { resetSourceElision, sourceElisionStateFor } from "../../codec/source-elision";
 import { MetricsPublisher } from "../metrics/publisher";
 import { CongestionControl } from "../congestion";
 import { BondingManager } from "../bonding";
@@ -194,6 +194,9 @@ function buildClientContext(
       app.debug(`v2 dedup/throttle baseline reset: seq=${sequence} ${reason} without delivery`);
     }
   });
+  // A packet leaves the queue when it is ACKed (cumulatively, so the receiver
+  // has every earlier packet too) or dropped; a drop resets source elision.
+  sourceElisionStateFor(state).isDelivered = (seq) => retransmitQueue.get(seq) === undefined;
 
   // Reliability metrics
   metrics.retransmissions = metrics.retransmissions || 0;

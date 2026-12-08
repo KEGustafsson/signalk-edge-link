@@ -95,20 +95,20 @@ Under `reliability` on a server connection.
 
 Under `reliability` on a client connection. `retransmitMinAge` must be ≤ `retransmitMaxAge`.
 
-| Field                     | Type    | Default  | Range          | Notes                                                                 |
-| ------------------------- | ------- | -------- | -------------- | --------------------------------------------------------------------- |
-| `retransmitQueueSize`     | number  | `5000`   | 100–50000      | Packets held for retransmission.                                      |
-| `maxRetransmits`          | number  | `3`      | 1–20           | Attempts before a packet is dropped from the queue.                   |
-| `retransmitMaxAge`        | number  | `120000` | 1000–300000 ms | Hard upper age limit for queue entries.                               |
-| `retransmitMinAge`        | number  | `10000`  | 200–30000 ms   | Entries younger than this are never expired.                          |
-| `retransmitRttMultiplier` | number  | `12`     | 2–20           | Per-entry expiry = current RTT × this.                                |
-| `ackIdleDrainAge`         | number  | `20000`  | 500–30000 ms   | After this long without an ACK, entries expire more aggressively.     |
-| `forceDrainAfterAckIdle`  | boolean | `false`  | —              | Clears the queue after `forceDrainAfterMs` without an ACK.            |
-| `forceDrainAfterMs`       | number  | `45000`  | 2000–120000 ms | ACK silence that triggers the force drain.                            |
-| `recoveryBurstEnabled`    | boolean | `true`   | —              | When ACKs resume after an outage, retransmits queued packets quickly. |
-| `recoveryBurstSize`       | number  | `100`    | 10–1000        | Packets per recovery burst.                                           |
-| `recoveryBurstIntervalMs` | number  | `200`    | 50–5000 ms     | Time between recovery bursts.                                         |
-| `recoveryAckGapMs`        | number  | `4000`   | 500–120000 ms  | ACK silence needed before recovery bursts start.                      |
+| Field                     | Type    | Default  | Range          | Notes                                                                                                                                                       |
+| ------------------------- | ------- | -------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retransmitQueueSize`     | number  | `5000`   | 100–50000      | Packets held for retransmission.                                                                                                                            |
+| `maxRetransmits`          | number  | `3`      | 1–20           | Attempts before a packet is dropped from the queue.                                                                                                         |
+| `retransmitMaxAge`        | number  | `120000` | 1000–300000 ms | Hard upper age limit for queue entries.                                                                                                                     |
+| `retransmitMinAge`        | number  | `10000`  | 200–30000 ms   | Entries younger than this are never expired.                                                                                                                |
+| `retransmitRttMultiplier` | number  | `12`     | 2–20           | Per-entry expiry = current RTT × this.                                                                                                                      |
+| `ackIdleDrainAge`         | number  | `20000`  | 500–30000 ms   | After this long without an ACK, entries expire more aggressively.                                                                                           |
+| `forceDrainAfterAckIdle`  | boolean | `false`  | —              | Clears the queue after `forceDrainAfterMs` without an ACK; as for any packet dropped unacknowledged, the next values and `source` objects are sent in full. |
+| `forceDrainAfterMs`       | number  | `45000`  | 2000–120000 ms | ACK silence that triggers the force drain.                                                                                                                  |
+| `recoveryBurstEnabled`    | boolean | `true`   | —              | When ACKs resume after an outage, retransmits queued packets quickly.                                                                                       |
+| `recoveryBurstSize`       | number  | `100`    | 10–1000        | Packets per recovery burst.                                                                                                                                 |
+| `recoveryBurstIntervalMs` | number  | `200`    | 50–5000 ms     | Time between recovery bursts.                                                                                                                               |
+| `recoveryAckGapMs`        | number  | `4000`   | 500–120000 ms  | ACK silence needed before recovery bursts start.                                                                                                            |
 
 ---
 
