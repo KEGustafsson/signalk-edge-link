@@ -93,6 +93,19 @@ describe("subscription manager initial load", () => {
     manager.invalidateGeneration();
   });
 
+  test("a first load that joins a failing in-flight reload is still a failure", async () => {
+    await fs.promises.writeFile(file, "{ not json");
+    const { manager, state } = makeManager(file);
+
+    const inFlight = manager.handleSubscriptionChange.flush();
+    await manager.loadInitial();
+
+    await expect(inFlight).resolves.toBe(false);
+    expect(state.instanceStatus).toBe(SUBSCRIPTION_LOAD_FAILED_STATUS);
+    expect(manager.isInitialLoadPending()).toBe(true);
+    manager.invalidateGeneration();
+  });
+
   test("retries the load on a timer until it succeeds", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
     await fs.promises.writeFile(file, "");

@@ -124,13 +124,14 @@ async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
  * spawns the drain loop; later callers set `rerunRequested` and await the
  * in-flight pass. A naive "attach + recreate" pattern would let two callers
  * both spawn a fresh loop and reintroduce overlap.
+ *
+ * A joining caller settles with the drain loop's outcome: the loop runs one
+ * more pass for its request, so a failure of that pass is its failure too.
  */
 async function runLoad(opts: DebounceHandlerOpts, ser: SerializationState): Promise<void> {
   if (ser.runInFlight) {
     ser.rerunRequested = true;
-    await ser.runInFlight.catch(() => {
-      /* errors surface through the caller's .catch */
-    });
+    await ser.runInFlight;
     return;
   }
   ser.runInFlight = (async () => {
@@ -165,10 +166,19 @@ async function runLoad(opts: DebounceHandlerOpts, ser: SerializationState): Prom
 export function createDebouncedConfigHandler(opts: DebounceHandlerOpts): DebouncedConfigHandler {
   const { name, state, instanceId, app } = opts;
   const ser: SerializationState = { runInFlight: null, rerunRequested: false };
+  // The originating call and every call that joined its drain loop reject with
+  // the same error object; log it once.
+  const reported = new WeakSet<object>();
 
   const reportError = (err: unknown): void => {
     if (state.stopped) {
       return;
+    }
+    if (typeof err === "object" && err !== null) {
+      if (reported.has(err)) {
+        return;
+      }
+      reported.add(err);
     }
     const msg = err instanceof Error ? err.message : String(err);
     app.error(`[${instanceId}] Error handling ${name} change: ${msg}`);

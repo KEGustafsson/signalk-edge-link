@@ -171,6 +171,67 @@ describe("createDebouncedConfigHandler", () => {
     );
   });
 
+  describe("flush() joining an in-flight load", () => {
+    function setupJoin(processConfig) {
+      const configPath = path.join(tmpDir, "subscription.json");
+      const app = { debug: jest.fn(), error: jest.fn() };
+      const state = { configDebounceTimers: {}, configContentHashes: {} };
+      const handleChange = createDebouncedConfigHandler({
+        name: "Subscription",
+        getFilePath: () => configPath,
+        processConfig,
+        state,
+        instanceId: "default",
+        app
+      });
+      return { configPath, app, handleChange };
+    }
+
+    function deferred() {
+      let resolve;
+      const promise = new Promise((r) => (resolve = r));
+      return { promise, resolve };
+    }
+
+    test("reports a failed load to the joining call and logs it once", async () => {
+      const gate = deferred();
+      const processConfig = jest.fn(async () => {
+        await gate.promise;
+        throw new Error("apply failed");
+      });
+      const { configPath, app, handleChange } = setupJoin(processConfig);
+      await fs.promises.writeFile(configPath, JSON.stringify({ a: 1 }), "utf-8");
+
+      const first = handleChange.flush();
+      await waitForExpect(() => expect(processConfig).toHaveBeenCalledTimes(1));
+      const joined = handleChange.flush();
+      gate.resolve();
+
+      await expect(first).resolves.toBe(false);
+      await expect(joined).resolves.toBe(false);
+      const logged = app.error.mock.calls.filter((c) => c[0].includes("Error handling"));
+      expect(logged).toEqual([["[default] Error handling Subscription change: apply failed"]]);
+    });
+
+    test("reports a successful load to the joining call", async () => {
+      const gate = deferred();
+      const processConfig = jest.fn(async () => {
+        await gate.promise;
+      });
+      const { configPath, app, handleChange } = setupJoin(processConfig);
+      await fs.promises.writeFile(configPath, JSON.stringify({ a: 1 }), "utf-8");
+
+      const first = handleChange.flush();
+      await waitForExpect(() => expect(processConfig).toHaveBeenCalledTimes(1));
+      const joined = handleChange.flush();
+      gate.resolve();
+
+      await expect(first).resolves.toBe(true);
+      await expect(joined).resolves.toBe(true);
+      expect(app.error).not.toHaveBeenCalled();
+    });
+  });
+
   test("does not invoke processConfig once state.stopped is set during debounce", async () => {
     const configPath = path.join(tmpDir, "delta_timer.json");
     await fs.promises.writeFile(configPath, JSON.stringify({ deltaTimer: 500 }), "utf-8");
