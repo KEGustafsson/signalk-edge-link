@@ -519,9 +519,10 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     }
     rateLimitCleanupInterval = null;
     rateLimitMap.clear();
+    // Kept after the call: routes are registered once but the plugin stops and
+    // starts many times, and every stop must flush pending threshold saves.
     if (stopMonitoringTimers) {
       stopMonitoringTimers();
-      stopMonitoringTimers = null;
     }
   }
 

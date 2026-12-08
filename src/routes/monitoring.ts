@@ -157,6 +157,15 @@ function register(router: Router, ctx: RouteContext): () => void {
         }
       }
 
+      if (!nextConfig && persisted.connections.length > 0) {
+        // The connection was renamed or removed since the update was queued;
+        // a top-level key would apply to no connection.
+        app.error(
+          `Alert thresholds for '${bundle.id}' not persisted: no stored connection matches it`
+        );
+        return;
+      }
+
       if (!nextConfig) {
         // Fallback for fresh or partially-migrated configs that lack connections/serverType:
         // persist thresholds at the top level of configuration so they survive restart.
