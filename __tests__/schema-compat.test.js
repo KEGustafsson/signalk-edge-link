@@ -228,9 +228,22 @@ describe("port fields and bonding links match the validator", () => {
     expect(v3.bonding.properties.backup.properties.port.type).toBe("integer");
   });
 
-  test("bonding primary and backup require address and port", () => {
+  test("bonding links need address and port only when bonding is enabled", () => {
+    // The validator the configuration panel uses.
+    const validator = require("@rjsf/validator-ajv8").default;
     const bonding = buildWebappConnectionSchema(true, 3).properties.bonding;
-    expect(bonding.properties.primary.required).toEqual(["address", "port"]);
-    expect(bonding.properties.backup.required).toEqual(["address", "port"]);
+    const validate = (data) => validator.isValid(bonding, data, bonding);
+    const incomplete = { primary: { port: 5000 }, backup: { address: "10.0.0.2" } };
+
+    expect(validate({ enabled: false, ...incomplete })).toBe(true);
+    expect(validate(incomplete)).toBe(true);
+    expect(validate({ enabled: true, ...incomplete })).toBe(false);
+    expect(
+      validate({
+        enabled: true,
+        primary: { address: "10.0.0.1", port: 5000 },
+        backup: { address: "10.0.0.2", port: 5001 }
+      })
+    ).toBe(true);
   });
 });

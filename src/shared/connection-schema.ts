@@ -624,6 +624,16 @@ export const bondingProperty: SchemaFragment = {
   title: "Connection Bonding (reliable protocol v3 only)",
   description:
     "Requires reliable protocol v3. Dual-link bonding with automatic failover between primary and backup connections.",
+  // validateConnectionConfig requires a given link's address and port only when
+  // bonding is enabled: a link object replaces the udpAddress/udpPort fallback
+  // whole. A disabled bonding block may keep an incomplete link.
+  if: { properties: { enabled: { const: true } }, required: ["enabled"] },
+  then: {
+    properties: {
+      primary: { required: ["address", "port"] },
+      backup: { required: ["address", "port"] }
+    }
+  },
   properties: {
     enabled: {
       type: "boolean",
@@ -647,9 +657,6 @@ export const bondingProperty: SchemaFragment = {
       type: "object",
       title: "Primary Link",
       description: "Primary connection (e.g. LTE modem).",
-      // validateConnectionConfig requires both when bonding is enabled: a
-      // given link object replaces the udpAddress/udpPort fallback whole.
-      required: ["address", "port"],
       properties: {
         address: { type: "string", title: "Server Address", default: "127.0.0.1" },
         port: {
@@ -670,9 +677,6 @@ export const bondingProperty: SchemaFragment = {
       type: "object",
       title: "Backup Link",
       description: "Backup connection (e.g. Starlink, satellite).",
-      // validateConnectionConfig requires both when bonding is enabled: a
-      // given link object replaces the udpAddress/udpPort fallback whole.
-      required: ["address", "port"],
       properties: {
         address: { type: "string", title: "Server Address", default: "127.0.0.1" },
         port: {
