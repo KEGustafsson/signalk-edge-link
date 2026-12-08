@@ -78,21 +78,21 @@ The connection list is fetched every 15 seconds and again after a failed metrics
 
 Cards marked _(v3)_ appear only for Advanced connections.
 
-| Section                 | Card                       | Client | Server | Shows                                                                                                |
-| ----------------------- | -------------------------- | ------ | ------ | ---------------------------------------------------------------------------------------------------- |
-| Configuration           | Delta Timer Configuration  | ✓      | —      | Edits `delta_timer.json` (send interval, ms).                                                        |
-| Configuration           | Subscription Configuration | ✓      | —      | Edits `subscription.json`: context, paths, metadata streaming, JSON editor.                          |
-| Configuration           | Sentence Filter            | ✓      | —      | Edits `sentence_filter.json` (NMEA sentences not sent).                                              |
-| Operations & Monitoring | Performance Metrics        | ✓      | ✓      | Uptime, status, delta and packet counts, error counters, smart batching (client).                    |
-| Operations & Monitoring | Network Quality _(v3)_     | ✓      | ✓      | Link Quality gauge, RTT, jitter, packet loss, retransmit rate, queue depth.                          |
-| Operations & Monitoring | Bandwidth Monitor _(v3)_   | ✓      | ✓      | Compression ratio, average packet size, throughput sparklines.                                       |
-| Operations & Monitoring | Path Analytics _(v3)_      | ✓      | ✓      | Active path count, categories, per-path table.                                                       |
-| Operations & Monitoring | Congestion Control _(v3)_  | ✓      | —      | Controller state and current delta timer.                                                            |
-| Operations & Monitoring | Connection Bonding _(v3)_  | ✓      | —      | Shown when bonding is enabled: per-link status and a manual failover button.                         |
-| Operations & Monitoring | Fleet Sharing _(v3)_       | ✓      | ✓      | Shown once fleet sharing has started on the connection. See below.                                   |
-| Operations & Monitoring | Monitoring & Alerts _(v3)_ | ✓      | ✓      | Packet loss, retransmissions, alert thresholds. On a server, only when monitoring data is available. |
-| Operations & Monitoring | Status                     | ✓      | —      | Summary of the active delta timer, subscription and sentence filter.                                 |
-| Advanced                | Full Plugin Configuration  | ✓      | ✓      | JSON editor over `/plugin-config` for settings without a dedicated card.                             |
+| Section                 | Card                       | Client | Server | Shows                                                                                                       |
+| ----------------------- | -------------------------- | ------ | ------ | ----------------------------------------------------------------------------------------------------------- |
+| Configuration           | Delta Timer Configuration  | ✓      | —      | Edits `delta_timer.json` (send interval, ms).                                                               |
+| Configuration           | Subscription Configuration | ✓      | —      | Edits `subscription.json`: context, paths, metadata streaming, JSON editor.                                 |
+| Configuration           | Sentence Filter            | ✓      | —      | Edits `sentence_filter.json` (NMEA sentences not sent).                                                     |
+| Operations & Monitoring | Performance Metrics        | ✓      | ✓      | Uptime, status, delta and packet counts, error counters, smart batching (client).                           |
+| Operations & Monitoring | Network Quality _(v3)_     | ✓      | ✓      | Link Quality gauge, RTT, jitter, packet loss, retransmit rate, queue depth.                                 |
+| Operations & Monitoring | Bandwidth Monitor _(v3)_   | ✓      | ✓      | Compression ratio, average packet size, rate history (up to 30 points 5 s apart; the title gives the span). |
+| Operations & Monitoring | Path Analytics _(v3)_      | ✓      | ✓      | Active path count, categories, per-path table.                                                              |
+| Operations & Monitoring | Congestion Control _(v3)_  | ✓      | —      | Controller state and current delta timer.                                                                   |
+| Operations & Monitoring | Connection Bonding _(v3)_  | ✓      | —      | Shown when bonding is enabled: per-link status and a manual failover button.                                |
+| Operations & Monitoring | Fleet Sharing _(v3)_       | ✓      | ✓      | Shown once fleet sharing has started on the connection. See below.                                          |
+| Operations & Monitoring | Monitoring & Alerts _(v3)_ | ✓      | ✓      | Packet loss, retransmissions, alert thresholds. On a server, only when monitoring data is available.        |
+| Operations & Monitoring | Status                     | ✓      | —      | Summary of the active delta timer, subscription and sentence filter.                                        |
+| Advanced                | Full Plugin Configuration  | ✓      | ✓      | JSON editor over `/plugin-config` for settings without a dedicated card.                                    |
 
 The three Configuration cards write the runtime files described in [Runtime Configuration Files](configuration-reference.md#runtime-configuration-files-hot-reload); changes apply without a restart.
 

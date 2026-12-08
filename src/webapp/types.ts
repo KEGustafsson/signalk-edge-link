@@ -30,7 +30,8 @@ export interface BandwidthData {
   metaRateLimitedPackets?: number;
   metaBytesOutFormatted?: string;
   metaBytesInFormatted?: string;
-  history?: Array<{ rateOut: number; rateIn: number }>;
+  /** Up to 30 points, one per BANDWIDTH_HISTORY_INTERVAL_MS (5 s) on the server. */
+  history?: Array<{ rateOut: number; rateIn: number; timestamp?: number }>;
 }
 
 export interface NetworkQualityData {
