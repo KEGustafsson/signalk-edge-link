@@ -9,8 +9,10 @@
  * (61 of 155 for a typical NMEA 2000 delta). It is sent once per
  * (context, `$source`), again whenever it changes, every
  * SOURCE_RESEND_INTERVAL_MS, and after a reset, and omitted otherwise. The
- * receiver's source registry remembers the last one per (client, context,
- * `$source`).
+ * receiver's source registry remembers one per (client, context, `$source`)
+ * and replaces it only with a source whose update timestamp is not older
+ * (an update without a timestamp always replaces it), so the sender tracks
+ * the source the receiver retains under that rule, not the last one it sent.
  *
  * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
  * their `source`: the receiver derives the dispatch key from it in that case.
@@ -32,7 +34,9 @@ export const SOURCE_RESEND_INTERVAL_MS = 60_000;
 export const SOURCE_ELISION_MAX_ENTRIES = 4096;
 
 export interface SourceElisionState {
-  sent: Map<string, { repr: string; atMs: number }>;
+  /** Per (context, `$source`): the source the receiver retains, the
+   *  timestamp it retains it with (-Infinity: none), and when it was sent. */
+  sent: Map<string, { repr: string; tsMs: number; atMs: number }>;
 }
 
 export function createSourceElisionState(): SourceElisionState {
@@ -66,6 +70,17 @@ function isStaleEdgeLinkRef(sourceRef: string): boolean {
   );
 }
 
+/** The update timestamp under the receiver's rule (source-registry.ts
+ *  withRememberedSource): an update without a parseable timestamp gives
+ *  -Infinity, and its source replaces the retained one regardless of age. The
+ *  receiver does not compare it against its own clock, which the sender
+ *  cannot see. */
+function updateTimestampMs(update: DeltaUpdate): number {
+  const text = typeof update.timestamp === "string" ? update.timestamp.trim() : "";
+  const parsed = text ? Date.parse(text) : NaN;
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
 /** Returns the update with `source` removed when it may be omitted. */
 function elideUpdate(
   context: string,
@@ -85,8 +100,14 @@ function elideUpdate(
     const { source: _omitted, ...rest } = update;
     return rest as DeltaUpdate;
   }
+  const tsMs = updateTimestampMs(update);
+  if (last && tsMs !== -Infinity && tsMs < last.tsMs) {
+    // The receiver keeps the newer retained source, so this one goes out
+    // explicitly until an update not older than the retained one carries it.
+    return update;
+  }
   state.sent.delete(key);
-  state.sent.set(key, { repr, atMs: nowMs });
+  state.sent.set(key, { repr, tsMs, atMs: nowMs });
   if (state.sent.size > SOURCE_ELISION_MAX_ENTRIES) {
     const oldest = state.sent.keys().next();
     if (!oldest.done) state.sent.delete(oldest.value);

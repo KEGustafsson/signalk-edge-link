@@ -188,20 +188,24 @@ interface RegistryContext {
    * (context, `$source`) and omit it while it is unchanged; without this the
    * omitted updates would turn the record's label into `legacy:<$source>`.
    * `tsMs` is the carrying update's timestamp, so a delayed older update does
-   * not replace a newer source. Insertion-ordered LRU bounded like `records`.
+   * not replace a newer source; -Infinity when it had none (the sender applies
+   * the same rule, see codec/source-elision.ts). Insertion-ordered LRU bounded
+   * like `records`.
    */
   lastSources: Map<string, { source: Record<string, unknown>; tsMs: number }>;
 }
 
 /** Fill in the remembered structured source for an update that carries only
  *  `$source`, and remember the one an update does carry unless the remembered
- *  one has a later timestamp. */
+ *  one has a later timestamp. An update without a timestamp (`parsedTsMs`
+ *  NaN) always replaces it: the receiver's clock is not compared because the
+ *  sender, which omits sources by this rule, cannot see it. */
 function withRememberedSource(
   ctx: RegistryContext,
   update: DeltaUpdate,
   context: string,
   sourceClientInstanceId: string,
-  updateTsMs: number
+  parsedTsMs: number
 ): DeltaUpdate {
   const sourceRef = normalizeText(update.$source);
   if (!sourceRef) {
@@ -212,12 +216,16 @@ function withRememberedSource(
   if (update.source && typeof update.source === "object") {
     // Packets are processed in arrival order; the merge keeps the source with
     // the latest timestamp, so the remembered one follows the same rule.
+    const hasTs = Number.isFinite(parsedTsMs);
     const last = lastSources.get(key);
-    if (last && updateTsMs < last.tsMs) {
+    if (last && hasTs && parsedTsMs < last.tsMs) {
       return update;
     }
     lastSources.delete(key);
-    lastSources.set(key, { source: update.source as Record<string, unknown>, tsMs: updateTsMs });
+    lastSources.set(key, {
+      source: update.source as Record<string, unknown>,
+      tsMs: hasTs ? parsedTsMs : -Infinity
+    });
     if (lastSources.size > SOURCE_REGISTRY_MAX_RECORDS) {
       const oldest = lastSources.keys().next();
       if (!oldest.done) lastSources.delete(oldest.value);
@@ -349,7 +357,13 @@ function upsertSingleUpdate(
   const updateTs = normalizeText(incoming.timestamp);
   const parsedIncomingTs = updateTs ? Date.parse(updateTs) : NaN;
   const updateTsMs = Number.isFinite(parsedIncomingTs) ? parsedIncomingTs : Date.now();
-  const update = withRememberedSource(ctx, incoming, context, sourceClientInstanceId, updateTsMs);
+  const update = withRememberedSource(
+    ctx,
+    incoming,
+    context,
+    sourceClientInstanceId,
+    parsedIncomingTs
+  );
   const identity = toCanonicalIdentity(update, sourceClientInstanceId);
   if (!identity) {
     metrics.missingIdentity++;

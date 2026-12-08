@@ -190,6 +190,35 @@ describe("source replication registry", () => {
     expect(record.raw.source).toEqual(n2k(129026));
   });
 
+  test("a source on an update without a timestamp replaces the remembered one", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const n2k = (pgn) => ({ label: "N2K", type: "NMEA2000", src: "3", pgn });
+    const send = (timestamp, source) =>
+      registry.upsertFromDelta(
+        {
+          context: "vessels.self",
+          updates: [
+            {
+              ...(timestamp ? { timestamp } : {}),
+              $source: "n2k.3",
+              ...(source ? { source } : {}),
+              values: [{ path: "navigation.speedOverGround", value: 1 }]
+            }
+          ]
+        },
+        "client-a"
+      );
+
+    send("2026-04-27T00:00:00.000Z", n2k(129025));
+    send(undefined, n2k(129026));
+    // A timestamped source replaces one remembered without a timestamp,
+    // whatever the receiver's clock reads; the sender assumes the same.
+    send("2020-01-01T00:00:00.000Z", n2k(129029));
+    send(undefined, undefined);
+
+    expect(registry.snapshot().sources[0].raw.source).toEqual(n2k(129029));
+  });
+
   test("uses source update timestamp precedence when merging identity upgrades", () => {
     const registry = createSourceRegistry({ debug: jest.fn() });
     registry.upsertFromDelta(

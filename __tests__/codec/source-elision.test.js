@@ -74,6 +74,43 @@ describe("elideRepeatedSources", () => {
     );
   });
 
+  test("keeps sending a source the receiver rejects as older until it can retain it", () => {
+    const state = createSourceElisionState();
+    const a = { ...N2K_SOURCE, pgn: 129025 };
+    const b = { ...N2K_SOURCE, pgn: 129026 };
+    const at = (source, second) => {
+      const d = delta(source);
+      d.updates[0].timestamp = `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+      return d;
+    };
+
+    expect(elideRepeatedSources(at(a, 10), state, 0).updates[0].source).toEqual(a);
+    // B is older than the retained A, so the receiver keeps A.
+    expect(elideRepeatedSources(at(b, 5), state, 1).updates[0].source).toEqual(b);
+    expect(elideRepeatedSources(at(b, 11), state, 2).updates[0].source).toEqual(b);
+    // The receiver now retains B.
+    expect(elideRepeatedSources(at(b, 12), state, 3).updates[0].source).toBeUndefined();
+    expect(elideRepeatedSources(at(a, 13), state, 4).updates[0].source).toEqual(a);
+  });
+
+  test("a source on an update without a timestamp becomes the retained one", () => {
+    const state = createSourceElisionState();
+    const a = { ...N2K_SOURCE, pgn: 129025 };
+    const b = { ...N2K_SOURCE, pgn: 129026 };
+    const untimed = (source) => {
+      const d = delta(source);
+      delete d.updates[0].timestamp;
+      return d;
+    };
+
+    expect(elideRepeatedSources(delta(a), state, 0).updates[0].source).toEqual(a);
+    expect(elideRepeatedSources(untimed(b), state, 1).updates[0].source).toEqual(b);
+    expect(elideRepeatedSources(untimed(b), state, 2).updates[0].source).toBeUndefined();
+    // Any timestamped source replaces one retained without a timestamp.
+    expect(elideRepeatedSources(delta(a), state, 3).updates[0].source).toEqual(a);
+    expect(elideRepeatedSources(delta(a), state, 4).updates[0].source).toBeUndefined();
+  });
+
   test("keeps source when the receiver needs it to resolve the dispatch key", () => {
     const state = createSourceElisionState();
     for (let i = 0; i < 2; i++) {
