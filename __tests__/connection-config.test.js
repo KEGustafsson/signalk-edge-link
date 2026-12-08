@@ -127,6 +127,52 @@ describe("validateConnectionConfig", () => {
       expect(error).toBeNull();
     });
 
+    test("rejects an enabled bonding link object missing address or port", () => {
+      // A given link replaces the udpAddress/udpPort fallback whole, so a
+      // missing port sent every batch to port undefined (ERR_SOCKET_BAD_PORT).
+      for (const linkKey of ["primary", "backup"]) {
+        for (const link of [
+          {},
+          { address: "10.0.0.2" },
+          { port: 5000 },
+          { address: " ", port: 5000 }
+        ]) {
+          const error = validateConnectionConfig(
+            makeValidClient({ bonding: { enabled: true, mode: "main-backup", [linkKey]: link } })
+          );
+          expect(error).toBe(
+            `bonding.${linkKey}.address and bonding.${linkKey}.port are required when bonding is enabled`
+          );
+        }
+      }
+    });
+
+    test("accepts an incomplete link object while bonding is disabled or on v1", () => {
+      expect(
+        validateConnectionConfig(
+          makeValidClient({ bonding: { enabled: false, primary: { port: 5000 } } })
+        )
+      ).toBeNull();
+      expect(
+        validateConnectionConfig(
+          makeValidClient({
+            protocolVersion: 1,
+            bonding: { enabled: true, primary: { interface: "10.0.0.5" } }
+          })
+        )
+      ).toBeNull();
+    });
+
+    test("accepts a complete link object without an interface", () => {
+      expect(
+        validateConnectionConfig(
+          makeValidClient({
+            bonding: { enabled: true, backup: { address: "10.0.0.2", port: 5001 } }
+          })
+        )
+      ).toBeNull();
+    });
+
     test("accepts bonding when only primary is specified", () => {
       const config = makeValidClient({
         bonding: {

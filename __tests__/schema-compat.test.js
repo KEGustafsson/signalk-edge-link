@@ -213,3 +213,24 @@ describe("reliability settings are offered on the side that reads them", () => {
     expect(Object.keys(serverReliability.properties)).toContain("maxNakRounds");
   });
 });
+
+// validateConnectionConfig requires integer ports and a complete bonding link,
+// so the form must reject 4446.5 and an incomplete link before the save does.
+describe("port fields and bonding links match the validator", () => {
+  const { buildWebappConnectionSchema } = require("../lib/shared/connection-schema");
+
+  test("udpPort, testPort and bonding link ports are integers", () => {
+    const v1 = buildWebappConnectionSchema(true, 1).properties;
+    const v3 = buildWebappConnectionSchema(true, 3).properties;
+    expect(v3.udpPort.type).toBe("integer");
+    expect(v1.testPort.type).toBe("integer");
+    expect(v3.bonding.properties.primary.properties.port.type).toBe("integer");
+    expect(v3.bonding.properties.backup.properties.port.type).toBe("integer");
+  });
+
+  test("bonding primary and backup require address and port", () => {
+    const bonding = buildWebappConnectionSchema(true, 3).properties.bonding;
+    expect(bonding.properties.primary.required).toEqual(["address", "port"]);
+    expect(bonding.properties.backup.required).toEqual(["address", "port"]);
+  });
+});
