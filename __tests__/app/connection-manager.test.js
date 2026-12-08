@@ -61,6 +61,40 @@ describe("connection manager", () => {
     expect(plugin._currentOptions.serverType).toBe("client");
   });
 
+  test("reloadRuntimeFile applies a saved runtime file without the watcher", async () => {
+    const { createConnectionManager } = require("../../lib/app/connection-manager");
+    const manager = createConnectionManager({
+      app,
+      pluginId: "test",
+      setStatus: app.setPluginStatus,
+      setError: app.setPluginError
+    });
+    try {
+      await manager.start({
+        connections: [
+          {
+            name: "c1",
+            serverType: "client",
+            udpPort: 4583,
+            udpAddress: "127.0.0.1",
+            secretKey: KEY,
+            protocolVersion: 3
+          }
+        ]
+      });
+      const bundle = manager.registry.get("c1");
+      expect(bundle.state.deltaTimerTime).toBe(1000);
+
+      fs.writeFileSync(bundle.state.deltaTimerFile, JSON.stringify({ deltaTimer: 250 }));
+      await expect(bundle.reloadRuntimeFile("delta_timer.json")).resolves.toBe(true);
+      expect(bundle.state.deltaTimerTime).toBe(250);
+
+      await expect(bundle.reloadRuntimeFile("other.json")).resolves.toBe(false);
+    } finally {
+      manager.stop();
+    }
+  });
+
   test("a corrupt subscription.json at start leaves the client unhealthy", async () => {
     fs.mkdirSync(path.join(dataDir, "instances", "c1"), { recursive: true });
     fs.writeFileSync(path.join(dataDir, "instances", "c1", "subscription.json"), "{ broken");

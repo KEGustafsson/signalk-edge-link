@@ -58,6 +58,13 @@ export interface ConnectionApi {
   setFullStatusCascadeHandler(handler: (() => void) | null): void;
   /** Ask all connected downstream clients to re-send their full state (server-mode only; no-op on clients). */
   requestFullStatusFromAllClients(): void;
+  /**
+   * Apply a runtime file (`delta_timer.json`, `subscription.json`,
+   * `sentence_filter.json`) now instead of waiting for its file watcher.
+   * Resolves false for an unknown name, a server or not-started instance, or
+   * a failed load (already logged).
+   */
+  reloadRuntimeFile(filename: string): Promise<boolean>;
 }
 
 /**
@@ -93,6 +100,20 @@ export function createConnection(
     },
     requestFullStatusFromAllClients() {
       state.pipelineServer?.requestFullStatusFromAllClients?.();
+    },
+    reloadRuntimeFile(filename: string) {
+      const handlers: Record<string, { flush(): Promise<boolean> }> = {
+        "delta_timer.json": ctx.configHandlers.handleDeltaTimerChange,
+        "subscription.json": ctx.services.handleSubscriptionChange,
+        "sentence_filter.json": ctx.configHandlers.handleSentenceFilterChange
+      };
+      const handler = Object.prototype.hasOwnProperty.call(handlers, filename)
+        ? handlers[filename]
+        : null;
+      if (!handler || state.isServerMode || state.stopped || !state.subscriptionFile) {
+        return Promise.resolve(false);
+      }
+      return handler.flush();
     }
   };
 }

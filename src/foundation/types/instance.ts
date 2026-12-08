@@ -160,6 +160,8 @@ export interface InstanceBundle {
   name: string;
   state: InstanceState;
   metricsApi: MetricsApi;
+  /** Apply a saved runtime file now; see ConnectionApi.reloadRuntimeFile. */
+  reloadRuntimeFile?: (filename: string) => Promise<boolean>;
 }
 
 /** Instance registry for looking up active plugin instances. */
