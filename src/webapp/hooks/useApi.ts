@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { apiFetch, getTokenHelpText, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "../utils/apiFetch";
+import { currentTokenGeneration, reportAuthRequired } from "../utils/authToken";
 
 export interface ApiError extends Error {
   isUnauthorized?: boolean;
@@ -24,10 +25,14 @@ export async function readErrorMessage(res: Response, fallback: string): Promise
 
 export function useApi() {
   const request = useCallback(async (url: string, init?: RequestInit): Promise<Response> => {
+    const generation = currentTokenGeneration();
     const res = await apiFetch(url, init);
     if (res.status === 401) {
       const err: ApiError = new Error(MANAGEMENT_TOKEN_ERROR_MESSAGE);
       err.isUnauthorized = true;
+      // Lets App show the token entry form; nothing else in the page can set
+      // the browser token.
+      reportAuthRequired(err.message, generation);
       throw err;
     }
     // 403 is the fail-closed lockout: `requireManagementApiToken` is on but no
@@ -37,6 +42,7 @@ export function useApi() {
     if (res.status === 403) {
       const err: ApiError = new Error(await readErrorMessage(res, MANAGEMENT_TOKEN_ERROR_MESSAGE));
       err.isUnauthorized = true;
+      reportAuthRequired(err.message, generation);
       throw err;
     }
     return res;

@@ -47,7 +47,7 @@ The web UI's `apiFetch` checks token sources in this order:
 
 1. `window.__EDGE_LINK_AUTH__.token` — server-side injection (preferred)
 2. URL query parameter `?edgeLinkToken=<token>` — **disabled by default.** Tokens in URLs leak via browser history, proxy logs and `Referer` headers, so this source is ignored unless `includeTokenInQuery: true` is set. Dev/debug only.
-3. `localStorage.getItem("signalkEdgeLinkManagementToken")`
+3. `localStorage.getItem("signalkEdgeLinkManagementToken")`: written by the token form the configuration panel and dashboard show after a 401/403, and by saving a new **Management API Token** in the panel. See [web-ui.md](web-ui.md#management-token-in-the-browser).
 
 ```javascript
 window.__EDGE_LINK_AUTH__ = {

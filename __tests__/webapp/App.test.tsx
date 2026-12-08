@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { App } from "../../src/webapp/App";
 
 jest.mock("../../src/webapp/utils/apiFetch", () => ({
@@ -67,5 +67,30 @@ describe("App", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("Client")).toBeInTheDocument());
     expect(screen.getByText("Server")).toBeInTheDocument();
+  });
+
+  test("a 401 shows a token form; the stored token is used on retry", async () => {
+    window.localStorage.clear();
+    let authorised = false;
+    (apiFetch as jest.Mock).mockImplementation((url: string) => {
+      if (!authorised) {
+        return Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve({}) });
+      }
+      if (url.endsWith("/connections")) {
+        return Promise.resolve(mockOkJson([{ id: "c1", name: "Boat", type: "client" }]));
+      }
+      return Promise.resolve({ status: 200, ok: false });
+    });
+
+    render(<App />);
+    const input = await screen.findByLabelText("Management API token");
+    fireEvent.change(input, { target: { value: "op-token" } });
+    authorised = true;
+    fireEvent.click(screen.getByText("Save token and retry"));
+
+    expect(window.localStorage.getItem("signalkEdgeLinkManagementToken")).toBe("op-token");
+    await waitFor(() => expect(screen.getByText("Configuration")).toBeInTheDocument());
+    expect(screen.queryByLabelText("Management API token")).not.toBeInTheDocument();
+    window.localStorage.clear();
   });
 });

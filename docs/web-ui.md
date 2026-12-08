@@ -16,7 +16,7 @@ Field meanings, defaults and ranges are in [configuration-reference.md](configur
 ### Layout
 
 1. **Intro line:** one connection per link; Server mode receives, Client mode sends; both ends must use the same key and protocol.
-2. **Plugin Security Settings:** **Management API Token** (password input; the `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` environment variable takes priority) and **Require Management API Token**. Open access needs the token empty, the box unchecked, and neither `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` nor `SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN` set in the environment; with the box checked and no token, every management request gets HTTP 403. See [Top-Level Plugin Fields](configuration-reference.md#top-level-plugin-fields).
+2. **Plugin Security Settings:** **Management API Token** (password input; the `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` environment variable takes priority) and **Require Management API Token**. Open access needs the token empty, the box unchecked, and neither `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` nor `SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN` set in the environment; with the box checked and no token, every management request gets HTTP 403. See [Top-Level Plugin Fields](configuration-reference.md#top-level-plugin-fields). Saving a new token also stores it in this browser (see [Management token in the browser](#management-token-in-the-browser)) and says so under the field; **Forget stored token** removes it.
 3. **Connection cards:** one collapsible card per connection with a **Server** or **Client** badge. Click the header to expand it.
 4. **Toolbar:** **+ Add Server**, **+ Add Client**, **Save Configuration** (**Save Changes** while there are edits), and a connection count.
 
@@ -42,13 +42,19 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - The advanced section opens on load for a connection whose advanced fields differ from their defaults.
 - Collapsing it does not discard hidden values; they are saved unchanged.
-- Version-gated fields are removed automatically so the config passes validation: the v1 ping fields (`testAddress`, `testPort`, `pingIntervalTime`) when a client moves to v3, and `useValueDedup` / `useCompactDeltas` when a connection moves to v1.
+- Version-gated fields are removed automatically so the config passes validation: the v1 ping fields (`testAddress`, `testPort`, `pingIntervalTime`) when a client moves to v3, and `useValueDedup` / `useCompactDeltas` when a connection moves to v1. Moving to v1 also sets `epochBoundAuth` and `fleetSharing.enabled` to `false`, because the v1 form does not show them and the server rejects them on v1.
+- Values the server accepts as aliases are shown in their canonical form: `serverType` `true` / `false` as Server / Client, `protocolVersion` `"basic"` as v1 and `"advanced"` or `2` as v3. The next save writes the canonical value.
 
 ### Saving
 
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
 - A successful save restarts the plugin with the new configuration. If the server cannot restart it, the configuration is saved but not active, and the panel shows "Restart plugin to apply changes".
+- A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
+
+### Management token in the browser
+
+When a management request returns 401 or 403, the panel and the dashboard show a **Management API token** form. **Save token and retry** stores the token in `localStorage` under `signalkEdgeLinkManagementToken` (or the `localStorageKey` set in `window.__EDGE_LINK_AUTH__`) and repeats the request: the panel reloads the configuration or repeats the save, the dashboard reloads. **Forget stored token** removes it. A token in `window.__EDGE_LINK_AUTH__.token` takes precedence over the stored one. A 403 with no token configured on the server (`requireManagementApiToken` on) is not fixed by entering a token; the error text names the setting to change. Token sources: [management-tools.md](management-tools.md#web-ui-token-injection).
 
 ---
 
