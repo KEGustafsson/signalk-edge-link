@@ -247,7 +247,8 @@ Alerts run on Advanced (v3) client instances. A metric alerts when its value is 
 | `queueDepth`     | 100             | 500              |
 
 - Notifications (only with `enableNotifications: true`) go to `notifications.signalk-edge-link.<instanceId>.<metric>` (`notifications.signalk-edge-link.<metric>` without an instance ID), with state `warn` for warning and `alert` for critical, and `normal` when the condition clears.
-- Notifications per metric are limited to one per 60 s cooldown; while a level is notified, a change to a different level, up or down, is sent immediately. After a clear the cooldown still runs, so a new alert inside it waits until it expires. A clear is sent only for a metric that was notified.
+- Notifications per metric are limited to one per 60 s cooldown. A level more severe than any already notified in the current cooldown is sent immediately (warning → critical, or an alert after a clear that is above the level cleared); critical → warning, and a re-alert at a level already notified, wait until the cooldown expires. A clear is sent only for a metric that was notified.
+- Stopping, restarting, renaming or deleting the instance, which includes the restart after `enableNotifications` is turned off, sends a `normal` clear for every metric still notified.
 - `activeAlerts` in `GET /monitoring/alerts` and the gauge follow the live condition regardless of cooldown.
 - Prometheus: `signalk_edge_link_alert_<metric>` gauge, 0=ok, 1=warning, 2=critical. One series per metric in `alertThresholds` (plus any active alert), published even when not alerting, so `== 0` rules work. `<metric>` has characters outside `[a-zA-Z0-9_]` replaced by `_`.
 
