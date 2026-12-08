@@ -14,16 +14,16 @@ The top-level JSON endpoints (`/metrics`, `/network-metrics`, `/monitoring/*`, `
 
 Errors are JSON `{ "error": "<message>" }`. `/plugin-config` handler errors also set `"success": false`; auth and rate-limit errors, and `/config/:filename` errors, return the error object alone.
 
-| Code | When                                                                                                                                                                                                       |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400  | Validation failure                                                                                                                                                                                         |
-| 401  | Missing or invalid token: `Unauthorized management API request`                                                                                                                                            |
-| 403  | Token required but none configured (`requireManagementApiToken: true`); or a bodyless POST with `Sec-Fetch-Site` other than `same-origin`/`same-site`/`none`                                               |
-| 404  | Instance/connection not found; `Not available in server mode` on client-only routes when no client instance exists                                                                                         |
-| 415  | JSON POST/PUT without `Content-Type: application/json`; bodyless POST (`/capture/start`, `/capture/stop`, `/bonding/failover`, `/connections/:id/bonding/failover`) with a form content type               |
-| 429  | Rate limit exceeded: `Too many requests, please try again later`                                                                                                                                           |
-| 500  | Handler error                                                                                                                                                                                              |
-| 503  | `Plugin not started`; the subsystem the route needs is not initialized; or the auth check could not read the plugin configuration (`Management API temporarily unavailable: unable to read configuration`) |
+| Code | When                                                                                                                                                                                                                                     |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400  | Validation failure                                                                                                                                                                                                                       |
+| 401  | Missing or invalid token: `Unauthorized management API request`                                                                                                                                                                          |
+| 403  | Token required but none configured (`requireManagementApiToken: true`); or a bodyless POST with `Sec-Fetch-Site` other than `same-origin`/`same-site`/`none`                                                                             |
+| 404  | Instance/connection not found; `Not available in server mode` on client-only routes when no client instance exists                                                                                                                       |
+| 415  | JSON POST/PUT without `Content-Type: application/json`; bodyless POST (`/capture/start`, `/capture/stop`, `/bonding/failover`, `/connections/:id/bonding/failover`) with a form content type                                             |
+| 429  | Rate limit exceeded: `Too many requests, please try again later`; or 10 wrong tokens from one source within 60 s: `Too many failed authentication attempts, please try again later` ([security.md](security.md#management-api-security)) |
+| 500  | Handler error                                                                                                                                                                                                                            |
+| 503  | `Plugin not started`; the subsystem the route needs is not initialized; or the auth check could not read the plugin configuration (`Management API temporarily unavailable: unable to read configuration`)                               |
 
 ### Endpoint index
 

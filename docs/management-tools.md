@@ -30,12 +30,12 @@ Once a token is configured, every route requires it, including the read-only one
 
 ### HTTP error codes
 
-| Code | Meaning                                                               |
-| ---- | --------------------------------------------------------------------- |
-| 401  | Invalid or missing token                                              |
-| 403  | Token required but not configured (`requireManagementApiToken: true`) |
-| 429  | Rate limit exceeded (120 req/min/IP)                                  |
-| 503  | Plugin not started                                                    |
+| Code | Meaning                                                                                                                                   |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 401  | Invalid or missing token                                                                                                                  |
+| 403  | Token required but not configured (`requireManagementApiToken: true`)                                                                     |
+| 429  | Rate limit exceeded (120 req/min/IP), or 10 wrong tokens from one source within 60 s ([security.md](security.md#management-api-security)) |
+| 503  | Plugin not started                                                                                                                        |
 
 Full list: [api-reference.md](api-reference.md#conventions).
 

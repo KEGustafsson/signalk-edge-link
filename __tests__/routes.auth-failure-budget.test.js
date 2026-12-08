@@ -1,0 +1,102 @@
+"use strict";
+
+const createRoutes = require("../lib/routes");
+const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
+
+const TOKEN = "correct-horse-battery-staple";
+
+function setup() {
+  const app = {
+    debug: jest.fn(),
+    error: jest.fn(),
+    readPluginOptions: () => ({ configuration: { managementApiToken: TOKEN } })
+  };
+  const bundle = {
+    id: "boat",
+    name: "boat",
+    state: { isServerMode: false, options: {}, deltas: [], isHealthy: true },
+    metricsApi: { metrics: { errorCounts: {}, recentErrors: [] } }
+  };
+  const registry = { get: () => bundle, getFirst: () => bundle, getAll: () => [bundle] };
+  const router = makeRouter();
+  const routes = createRoutes(app, registry, {});
+  routes.registerWithRouter(router);
+  const status = (address, token) =>
+    invoke(
+      router.routes.get("GET /status"),
+      makeReq(
+        {},
+        {
+          headers: token ? { "x-edge-link-token": token } : {},
+          socket: { remoteAddress: address }
+        }
+      )
+    );
+  return { app, status };
+}
+
+describe("management auth failure budget", () => {
+  let now;
+  beforeEach(() => {
+    now = 5_000_000;
+    jest.spyOn(Date, "now").mockImplementation(() => now);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("a source over the budget gets 429, even with the right token", async () => {
+    const { status } = setup();
+    for (let i = 0; i < 10; i++) {
+      expect((await status("192.0.2.7", `guess-${i}`)).statusCode).toBe(401);
+    }
+
+    const blocked = await status("192.0.2.7", TOKEN);
+    expect(blocked.statusCode).toBe(429);
+
+    const other = await status("192.0.2.8", TOKEN);
+    expect(other.statusCode).toBe(200);
+    expect(other.body.managementAuth.byReason.auth_rate_limited).toBe(1);
+
+    now += 60_000;
+    expect((await status("192.0.2.7", TOKEN)).statusCode).toBe(200);
+  });
+
+  test("IPv6 sources in one /64 share a budget", async () => {
+    const { status } = setup();
+    for (let i = 0; i < 10; i++) {
+      await status(`2001:db8:1:2::${i + 1}`, `guess-${i}`);
+    }
+    expect((await status("2001:db8:1:2:ffff::9", TOKEN)).statusCode).toBe(429);
+    expect((await status("2001:db8:1:3::1", TOKEN)).statusCode).toBe(200);
+  });
+
+  test("missing tokens do not spend the budget", async () => {
+    const { status } = setup();
+    for (let i = 0; i < 20; i++) {
+      expect((await status("192.0.2.9", null)).statusCode).toBe(401);
+    }
+    expect((await status("192.0.2.9", TOKEN)).statusCode).toBe(200);
+  });
+
+  test("denials are logged at error level once per minute per source, without the token", async () => {
+    const { app, status } = setup();
+    await status("192.0.2.7", "guess-a");
+    await status("192.0.2.7", "guess-b");
+    await status("192.0.2.7", "guess-c");
+
+    const denials = () =>
+      app.error.mock.calls.map((c) => c[0]).filter((m) => m.includes("denied request"));
+    expect(denials()).toEqual([
+      "[management-api] denied request from 192.0.2.7 action=status.read reason=invalid_token"
+    ]);
+
+    now += 60_000;
+    await status("192.0.2.7", "guess-d");
+    expect(denials()[1]).toBe(
+      "[management-api] denied request from 192.0.2.7 action=status.read reason=invalid_token" +
+        " (2 more denied from this source since the last report)"
+    );
+    expect(denials().join("\n")).not.toContain("guess");
+  });
+});

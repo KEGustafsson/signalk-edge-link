@@ -222,13 +222,13 @@ FLEET_DATA reaches a vessel only while its NAT mapping is open. The client's out
 
 `GET /status` and `GET /metrics` include a `managementAuth` block **only when a management token is configured** (`managementApiToken` or `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`); in open-access mode it is omitted, and `/prometheus` likewise omits `signalk_edge_link_management_auth_requests_total`.
 
-| Field      | Description                                                                                                                                                           |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `total`    | Management auth decisions since route registration                                                                                                                    |
-| `allowed`  | Decisions that allowed the request                                                                                                                                    |
-| `denied`   | Decisions that rejected the request                                                                                                                                   |
-| `byReason` | Counts by reason: `open_access`, `valid_token`, `missing_token`, `invalid_token`, `token_required_unconfigured`, `config_read_error`                                  |
-| `byAction` | Per route action (`status.read`, `metrics.read`, ...; see [api-reference.md](api-reference.md#endpoint-index)): `total`, `allowed`, `denied`, `reasons`, `byDecision` |
+| Field      | Description                                                                                                                                                                                                                                  |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `total`    | Management auth decisions since route registration                                                                                                                                                                                           |
+| `allowed`  | Decisions that allowed the request                                                                                                                                                                                                           |
+| `denied`   | Decisions that rejected the request                                                                                                                                                                                                          |
+| `byReason` | Counts by reason: `open_access`, `valid_token`, `missing_token`, `invalid_token`, `token_required_unconfigured`, `config_read_error`, `auth_rate_limited` (failed-auth budget exhausted, [security.md](security.md#management-api-security)) |
+| `byAction` | Per route action (`status.read`, `metrics.read`, ...; see [api-reference.md](api-reference.md#endpoint-index)): `total`, `allowed`, `denied`, `reasons`, `byDecision`                                                                        |
 
 Prometheus: `signalk_edge_link_management_auth_requests_total{decision, reason, action}` (counter). These series carry no `mode`, `instance` or `connection` label. Token values, transport secrets, client addresses, user agents and raw request paths are never recorded.
 
