@@ -34,8 +34,50 @@ Commands:
   instances delete   Delete an instance via DELETE /instances/:id
   bonding status     Print bonding summary from GET /bonding
   bonding update     Update bonding settings via POST /bonding
-  status             Print aggregated status from GET /status
+  status             Print aggregated status from GET /status; exits 2 when any
+                     instance is unhealthy
+
+Token:
+  Prefer the SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable: a token
+  given as --token=<token> is visible to other local users in the process list
+  and is kept in shell history.
+  --token-file <path>  Read the token from a file (surrounding whitespace removed)
+  --token -            Read the token from standard input
 `);
+}
+
+/** Flags that take a value, so `--flag value` also consumes the next argument. */
+const VALUE_FLAGS = new Set([
+  "--baseUrl",
+  "--token",
+  "--token-file",
+  "--format",
+  "--state",
+  "--limit",
+  "--page",
+  "--config",
+  "--patch"
+]);
+
+/**
+ * The first argument after the subcommand that is neither a flag nor a flag's
+ * value. Reading args[1] blindly sent `instances show --token=SECRET id` as
+ * GET /instances/--token%3DSECRET, putting the token in the URL.
+ */
+function getPositionalArg(args: string[]): string | null {
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith("--")) {
+      if (!arg.includes("=") && VALUE_FLAGS.has(arg) && args[i + 1] !== undefined) {
+        if (!args[i + 1].startsWith("--")) {
+          i++;
+        }
+      }
+      continue;
+    }
+    return arg;
+  }
+  return null;
 }
 
 function getArgValue(args: string[], flag: string, fallback: string | null = null): string | null {
@@ -79,8 +121,52 @@ function normalizeToken(value: any): string | null {
   return trimmed;
 }
 
-function getManagementTokenArg(args: string[]): string | null {
-  const argToken = normalizeToken(getArgValue(args, "--token", null));
+async function readAllStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+interface TokenSources {
+  readStdin?: () => Promise<string>;
+  readFile?: (filePath: string) => Promise<string>;
+}
+
+/**
+ * Token from --token-file, --token (`-` reads stdin), then the environment
+ * variable. A token file or stdin that yields nothing is an error rather than
+ * a silent fall-through to an unauthenticated request.
+ */
+async function getManagementTokenArg(
+  args: string[],
+  sources: TokenSources = {}
+): Promise<string | null> {
+  const tokenFile = getArgValue(args, "--token-file", null);
+  const rawToken = getArgValue(args, "--token", null);
+  if (tokenFile !== null && rawToken !== null) {
+    throw new Error("Use only one of --token and --token-file");
+  }
+
+  if (tokenFile !== null) {
+    const read = sources.readFile || ((p: string) => fs.readFile(p, "utf8"));
+    const token = normalizeToken(await read(path.resolve(process.cwd(), tokenFile)));
+    if (!token) {
+      throw new Error("--token-file is empty");
+    }
+    return token;
+  }
+
+  if (rawToken === "-") {
+    const token = normalizeToken(await (sources.readStdin || readAllStdin)());
+    if (!token) {
+      throw new Error("--token - read no token from standard input");
+    }
+    return token;
+  }
+
+  const argToken = normalizeToken(rawToken);
   if (argToken) {
     return argToken;
   }
@@ -340,14 +426,18 @@ async function runMigrateConfig(args: string[]): Promise<void> {
   );
 }
 
-async function runInstancesCommand(args: string[], requestJson: RequestJsonFn): Promise<void> {
+async function runInstancesCommand(
+  args: string[],
+  requestJson: RequestJsonFn,
+  tokenSources: TokenSources
+): Promise<void> {
   const sub = args[0];
   const baseUrl = getArgValue(
     args,
     "--baseUrl",
     "http://localhost:3000/plugins/signalk-edge-link"
   )!;
-  const token = getManagementTokenArg(args);
+  const token = await getManagementTokenArg(args, tokenSources);
 
   if (sub === "list") {
     const format = parseFormat(args);
@@ -358,12 +448,12 @@ async function runInstancesCommand(args: string[], requestJson: RequestJsonFn): 
   }
 
   if (sub === "show") {
-    const id = args[1];
+    const id = getPositionalArg(args);
     if (!id) {
       throw new Error("instances show requires <id>");
     }
-    const data = await requestJson(baseUrl, `/instances/${encodeURIComponent(id)}`, { token });
     const format = parseFormat(args);
+    const data = await requestJson(baseUrl, `/instances/${encodeURIComponent(id)}`, { token });
     if (format === "table") {
       printInstances([data], format);
     } else {
@@ -386,7 +476,7 @@ async function runInstancesCommand(args: string[], requestJson: RequestJsonFn): 
   }
 
   if (sub === "update") {
-    const id = args[1];
+    const id = getPositionalArg(args);
     if (!id) {
       throw new Error("instances update requires <id>");
     }
@@ -401,7 +491,7 @@ async function runInstancesCommand(args: string[], requestJson: RequestJsonFn): 
   }
 
   if (sub === "delete") {
-    const id = args[1];
+    const id = getPositionalArg(args);
     if (!id) {
       throw new Error("instances delete requires <id>");
     }
@@ -416,18 +506,23 @@ async function runInstancesCommand(args: string[], requestJson: RequestJsonFn): 
   throw new Error("instances command expects list/show/create/update/delete");
 }
 
-async function runBondingCommand(args: string[], requestJson: RequestJsonFn): Promise<void> {
+async function runBondingCommand(
+  args: string[],
+  requestJson: RequestJsonFn,
+  tokenSources: TokenSources
+): Promise<void> {
   const sub = args[0];
   const baseUrl = getArgValue(
     args,
     "--baseUrl",
     "http://localhost:3000/plugins/signalk-edge-link"
   )!;
-  const token = getManagementTokenArg(args);
+  const token = await getManagementTokenArg(args, tokenSources);
 
   if (sub === "status") {
+    const format = parseFormat(args);
     const data = await requestJson(baseUrl, "/bonding", { token });
-    printBonding(data, parseFormat(args));
+    printBonding(data, format);
     return;
   }
 
@@ -441,24 +536,37 @@ async function runBondingCommand(args: string[], requestJson: RequestJsonFn): Pr
   throw new Error("bonding command expects 'status' or 'update'");
 }
 
-async function runStatusCommand(args: string[], requestJson: RequestJsonFn): Promise<void> {
+/** Exit code for `status` when at least one instance is unhealthy. */
+const EXIT_UNHEALTHY = 2;
+
+async function runStatusCommand(
+  args: string[],
+  requestJson: RequestJsonFn,
+  tokenSources: TokenSources
+): Promise<number> {
   const baseUrl = getArgValue(
     args,
     "--baseUrl",
     "http://localhost:3000/plugins/signalk-edge-link"
   )!;
-  const token = getManagementTokenArg(args);
   const format = parseFormat(args);
+  const token = await getManagementTokenArg(args, tokenSources);
   const data = await requestJson(baseUrl, "/status", { token });
   printStatus(data, format);
+  const healthy = data && data.healthyInstances;
+  const total = data && data.totalInstances;
+  return typeof healthy === "number" && typeof total === "number" && healthy < total
+    ? EXIT_UNHEALTHY
+    : 0;
 }
 
 async function main(
   argv: string[] = process.argv.slice(2),
-  deps: { requestJson?: RequestJsonFn } = {}
+  deps: { requestJson?: RequestJsonFn } & TokenSources = {}
 ): Promise<number> {
   const [command, ...args] = argv;
   const requestJson = deps.requestJson || createRequestJson();
+  const tokenSources: TokenSources = { readStdin: deps.readStdin, readFile: deps.readFile };
 
   if (!command || command === "-h" || command === "--help" || command === "help") {
     printHelp();
@@ -471,28 +579,32 @@ async function main(
   }
 
   if (command === "instances") {
-    await runInstancesCommand(args, requestJson);
+    await runInstancesCommand(args, requestJson, tokenSources);
     return 0;
   }
 
   if (command === "bonding") {
-    await runBondingCommand(args, requestJson);
+    await runBondingCommand(args, requestJson, tokenSources);
     return 0;
   }
 
   if (command === "status") {
-    await runStatusCommand(args, requestJson);
-    return 0;
+    return runStatusCommand(args, requestJson, tokenSources);
   }
 
   throw new Error(`Unknown command: ${command}`);
 }
 
 if (require.main === module) {
-  main().catch((err: unknown) => {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exitCode = 1;
-  });
+  main().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err: unknown) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
+  );
 }
 
 export { main, createRequestJson, printTable, parseFormat, getManagementTokenArg };

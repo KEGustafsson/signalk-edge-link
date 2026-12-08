@@ -64,13 +64,19 @@ window.__EDGE_LINK_AUTH__ = {
 
 `edge-link-cli` (run as `npm run cli --`) wraps the instance, bonding and status endpoints. Common options:
 
-| Option                 | Default                                           |
-| ---------------------- | ------------------------------------------------- |
-| `--baseUrl=<url>`      | `http://localhost:3000/plugins/signalk-edge-link` |
-| `--token=<token>`      | `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`              |
-| `--format=json\|table` | `json` (list/show/status commands)                |
+| Option                 | Default                                                     |
+| ---------------------- | ----------------------------------------------------------- |
+| `--baseUrl=<url>`      | `http://localhost:3000/plugins/signalk-edge-link`           |
+| `--token=<token>`      | `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`                        |
+| `--token-file <path>`  | Read the token from a file; whitespace around it is removed |
+| `--token -`            | Read the token from standard input                          |
+| `--format=json\|table` | `json` (list/show/status commands)                          |
+
+Prefer the `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` environment variable or `--token-file`: a token passed as `--token=<token>` is visible to other local users in the process list and stays in shell history. `--token` and `--token-file` cannot be combined, and an empty token file or empty standard input is an error. The `<id>` of `instances show|update|delete` is the first argument that is not an option or an option's value, so options may come before or after it.
 
 The CLI sends the token in both `X-Edge-Link-Token` and `Authorization: Bearer`, and warns on stderr when sending it over `http://` to a non-local host.
+
+Exit codes: `0` on success, `1` on an error (bad arguments, a failed request), and `2` from `status` when `healthyInstances` is less than `totalInstances`, so a cron job or health check can act on it.
 
 ```bash
 # Instances (GET/POST/PUT/DELETE /instances)
@@ -84,8 +90,12 @@ npm run cli -- instances delete vessel-client
 npm run cli -- bonding status --format=table
 npm run cli -- bonding update --patch '{"rttThreshold":300}'
 
-# Aggregated status (GET /status)
+# Aggregated status (GET /status); exit code 2 when an instance is unhealthy
 npm run cli -- status --format=table
+
+# Token from a file or standard input instead of the command line
+npm run cli -- status --token-file ~/.config/edge-link/token
+pass show edge-link/token | npm run cli -- status --token -
 ```
 
 `instances update` accepts only the fields listed for [`PUT /instances/:id`](api-reference.md#post-instances-put-instancesid-delete-instancesid); `bonding update` accepts only the fields listed for [`POST /bonding`](api-reference.md#bonding-endpoints).
