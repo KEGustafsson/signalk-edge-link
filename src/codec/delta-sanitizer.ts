@@ -196,8 +196,12 @@ function checkContainer(value: object, depth: number, budget: WalkBudget): Value
   if (Array.isArray(value)) {
     if (value.length > MAX_VALUE_NODES) return "reject";
     for (let i = 0; i < value.length; i++) {
-      // JSON and msgpack both encode an undefined element (or hole) as null.
-      if (value[i] === undefined) continue;
+      // JSON and msgpack both encode an undefined element (or hole) as null,
+      // which the receiver counts as a node, so count it here as well.
+      if (value[i] === undefined) {
+        if (++budget.nodes > MAX_VALUE_NODES) return "reject";
+        continue;
+      }
       const r = checkValue(value[i], depth + 1, budget);
       if (r === "reject") return r;
       if (r === "normalize") result = r;

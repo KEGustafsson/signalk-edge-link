@@ -115,6 +115,19 @@ describe("sanitizeDeltaForSignalK value bounds", () => {
     expect(sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: fits }]))).not.toBeNull();
   });
 
+  test("counts undefined array slots as the null nodes JSON sends", () => {
+    // The sender must reject what the receiver will reject after JSON turns
+    // each undefined slot into null.
+    const wide = new Array(MAX_VALUE_NODES).fill(undefined);
+    expect(sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: wide }]))).toBeNull();
+    const received = JSON.parse(JSON.stringify(wide));
+    expect(sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: received }]))).toBeNull();
+    const fits = new Array(MAX_VALUE_NODES - 1).fill(undefined);
+    expect(sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: fits }]))).not.toBeNull();
+    const holes = new Array(MAX_VALUE_NODES);
+    expect(sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: holes }]))).toBeNull();
+  });
+
   test("drops entries without a value but keeps null", () => {
     const out = sanitizeDeltaForSignalK(
       deltaWith([{ path: "a.c" }, { path: "a.d", value: undefined }, { path: "a.e", value: null }])
