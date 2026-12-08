@@ -17,6 +17,7 @@ import { fleetPathAllowed } from "../../fleet/common";
 import type { DeltaUpdate } from "../../../foundation/types";
 import type { ServerContext } from "./context";
 import type { FleetSessionState, PendingValue } from "./fleet";
+import { makeRoomInPending } from "./fleet";
 
 /** Coalescing key in `pending`: one entry per value or metadata path. */
 export function pendingKey(
@@ -147,6 +148,7 @@ export function enqueueMeta(
       continue;
     }
     const key = pendingKey("meta", context, undefined, entry.path);
+    makeRoomInPending(fleetSession, key);
     // Keeps its place if already waiting (see enqueueUpdate).
     fleetSession.pending.set(key, {
       kind: "meta",
