@@ -32,10 +32,14 @@ describe("safeMsgpackDecode", () => {
 
   test("refuses nesting deeper than MAX_DECODE_DEPTH and accepts shallow input", () => {
     let deep = 1;
-    for (let i = 0; i < 40; i++) deep = [deep];
+    for (let i = 0; i < 40; i++) {
+      deep = [deep];
+    }
     expect(() => safeMsgpackDecode(msgpack.encode(deep))).toThrow(/deeper/);
     let shallow = 1;
-    for (let i = 0; i < 10; i++) shallow = [shallow];
+    for (let i = 0; i < 10; i++) {
+      shallow = [shallow];
+    }
     expect(safeMsgpackDecode(msgpack.encode(shallow))).toEqual(shallow);
   });
 });

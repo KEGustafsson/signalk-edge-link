@@ -42,7 +42,9 @@ import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/t
 import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer } from "./context";
 import { sendUDP } from "./sessions";
-import { enqueueMeta, pendingKey } from "./fleet-meta";
+import { enqueueMeta, makeRoomInPending, pendingKey } from "./fleet-meta";
+
+export { FLEET_MAX_PENDING_VALUES } from "./fleet-meta";
 import { relaysContext } from "./fleet-relay";
 
 /** One coalesced value (or metadata entry) waiting to be sent to a session. */
@@ -285,20 +287,6 @@ function contextInScope(ctx: ServerContext, session: ClientSession, context: str
     return false;
   }
   return fleet.config.scope === "all" && !relaysContext(ctx, session, context);
-}
-
-/**
- * Bound on coalesced values waiting per session. A slow session under scope
- * `all` on a busy hub otherwise grows one entry per (context, $source, path)
- * it has not been sent yet.
- */
-export const FLEET_MAX_PENDING_VALUES = 20000;
-
-/** Before adding `key`, drop the longest-waiting entry if the queue is full. */
-export function makeRoomInPending(fleetSession: FleetSessionState, key: string): void {
-  if (fleetSession.pending.size >= FLEET_MAX_PENDING_VALUES && !fleetSession.pending.has(key)) {
-    fleetSession.pending.delete(fleetSession.pending.keys().next().value as string);
-  }
 }
 
 /** Queue one update's in-scope values for a session, newest value wins. */

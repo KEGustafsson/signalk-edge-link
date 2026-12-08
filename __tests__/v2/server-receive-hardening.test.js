@@ -43,7 +43,9 @@ function makeCtx(app, reliability = {}) {
     socketUdp: {
       send: jest.fn((d, p, a, cb) => {
         sent.push({ data: d, port: p, address: a });
-        if (cb) cb(null);
+        if (cb) {
+          cb(null);
+        }
       })
     }
   };

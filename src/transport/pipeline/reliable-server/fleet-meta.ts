@@ -17,7 +17,20 @@ import { fleetPathAllowed } from "../../fleet/common";
 import type { DeltaUpdate } from "../../../foundation/types";
 import type { ServerContext } from "./context";
 import type { FleetSessionState, PendingValue } from "./fleet";
-import { makeRoomInPending } from "./fleet";
+
+/**
+ * Bound on coalesced values waiting per session. A slow session under scope
+ * `all` on a busy hub otherwise grows one entry per (context, $source, path)
+ * it has not been sent yet.
+ */
+export const FLEET_MAX_PENDING_VALUES = 20000;
+
+/** Before adding `key`, drop the longest-waiting entry if the queue is full. */
+export function makeRoomInPending(fleetSession: FleetSessionState, key: string): void {
+  if (fleetSession.pending.size >= FLEET_MAX_PENDING_VALUES && !fleetSession.pending.has(key)) {
+    fleetSession.pending.delete(fleetSession.pending.keys().next().value as string);
+  }
+}
 
 /** Coalescing key in `pending`: one entry per value or metadata path. */
 export function pendingKey(

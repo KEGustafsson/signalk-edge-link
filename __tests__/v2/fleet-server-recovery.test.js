@@ -47,7 +47,9 @@ function makeCtx(fleetSharing = { enabled: true, scope: "all", includeServerVess
     socketUdp: {
       send: jest.fn((pkt, port, address, cb) => {
         sent.push({ pkt: Buffer.from(pkt), port, address });
-        if (cb) cb(null);
+        if (cb) {
+          cb(null);
+        }
       })
     }
   };
