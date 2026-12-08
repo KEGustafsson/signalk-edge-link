@@ -7,6 +7,7 @@ const {
   sourceElisionStateFor,
   SOURCE_RESEND_INTERVAL_MS
 } = require("../../src/codec/source-elision");
+const { SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH } = require("../../src/foundation/constants");
 const compression = require("../../lib/codec/compression");
 const { deltaBuffer } = require("../../lib/pipeline-utils");
 const { handleMessageBySource } = require("../../lib/source-dispatch");
@@ -129,6 +130,14 @@ describe("elideRepeatedSources", () => {
     // Any timestamped source replaces one retained without a timestamp.
     expect(elideRepeatedSources(delta(a), state, 3).updates[0].source).toEqual(a);
     expect(elideRepeatedSources(delta(a), state, 4).updates[0].source).toBeUndefined();
+  });
+
+  test("a source too long to be remembered is always sent", () => {
+    const state = createSourceElisionState();
+    const long = { ...N2K_SOURCE, description: "x".repeat(SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH) };
+    expect(elideRepeatedSources(delta(long), state, 0).updates[0].source).toEqual(long);
+    expect(elideRepeatedSources(delta(long), state, 1).updates[0].source).toEqual(long);
+    expect(state.sent.size).toBe(0);
   });
 
   test("keeps source when the receiver needs it to resolve the dispatch key", () => {

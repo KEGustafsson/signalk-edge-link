@@ -27,6 +27,7 @@
 import type { Delta, DeltaUpdate } from "../foundation/types";
 import type { DeltaPayload } from "./delta-sanitizer";
 import { mapDeltaPayload } from "./delta-sanitizer/internal";
+import { SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH } from "../foundation/constants";
 
 /** Resend interval so a receiver that lost its state relearns each source. */
 export const SOURCE_RESEND_INTERVAL_MS = 60_000;
@@ -102,6 +103,11 @@ function elideUpdate(
   }
   const key = `${context}\u0000${sourceRef}`;
   const repr = JSON.stringify(source);
+  if (repr.length > SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH) {
+    // The receiver does not remember a source this long, so it always goes
+    // out and leaves the baseline unchanged.
+    return update;
+  }
   const last = state.sent.get(key);
   if (last && last.repr === repr && nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS) {
     const { source: _omitted, ...rest } = update;

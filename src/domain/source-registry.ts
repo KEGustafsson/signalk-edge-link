@@ -29,9 +29,17 @@ import type {
   SourceRegistryMetrics,
   SourceRegistrySnapshot
 } from "../foundation/types";
-import { SOURCE_REGISTRY_MAX_RECORDS, SOURCE_REGISTRY_TTL_MS } from "../foundation/constants";
+import {
+  SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH,
+  SOURCE_REGISTRY_MAX_RECORDS,
+  SOURCE_REGISTRY_TTL_MS
+} from "../foundation/constants";
 import { toMergeHash } from "./source-registry/merge-hash";
 import { chooseValue, pickOverPlaceholder } from "./source-registry/choose-value";
+import {
+  createRememberedSources,
+  type RememberedSources
+} from "./source-registry/remembered-sources";
 
 /** Wire schema version for source-replication snapshots. Bump on breaking changes. */
 export const SOURCE_REPLICATION_SCHEMA_VERSION = 1;
@@ -160,11 +168,11 @@ interface RegistryContext {
    * omitted updates would turn the record's label into `legacy:<$source>`.
    * `tsMs` is the carrying update's timestamp, so a delayed older update does
    * not replace a newer source; -Infinity when it had none (the sender applies
-   * the same rule, see codec/source-elision.ts). Insertion-ordered LRU bounded
-   * like `records` and shared by all clients, so it can forget a pair whose
-   * sender still omits the source; see upsertSingleUpdate.
+   * the same rule, see codec/source-elision.ts). Shared by all clients and
+   * bounded in entries and total size, so it can forget a pair whose sender
+   * still omits the source; see upsertSingleUpdate.
    */
-  lastSources: Map<string, { source: Record<string, unknown>; tsMs: number }>;
+  lastSources: RememberedSources;
 }
 
 /** Fill in the remembered structured source for an update that carries only
@@ -188,20 +196,22 @@ function withRememberedSource(
   if (update.source && typeof update.source === "object") {
     // Packets are processed in arrival order; the merge keeps the source with
     // the latest timestamp, so the remembered one follows the same rule.
+    // A source too long to omit is always sent, so it is not remembered; the
+    // sender keeps its baseline the same way.
+    const length = JSON.stringify(update.source).length;
+    if (length > SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH) {
+      return update;
+    }
     const hasTs = Number.isFinite(parsedTsMs);
     const last = lastSources.get(key);
     if (last && hasTs && parsedTsMs < last.tsMs) {
       return update;
     }
-    lastSources.delete(key);
     lastSources.set(key, {
       source: update.source as Record<string, unknown>,
-      tsMs: hasTs ? parsedTsMs : -Infinity
+      tsMs: hasTs ? parsedTsMs : -Infinity,
+      length
     });
-    if (lastSources.size > SOURCE_REGISTRY_MAX_RECORDS) {
-      const oldest = lastSources.keys().next();
-      if (!oldest.done) lastSources.delete(oldest.value);
-    }
     return update;
   }
   const remembered = lastSources.get(key);
@@ -460,7 +470,7 @@ export function createSourceRegistry(app: { debug: (msg: string) => void }) {
     },
     evictions: 0,
     lastLoggedRegistrySize: 0,
-    lastSources: new Map<string, { source: Record<string, unknown>; tsMs: number }>()
+    lastSources: createRememberedSources()
   };
 
   function getMetrics(): SourceRegistryMetrics {
