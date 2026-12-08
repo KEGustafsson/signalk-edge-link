@@ -64,7 +64,7 @@ export function udpSendAsync(
       app.debug(`UDP send error (${err.code}), retry ${retryCount}/${3}`);
     },
     onError(err: NodeJS.ErrnoException, retryCount: number) {
-      metrics.udpSendErrors++;
+      // recordError("udpSend") increments metrics.udpSendErrors.
       app.error(`UDP send error to ${sendHost}:${sendPort} - ${err.message} (code: ${err.code})`);
       recordError("udpSend", `UDP send error: ${err.message} (${err.code})`);
       if (retryCount >= 3) {
