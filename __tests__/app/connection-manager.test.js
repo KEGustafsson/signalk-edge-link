@@ -274,6 +274,54 @@ describe("connection manager", () => {
     }
   });
 
+  test("a socket error during start is reported ahead of a failed subscription load", async () => {
+    fs.mkdirSync(path.join(dataDir, "instances", "cli"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "instances", "cli", "subscription.json"), "{ broken");
+    const dgram = require("node:dgram");
+    const realCreateSocket = dgram.createSocket;
+    const spy = jest.spyOn(dgram, "createSocket").mockImplementation((...args) => {
+      const real = realCreateSocket(...args);
+      // The first send (HELLO) is followed by a socket error while starting.
+      const send = real.send.bind(real);
+      let failed = false;
+      real.send = (...sendArgs) => {
+        const result = send(...sendArgs);
+        if (!failed) {
+          failed = true;
+          process.nextTick(() => real.emit("error", new Error("send ENETUNREACH")));
+        }
+        return result;
+      };
+      return real;
+    });
+    const { createConnection } = require("../../lib/app/connection");
+    const conn = createConnection(
+      app,
+      {
+        name: "cli",
+        serverType: "client",
+        udpPort: 4595,
+        udpAddress: "127.0.0.1",
+        secretKey: KEY,
+        protocolVersion: 3
+      },
+      "cli",
+      "test",
+      jest.fn()
+    );
+    try {
+      await expect(conn.start()).rejects.toThrow("send ENETUNREACH");
+      expect(conn.getStatus()).toEqual({
+        text: "Failed to start: send ENETUNREACH",
+        healthy: false
+      });
+      expect(conn.getMetricsApi().metrics.lastError).toBe("Failed to start: send ENETUNREACH");
+    } finally {
+      conn.stop();
+      spy.mockRestore();
+    }
+  });
+
   test("a corrupt subscription.json at start leaves the client unhealthy", async () => {
     fs.mkdirSync(path.join(dataDir, "instances", "c1"), { recursive: true });
     fs.writeFileSync(path.join(dataDir, "instances", "c1", "subscription.json"), "{ broken");
