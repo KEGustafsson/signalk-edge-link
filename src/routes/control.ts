@@ -1,4 +1,5 @@
 import { validateBondingFailover } from "../connection-config";
+import { DELTA_TIMER_MAX_MS, DELTA_TIMER_MIN_MS } from "../foundation/constants";
 import { wrap } from "./handler-utils";
 import { sendBondingFailover } from "./monitoring-views";
 import { RouteRequest, RouteResponse, Router, RouteContext, InstanceBundle } from "./types";
@@ -83,24 +84,30 @@ function register(router: Router, ctx: RouteContext): void {
         const { value, mode } = req.body;
 
         if (mode === "auto") {
-          if (state.pipeline && state.pipeline.getCongestionControl) {
-            state.pipeline.getCongestionControl().enableAutoMode();
-            return res.json({
-              deltaTimer: state.pipeline.getCongestionControl().getCurrentDeltaTimer(),
-              mode: "auto"
+          if (!state.pipeline || !state.pipeline.getCongestionControl) {
+            return res.status(503).json({ error: "Congestion control not initialized" });
+          }
+          const cc = state.pipeline.getCongestionControl();
+          // With congestion control disabled nothing adjusts the timer, so
+          // "auto" would report success and leave the manual value in place.
+          if (!cc.getState().enabled) {
+            return res.status(409).json({
+              error:
+                "Congestion control is disabled for this connection; set congestionControl.enabled to use auto mode"
             });
           }
-          return res.status(503).json({ error: "Congestion control not initialized" });
+          cc.enableAutoMode();
+          return res.json({ deltaTimer: cc.getCurrentDeltaTimer(), mode: "auto" });
         }
 
         if (value === undefined || typeof value !== "number" || !Number.isFinite(value)) {
           return res.status(400).json({ error: "value must be a finite number" });
         }
 
-        if (value < 100 || value > 10000) {
-          return res
-            .status(400)
-            .json({ error: "Invalid timer value. Must be between 100 and 10000ms" });
+        if (value < DELTA_TIMER_MIN_MS || value > DELTA_TIMER_MAX_MS) {
+          return res.status(400).json({
+            error: `Invalid timer value. Must be between ${DELTA_TIMER_MIN_MS} and ${DELTA_TIMER_MAX_MS}ms`
+          });
         }
 
         if (state.pipeline && state.pipeline.getCongestionControl) {
@@ -108,6 +115,11 @@ function register(router: Router, ctx: RouteContext): void {
         }
 
         state.deltaTimerTime = value;
+        // Re-arm the running batch timer like a delta_timer.json reload does;
+        // otherwise the old period runs once more before the new one applies.
+        if (state.deltaTimer && !state.stopped && state.rescheduleDeltaTimer) {
+          state.rescheduleDeltaTimer();
+        }
 
         res.json({ deltaTimer: value, mode: "manual" });
       } catch (err: unknown) {

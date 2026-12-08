@@ -188,7 +188,7 @@ Set the delta timer manually (`value`, range as for `delta_timer.json` in [runti
 { "value": 500 }
 ```
 
-Response: `{ "deltaTimer": 500, "mode": "manual" }`. `{ "mode": "auto" }` returns `{ "deltaTimer": <current>, "mode": "auto" }`. A non-number `value` or one outside the range returns `400`.
+Response: `{ "deltaTimer": 500, "mode": "manual" }`; the running batch timer restarts with the new value, as on a `delta_timer.json` reload. `{ "mode": "auto" }` returns `{ "deltaTimer": <current>, "mode": "auto" }`, or `409` when the connection's `congestionControl.enabled` is off, because nothing would then adjust the timer. A non-number `value` or one outside the range returns `400`.
 
 ---
 

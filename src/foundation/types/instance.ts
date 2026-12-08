@@ -95,6 +95,8 @@ export interface InstanceState {
   socketRecoveryInProgress: boolean;
   /** Batch-flush timer handle; null when not armed. */
   deltaTimer: ReturnType<typeof setTimeout> | null;
+  /** Re-arms the batch-flush timer with the current `deltaTimerTime`. */
+  rescheduleDeltaTimer?: () => void;
   /** Active v2/v3 client pipeline instance; null in server mode or before start. */
   pipeline: ClientPipelineApi | null;
   /** Active v2/v3 server pipeline instance; null in client mode or before start. */
