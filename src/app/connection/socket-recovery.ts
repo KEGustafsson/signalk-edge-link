@@ -96,7 +96,8 @@ export function recoverClientSocket(ctx: ConnectionContext): void {
     lifecycle.transition("Ready", (m) => app.error(m));
     if (ctx.services.isSubscriptionLoadPending()) {
       // The socket is back but subscription.json has still never loaded, so
-      // nothing is being sent; the load retry restores "Connected" on success.
+      // no live updates are subscribed (the snapshot replay below still sends
+      // the current tree); the load retry restores "Connected" on success.
       ctx.setStatus(SUBSCRIPTION_LOAD_FAILED_STATUS, false);
     } else {
       ctx.setStatus("UDP socket recovered", true);

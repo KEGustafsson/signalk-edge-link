@@ -341,7 +341,7 @@ describe("connection manager", () => {
 
     expect(app.subscriptionmanager.subscribe).not.toHaveBeenCalled();
     expect(app.setPluginError).toHaveBeenLastCalledWith(
-      "0/1 active — c1: subscription.json invalid or unreadable — nothing is being sent"
+      "0/1 active — c1: subscription.json invalid or unreadable — no live updates are subscribed"
     );
   });
 });

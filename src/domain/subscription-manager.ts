@@ -39,7 +39,7 @@ const SUBSCRIPTION_ERROR_ESCALATION_RESET_MS = 10 * 60 * 1000; // 10 minutes
 const SUBSCRIPTION_LOAD_RETRY_MS = 30000;
 /** Instance status while no subscription has ever loaded. */
 export const SUBSCRIPTION_LOAD_FAILED_STATUS =
-  "subscription.json invalid or unreadable — nothing is being sent";
+  "subscription.json invalid or unreadable — no live updates are subscribed";
 
 /** Injected dependencies for `createSubscriptionManager`. */
 export interface SubscriptionManagerDeps {
