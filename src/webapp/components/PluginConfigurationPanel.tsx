@@ -1,5 +1,5 @@
 import React from "react";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Form from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
 import { RJSFSchema, UiSchema, ValidatorType, getDefaultFormState } from "@rjsf/utils";
@@ -11,6 +11,13 @@ import {
 } from "../../shared/connection-schema";
 import { parseFlag } from "../../shared/flag";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { TokenPrompt } from "./TokenPrompt";
+import {
+  forgetStoredToken,
+  readRuntimeAuthConfig,
+  readStoredToken,
+  storeToken
+} from "../utils/authToken";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -92,6 +99,24 @@ function defaultServerConnection(name?: string): ConnectionData {
     usePathDictionary: false,
     protocolVersion: 1
   };
+}
+
+// The GET response carries the redacted form of a stored managementApiToken.
+const REDACTED_SECRET = "[redacted]";
+
+/**
+ * Rewrite the legacy values the backend accepts (normalizeServerType and the
+ * protocolVersion aliases in src/connection-config.ts) into the forms the
+ * panel's schema and mode checks understand. Without this `serverType: true`
+ * rendered as a client and `protocolVersion: "advanced"` as an unknown value.
+ */
+function normalizeLoadedConnection<T extends Record<string, unknown>>(conn: T): T {
+  const out: Record<string, unknown> = { ...conn };
+  if (out.serverType === true) out.serverType = "server";
+  else if (out.serverType === false) out.serverType = "client";
+  if (out.protocolVersion === "basic") out.protocolVersion = 1;
+  else if (out.protocolVersion === "advanced" || out.protocolVersion === 2) out.protocolVersion = 3;
+  return out as T;
 }
 
 /** Attach a stable _id to loaded connections that don't already have one. */
@@ -564,6 +589,24 @@ const css = `
   color: #5c6773;
   max-width: 560px;
 }
+.skel-btn-small { padding: 3px 10px; font-size: 0.8rem; margin-top: 6px; }
+.skel-token-note { color: #0a3622; }
+.edge-link-token-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 480px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  border: 1px solid #ffe69c;
+  border-radius: 4px;
+  background: #fff3cd;
+  color: #664d03;
+}
+.edge-link-token-prompt p { margin: 0; }
+.edge-link-token-prompt input { padding: 6px 10px; border: 1px solid #ced4da; border-radius: 4px; }
+.edge-link-token-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.edge-link-token-error { color: #58151c; }
 .skel-intro {
   font-size: 0.86rem;
   color: #5c6773;
@@ -677,6 +720,15 @@ function ConnectionCard({
     if (protocolNow < 2) {
       delete proposed.useValueDedup;
       delete proposed.useCompactDeltas;
+      // v3-only too, and the v1 form does not render them, so a stale `true`
+      // would make the connection unsaveable with no visible field to fix.
+      if (proposed.epochBoundAuth === true) {
+        proposed.epochBoundAuth = false;
+      }
+      const fleet = proposed.fleetSharing as Record<string, unknown> | undefined;
+      if (fleet && typeof fleet === "object" && fleet.enabled === true) {
+        proposed.fleetSharing = { ...fleet, enabled: false } as ConnectionData["fleetSharing"];
+      }
     }
     const { _id: _aId, ...a } = proposed;
     const { _id: _bId, ...b } = conn;
@@ -774,7 +826,15 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
+  // Set by a 401/403; shows the token form. The server's explanation is
+  // already rendered as the load or save error.
+  const [authRequired, setAuthRequired] = useState(false);
+  const [tokenNote, setTokenNote] = useState<string | null>(null);
+  const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
+  const [reloadKey, setReloadKey] = useState(0);
   const savingRef = useRef(false);
+  // Token value as loaded (redacted or ""), to tell a newly typed token apart.
+  const loadedTokenRef = useRef("");
 
   // ── Load config ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -782,7 +842,13 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       try {
         const res = await apiFetch(`${API_BASE}/plugin-config`);
         if (res.status === 401) {
+          setAuthRequired(true);
           throw new Error(MANAGEMENT_TOKEN_ERROR_MESSAGE);
+        }
+        if (res.status === 403) {
+          const message = await readErrorMessage(res, MANAGEMENT_TOKEN_ERROR_MESSAGE);
+          setAuthRequired(true);
+          throw new Error(message);
         }
         if (!res.ok) {
           // Prefer the server's own explanation. A 403 here is the fail-closed
@@ -800,17 +866,23 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         let list: ConnectionData[];
         if (Array.isArray(cfg.connections) && cfg.connections.length > 0) {
           list = cfg.connections.map((c: Omit<ConnectionData, "_id">) =>
-            withSchemaDefaults(withId(c))
+            withSchemaDefaults(withId(normalizeLoadedConnection(c)))
           );
-        } else if (cfg.serverType) {
-          list = [withSchemaDefaults(withId(cfg))];
+        } else if (
+          cfg.serverType !== undefined &&
+          cfg.serverType !== null &&
+          cfg.serverType !== ""
+        ) {
+          // `serverType: false` is a legacy client, not "no connection".
+          list = [withSchemaDefaults(withId(normalizeLoadedConnection(cfg)))];
         } else {
           list = [defaultClientConnection()];
         }
         setConnections(list);
-        setManagementApiToken(
-          typeof cfg.managementApiToken === "string" ? cfg.managementApiToken : ""
-        );
+        const loadedToken =
+          typeof cfg.managementApiToken === "string" ? cfg.managementApiToken : "";
+        loadedTokenRef.current = loadedToken;
+        setManagementApiToken(loadedToken);
         // Read the flag the way the auth guard does: a hand-written "true" or an
         // unrecognised value is enforced, so the checkbox must show it as on or
         // the next save would post false and lift the requirement.
@@ -818,6 +890,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         setRequireManagementApiToken(requireFlag === "true" || requireFlag === "invalid");
         setExpandedIndex(0);
         setIsDirty(false);
+        setLoadError(null);
+        setAuthRequired(false);
       } catch (err: unknown) {
         setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -825,11 +899,20 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
     }
     load();
-  }, []);
+  }, [reloadKey]);
+
+  function retryLoadWithToken() {
+    setHasStoredToken(true);
+    setLoading(true);
+    setReloadKey((k) => k + 1);
+  }
 
   // ── Duplicate server-port detection ─────────────────────────────────────────
-  const serverPorts = connections.filter((c) => c.serverType === "server").map((c) => c.udpPort);
-  const duplicatePortSet = new Set(serverPorts.filter((p, i) => serverPorts.indexOf(p) !== i));
+  // Memoised so handleSave's useCallback is not rebuilt on every render.
+  const duplicatePortSet = useMemo(() => {
+    const serverPorts = connections.filter((c) => c.serverType === "server").map((c) => c.udpPort);
+    return new Set(serverPorts.filter((p, i) => serverPorts.indexOf(p) !== i));
+  }, [connections]);
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   function markDirty() {
@@ -921,7 +1004,13 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         })
       });
       if (res.status === 401) {
+        setAuthRequired(true);
         throw new Error(MANAGEMENT_TOKEN_ERROR_MESSAGE);
+      }
+      if (res.status === 403) {
+        const message = await readErrorMessage(res, MANAGEMENT_TOKEN_ERROR_MESSAGE);
+        setAuthRequired(true);
+        throw new Error(message);
       }
       const body = await res.json();
       if (res.ok && body.success) {
@@ -930,6 +1019,28 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           message: body.message || "Configuration saved. Plugin restarting..."
         });
         setIsDirty(false);
+        setAuthRequired(false);
+        // The restarted plugin enforces the new token, and this browser would
+        // otherwise keep sending the old one (or none) and be locked out.
+        const newToken = managementApiToken.trim();
+        if (
+          newToken &&
+          newToken !== REDACTED_SECRET &&
+          managementApiToken !== loadedTokenRef.current
+        ) {
+          const key = readRuntimeAuthConfig().localStorageKey;
+          if (storeToken(newToken)) {
+            setHasStoredToken(true);
+            setTokenNote(
+              `The new management token was stored in this browser (localStorage key "${key}") so later requests authenticate. Use "Forget stored token" to remove it.`
+            );
+          } else {
+            setTokenNote(
+              "This browser refused to store the new management token; enter it when prompted."
+            );
+          }
+          loadedTokenRef.current = managementApiToken;
+        }
       } else {
         throw new Error(body.error || "Failed to save");
       }
@@ -948,9 +1059,17 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   if (loadError) {
     return (
       <div style={{ padding: "20px" }}>
+        <style>{css}</style>
         <div className="skel-alert skel-alert-error">
           <strong>Error loading configuration:</strong> {loadError}
         </div>
+        {authRequired && (
+          <TokenPrompt
+            idPrefix="skel-load"
+            message="Enter the management API token to load the configuration."
+            onTokenSaved={retryLoadWithToken}
+          />
+        )}
       </div>
     );
   }
@@ -1000,8 +1119,24 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           <div className="skel-field-desc">
             Shared secret to protect the management API endpoints. Strongly recommended for
             production. Can also be set via the <code>SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN</code>{" "}
-            environment variable (env var takes priority). Leave empty to allow open access.
+            environment variable (env var takes priority). Leave empty to allow open access. Saving
+            a new token also stores it in this browser so the panel keeps working after the plugin
+            restarts.
           </div>
+          {tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>}
+          {hasStoredToken && (
+            <button
+              type="button"
+              className="skel-btn skel-btn-secondary skel-btn-small"
+              onClick={() => {
+                forgetStoredToken();
+                setHasStoredToken(readStoredToken() !== "");
+                setTokenNote(null);
+              }}
+            >
+              Forget stored token
+            </button>
+          )}
         </div>
         <div className="skel-field-group">
           <label>
@@ -1041,6 +1176,18 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           )}
         </div>
       ))}
+
+      {authRequired && (
+        <TokenPrompt
+          idPrefix="skel-save"
+          message="Enter the current management API token to save."
+          onTokenSaved={() => {
+            setHasStoredToken(true);
+            setAuthRequired(false);
+            handleSave();
+          }}
+        />
+      )}
 
       <div className="skel-toolbar">
         <button className="skel-btn skel-btn-secondary" onClick={addServer}>

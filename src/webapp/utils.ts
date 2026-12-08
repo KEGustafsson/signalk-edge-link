@@ -1,5 +1,6 @@
 export const API_BASE = "/plugins/signalk-edge-link";
 export const METRICS_REFRESH_INTERVAL = 15000;
+export const CONNECTIONS_REFRESH_INTERVAL = 15000;
 export const DELTA_TIMER_MIN = 100;
 export const DELTA_TIMER_MAX = 10000;
 

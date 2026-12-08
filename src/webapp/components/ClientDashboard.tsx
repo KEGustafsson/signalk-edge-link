@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
+  ConfigLoadState,
   MetricsData,
   MonitoringData,
   CongestionData,
@@ -15,7 +16,8 @@ import {
   bondingPath,
   bondingFailoverPath
 } from "../utils";
-import { useApi, ApiError } from "../hooks/useApi";
+import { MetricsPollStatus } from "../hooks/useMetricsPolling";
+import { useApi, ApiError, readErrorMessage } from "../hooks/useApi";
 import { getTokenHelpText } from "../utils/apiFetch";
 import { MetricsCard } from "./cards/MetricsCard";
 import { NetworkQualityCard } from "./cards/NetworkQualityCard";
@@ -31,6 +33,27 @@ import { SubscriptionCard } from "./cards/SubscriptionCard";
 import { SentenceFilterCard } from "./cards/SentenceFilterCard";
 import { ConfigFileEditorCard } from "./cards/ConfigFileEditorCard";
 
+const LOADING: ConfigLoadState = { loading: true, error: null, empty: false };
+
+type ConfigFile = "delta_timer.json" | "subscription.json" | "sentence_filter.json";
+
+// Shape checks for what each card reads. The server answers `{}` for a
+// missing, unreadable or unparsable file, which the cards would otherwise
+// render as "Delta Timer:  ms" and similar.
+const isDeltaTimer = (v: unknown): v is DeltaTimerConfig =>
+  typeof (v as DeltaTimerConfig)?.deltaTimer === "number";
+const isSubscription = (v: unknown): v is SubscriptionConfig =>
+  typeof (v as SubscriptionConfig)?.context === "string" &&
+  Array.isArray((v as SubscriptionConfig)?.subscribe);
+const isSentenceFilter = (v: unknown): v is SentenceFilterConfig =>
+  Array.isArray((v as SentenceFilterConfig)?.excludedSentences);
+
+interface FileResult<T> {
+  config: T | null;
+  state: ConfigLoadState;
+  unauthorized: boolean;
+}
+
 interface Props {
   connId: string;
   metrics: MetricsData | null;
@@ -41,6 +64,7 @@ interface Props {
   onPluginConfigSaved: (cfg: Record<string, unknown>) => void;
   /** Increments on each metrics poll; re-fetches the v3 monitoring surfaces. */
   refreshTick?: number;
+  metricsPollStatus?: MetricsPollStatus;
 }
 
 export function ClientDashboard({
@@ -51,7 +75,8 @@ export function ClientDashboard({
   activeConnectionIndex,
   onNotify,
   onPluginConfigSaved,
-  refreshTick = 0
+  refreshTick = 0,
+  metricsPollStatus
 }: Props) {
   const [deltaTimer, setDeltaTimer] = useState<DeltaTimerConfig | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionConfig | null>(null);
@@ -59,33 +84,91 @@ export function ClientDashboard({
   const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
   const [congestion, setCongestion] = useState<CongestionData | null>(null);
   const [bonding, setBonding] = useState<BondingData | null>(null);
+  const [deltaTimerLoad, setDeltaTimerLoad] = useState<ConfigLoadState>(LOADING);
+  const [subscriptionLoad, setSubscriptionLoad] = useState<ConfigLoadState>(LOADING);
+  const [sentenceFilterLoad, setSentenceFilterLoad] = useState<ConfigLoadState>(LOADING);
+  const [failoverPending, setFailoverPending] = useState(false);
+  // The ref closes the gap before the disabled button re-renders: two clicks
+  // in one frame each flipped the active link.
+  const failoverPendingRef = useRef(false);
   const { request, authMessage } = useApi();
   const loadEpochRef = useRef(0);
   const v3EpochRef = useRef(0);
 
+  // Each file loads on its own: a failed GET used to be stored as null with no
+  // error, the card showed defaults, and Save then overwrote the real file.
+  const loadFile = useCallback(
+    async <T,>(file: ConfigFile, isValid: (v: unknown) => v is T): Promise<FileResult<T>> => {
+      try {
+        const res = await request(configPath(connId, file));
+        if (!res.ok) {
+          const message = await readErrorMessage(res, `HTTP ${res.status}`);
+          return {
+            config: null,
+            state: { loading: false, error: message, empty: false },
+            unauthorized: false
+          };
+        }
+        const body: unknown = await res.json();
+        return isValid(body)
+          ? {
+              config: body,
+              state: { loading: false, error: null, empty: false },
+              unauthorized: false
+            }
+          : {
+              config: null,
+              state: { loading: false, error: null, empty: true },
+              unauthorized: false
+            };
+      } catch (err: unknown) {
+        const e = err as ApiError;
+        return {
+          config: null,
+          state: { loading: false, error: e?.message || String(err), empty: false },
+          unauthorized: Boolean(e?.isUnauthorized)
+        };
+      }
+    },
+    [connId, request]
+  );
+
   const loadConfigs = useCallback(async () => {
     const epoch = ++loadEpochRef.current;
-    try {
-      const [dtRes, subRes, sfRes] = await Promise.all([
-        request(configPath(connId, "delta_timer.json")),
-        request(configPath(connId, "subscription.json")),
-        request(configPath(connId, "sentence_filter.json"))
-      ]);
-      if (epoch !== loadEpochRef.current) return;
-      setDeltaTimer(dtRes.ok ? await dtRes.json() : null);
-      setSubscription(subRes.ok ? await subRes.json() : null);
-      setSentenceFilter(sfRes.ok ? await sfRes.json() : null);
-    } catch (err: unknown) {
-      if (epoch !== loadEpochRef.current) return;
-      const e = err as ApiError;
+    setDeltaTimerLoad(LOADING);
+    setSubscriptionLoad(LOADING);
+    setSentenceFilterLoad(LOADING);
+    const [dt, sub, sf] = await Promise.all([
+      loadFile("delta_timer.json", isDeltaTimer),
+      loadFile("subscription.json", isSubscription),
+      loadFile("sentence_filter.json", isSentenceFilter)
+    ]);
+    if (epoch !== loadEpochRef.current) return;
+    setDeltaTimer(dt.config);
+    setDeltaTimerLoad(dt.state);
+    setSubscription(sub.config);
+    setSubscriptionLoad(sub.state);
+    setSentenceFilter(sf.config);
+    setSentenceFilterLoad(sf.state);
+
+    if (dt.unauthorized || sub.unauthorized || sf.unauthorized) {
+      onNotify(authMessage("loading connection configuration"), "error");
+      return;
+    }
+    const failed = (
+      [
+        ["delta_timer.json", dt.state],
+        ["subscription.json", sub.state],
+        ["sentence_filter.json", sf.state]
+      ] as Array<[string, ConfigLoadState]>
+    ).filter(([, state]) => state.error);
+    if (failed.length > 0) {
       onNotify(
-        e.isUnauthorized
-          ? authMessage("loading connection configuration")
-          : `Error loading configurations: ${e.message}`,
+        `Error loading configurations: ${failed.map(([f, st]) => `${f}: ${st.error}`).join("; ")}`,
         "error"
       );
     }
-  }, [connId, request, authMessage, onNotify]);
+  }, [loadFile, authMessage, onNotify]);
 
   useEffect(() => {
     loadConfigs();
@@ -148,6 +231,9 @@ export function ClientDashboard({
   }, [connId, metrics?.protocolVersion, refreshTick, request, authMessage, onNotify]);
 
   const handleFailover = async () => {
+    if (failoverPendingRef.current) return;
+    failoverPendingRef.current = true;
+    setFailoverPending(true);
     try {
       const res = await request(bondingFailoverPath(connId), { method: "POST" });
       if (res.ok) {
@@ -183,6 +269,9 @@ export function ClientDashboard({
         e.isUnauthorized ? authMessage("triggering failover") : `Failover failed: ${e.message}`,
         "error"
       );
+    } finally {
+      failoverPendingRef.current = false;
+      setFailoverPending(false);
     }
   };
 
@@ -200,19 +289,34 @@ export function ClientDashboard({
             connId={connId}
             config={deltaTimer}
             onNotify={onNotify}
-            onSaved={setDeltaTimer}
+            onSaved={(cfg) => {
+              setDeltaTimer(cfg);
+              setDeltaTimerLoad({ loading: false, error: null, empty: false });
+            }}
+            loadState={deltaTimerLoad}
+            onRetryLoad={loadConfigs}
           />
           <SubscriptionCard
             connId={connId}
             config={subscription}
             onNotify={onNotify}
-            onSaved={setSubscription}
+            onSaved={(cfg) => {
+              setSubscription(cfg);
+              setSubscriptionLoad({ loading: false, error: null, empty: false });
+            }}
+            loadState={subscriptionLoad}
+            onRetryLoad={loadConfigs}
           />
           <SentenceFilterCard
             connId={connId}
             config={sentenceFilter}
             onNotify={onNotify}
-            onSaved={setSentenceFilter}
+            onSaved={(cfg) => {
+              setSentenceFilter(cfg);
+              setSentenceFilterLoad({ loading: false, error: null, empty: false });
+            }}
+            loadState={sentenceFilterLoad}
+            onRetryLoad={loadConfigs}
           />
         </div>
       </section>
@@ -223,14 +327,18 @@ export function ClientDashboard({
           <p>Track transmission quality, reliability, and runtime performance.</p>
         </div>
         <div className="page-group-content">
-          <MetricsCard metrics={metrics} />
+          <MetricsCard metrics={metrics} pollStatus={metricsPollStatus} />
           {isV3 && (
             <>
               <NetworkQualityCard metrics={metrics} />
               <BandwidthCard metrics={metrics} />
               <PathAnalyticsCard metrics={metrics} />
               <CongestionControlCard data={congestion} />
-              <BondingCard data={bonding} onFailover={handleFailover} />
+              <BondingCard
+                data={bonding}
+                onFailover={handleFailover}
+                failoverPending={failoverPending}
+              />
               <FleetCard fleet={metrics?.fleet} mode="client" />
               <MonitoringAlertsCard data={monitoring} />
             </>

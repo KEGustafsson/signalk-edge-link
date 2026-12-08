@@ -9,6 +9,7 @@ import { MonitoringAlertsCard } from "./cards/MonitoringAlertsCard";
 import { ConfigFileEditorCard } from "./cards/ConfigFileEditorCard";
 import { MonitoringData } from "../types";
 import { getTokenHelpText } from "../utils/apiFetch";
+import { MetricsPollStatus } from "../hooks/useMetricsPolling";
 import { useApi, ApiError } from "../hooks/useApi";
 import { monitoringPath } from "../utils";
 
@@ -22,6 +23,7 @@ interface Props {
   onPluginConfigSaved: (cfg: Record<string, unknown>) => void;
   /** Increments on each metrics poll; re-fetches the v3 monitoring surfaces. */
   refreshTick?: number;
+  metricsPollStatus?: MetricsPollStatus;
 }
 
 export function ServerDashboard({
@@ -32,7 +34,8 @@ export function ServerDashboard({
   activeConnectionIndex,
   onNotify,
   onPluginConfigSaved,
-  refreshTick = 0
+  refreshTick = 0,
+  metricsPollStatus
 }: Props) {
   const hasV3Data = (metrics?.protocolVersion ?? 1) >= 2;
   const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
@@ -86,7 +89,7 @@ export function ServerDashboard({
           <p>Track reception quality, throughput, and runtime behavior.</p>
         </div>
         <div className="page-group-content">
-          <MetricsCard metrics={metrics} />
+          <MetricsCard metrics={metrics} pollStatus={metricsPollStatus} />
           {hasV3Data && (
             <>
               <NetworkQualityCard metrics={metrics} />

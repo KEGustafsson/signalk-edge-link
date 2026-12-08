@@ -8,6 +8,10 @@ import { ConnectionTabs } from "./components/ConnectionTabs";
 import { ServerDashboard } from "./components/ServerDashboard";
 import { ClientDashboard } from "./components/ClientDashboard";
 import { Notification } from "./components/Notification";
+import { ConfigFileEditorCard } from "./components/cards/ConfigFileEditorCard";
+import { getTokenHelpText } from "./utils/apiFetch";
+import { TokenPrompt } from "./components/TokenPrompt";
+import { onAuthRequired } from "./utils/authToken";
 
 interface NotificationState {
   message: string;
@@ -15,7 +19,39 @@ interface NotificationState {
 }
 
 export function App() {
-  const { connections, refetch: refetchConnections } = useConnections();
+  // Bumped after a token is entered: remounting the dashboard re-runs every
+  // initial fetch with the new token instead of retrying each call site.
+  const [authEpoch, setAuthEpoch] = useState(0);
+  const [authRequired, setAuthRequired] = useState(false);
+
+  useEffect(() => onAuthRequired(() => setAuthRequired(true)), []);
+
+  return (
+    <div id="app">
+      <header className="header">
+        <h1>SignalK Edge Link</h1>
+        <p className="subtitle">Configuration and runtime monitoring</p>
+      </header>
+
+      {authRequired && (
+        <div className="container">
+          <TokenPrompt
+            message="The management API rejected this browser's request (401/403)."
+            onTokenSaved={() => {
+              setAuthRequired(false);
+              setAuthEpoch((n) => n + 1);
+            }}
+          />
+        </div>
+      )}
+
+      <Dashboard key={authEpoch} />
+    </div>
+  );
+}
+
+function Dashboard() {
+  const { connections, loaded: connectionsLoaded, refetch: refetchConnections } = useConnections();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
   const [pluginConfig, setPluginConfig] = useState<Record<string, unknown> | null>(null);
@@ -36,6 +72,10 @@ export function App() {
   useEffect(() => {
     setMetrics(null);
   }, [activeId]);
+
+  const notify = useCallback((message: string, type: string) => {
+    setNotification({ message, type });
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -68,35 +108,30 @@ export function App() {
       }
     };
     load();
-  }, [request, authMessage]);
-
-  const notify = useCallback((message: string, type: string) => {
-    setNotification({ message, type });
-  }, []);
+  }, [request, authMessage, notify]);
 
   const [metricsTick, setMetricsTick] = useState(0);
-  useMetricsPolling(
+  const metricsPollStatus = useMetricsPolling(
     activeId,
     (data) => {
       setMetrics(data);
-      refetchConnections();
       // Drives the dashboards' v3 monitoring/congestion/bonding refresh so
       // those cards track the same 15s cadence as the metrics card.
       setMetricsTick((t) => t + 1);
     },
-    (message) => notify(message, "error")
+    (message) => {
+      notify(message, "error");
+      // A failing poll is often a connection that was renamed or removed;
+      // the refreshed list moves the active tab to one that exists.
+      refetchConnections();
+    }
   );
 
   const activeConnection: ConnectionInfo | undefined = connections.find((c) => c.id === activeId);
   const activeIndex = connections.findIndex((c) => c.id === activeId);
 
   return (
-    <div id="app">
-      <header className="header">
-        <h1>SignalK Edge Link</h1>
-        <p className="subtitle">Configuration and runtime monitoring</p>
-      </header>
-
+    <>
       {notification && (
         <Notification
           message={notification.message}
@@ -121,6 +156,7 @@ export function App() {
             connId={activeId}
             metrics={metrics}
             refreshTick={metricsTick}
+            metricsPollStatus={metricsPollStatus}
             pluginConfig={pluginConfig}
             pluginSchema={pluginSchema}
             activeConnectionIndex={Math.max(activeIndex, 0)}
@@ -133,16 +169,43 @@ export function App() {
             connId={activeId}
             metrics={metrics}
             refreshTick={metricsTick}
+            metricsPollStatus={metricsPollStatus}
             pluginConfig={pluginConfig}
             pluginSchema={pluginSchema}
             activeConnectionIndex={Math.max(activeIndex, 0)}
             onNotify={notify}
             onPluginConfigSaved={setPluginConfig}
           />
-        ) : (
+        ) : !connectionsLoaded ? (
           <p>Loading connections…</p>
+        ) : (
+          // `[]` means the plugin is running no connection, typically
+          // because a connection failed validation and aborted the start.
+          // The configuration editor is the way to fix that, so it stays
+          // available.
+          <section className="page-group" id="noConnectionsGroup">
+            <div className="page-group-header">
+              <h2>No running connections</h2>
+              <p>
+                The plugin reports no running connections. Check the Signal K server log for a
+                configuration error, fix it below or in the plugin configuration panel, and save.
+                This page checks again every 15 seconds.
+              </p>
+            </div>
+            <div className="page-group-content">
+              <ConfigFileEditorCard
+                pluginConfig={pluginConfig}
+                pluginSchema={pluginSchema}
+                activeConnectionIndex={0}
+                totalConnections={1}
+                tokenHelpText={getTokenHelpText()}
+                onNotify={notify}
+                onConfigSaved={setPluginConfig}
+              />
+            </div>
+          </section>
         )}
       </div>
-    </div>
+    </>
   );
 }

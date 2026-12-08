@@ -1,44 +1,8 @@
 /// <reference lib="dom" />
 
+import { AuthConfig, readRuntimeAuthConfig, readStoredToken } from "./authToken";
+
 export const MANAGEMENT_TOKEN_ERROR_MESSAGE = "Management token required/invalid.";
-
-interface AuthConfig {
-  token: string | null;
-  localStorageKey: string;
-  queryParam: string;
-  includeTokenInQuery: boolean;
-  headerMode: string;
-}
-
-declare global {
-  interface Window {
-    __EDGE_LINK_AUTH__?: Partial<AuthConfig>;
-  }
-}
-
-const DEFAULT_AUTH_CONFIG: AuthConfig = {
-  token: null,
-  localStorageKey: "signalkEdgeLinkManagementToken",
-  queryParam: "edgeLinkToken",
-  // Default to false: query-parameter tokens leak into browser history, server
-  // access logs, and Referer headers. Set includeTokenInQuery: true in
-  // window.__EDGE_LINK_AUTH__ only when you explicitly need URL-based auth.
-  includeTokenInQuery: false,
-  headerMode: "both"
-};
-
-function readRuntimeAuthConfig(): AuthConfig {
-  if (typeof window === "undefined") {
-    return DEFAULT_AUTH_CONFIG;
-  }
-
-  const runtime = window.__EDGE_LINK_AUTH__;
-  if (!runtime || typeof runtime !== "object") {
-    return DEFAULT_AUTH_CONFIG;
-  }
-
-  return { ...DEFAULT_AUTH_CONFIG, ...runtime };
-}
 
 function resolveToken(config: AuthConfig): string {
   if (config.token) {
@@ -60,14 +24,7 @@ function resolveToken(config: AuthConfig): string {
     }
   }
 
-  if (config.localStorageKey && window.localStorage) {
-    const tokenFromStorage = window.localStorage.getItem(config.localStorageKey);
-    if (tokenFromStorage) {
-      return tokenFromStorage.trim();
-    }
-  }
-
-  return "";
+  return readStoredToken(config);
 }
 
 function attachAuthHeaders(headers: Headers, token: string, headerMode: string): Headers {
@@ -110,7 +67,7 @@ export function getTokenHelpText(): string {
   const queryHint = config.includeTokenInQuery
     ? `, query parameter "${config.queryParam}" (enabled)`
     : ` (query parameter "${config.queryParam}" is disabled by default — enable with includeTokenInQuery: true, though tokens in URLs leak via history and logs)`;
-  return `The server-side token is configured in plugin settings (managementApiToken) or via the SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable. To authenticate from the browser, provide the token using window.__EDGE_LINK_AUTH__.token or localStorage key "${config.localStorageKey}"${queryHint}. Requests send ${modeText} when a token is available.`;
+  return `The server-side token is configured in plugin settings (managementApiToken) or via the SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable. To authenticate from the browser, enter the token in the prompt this page shows after a 401/403 (it is stored under localStorage key "${config.localStorageKey}"), or provide it using window.__EDGE_LINK_AUTH__.token${queryHint}. Requests send ${modeText} when a token is available.`;
 }
 
 export function apiFetch(input: string | Request, init: RequestInit = {}): Promise<Response> {

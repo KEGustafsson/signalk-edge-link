@@ -30,7 +30,8 @@ export interface BandwidthData {
   metaRateLimitedPackets?: number;
   metaBytesOutFormatted?: string;
   metaBytesInFormatted?: string;
-  history?: Array<{ rateOut: number; rateIn: number }>;
+  /** Up to 30 points, one per BANDWIDTH_HISTORY_INTERVAL_MS (5 s) on the server. */
+  history?: Array<{ rateOut: number; rateIn: number; timestamp?: number }>;
 }
 
 export interface NetworkQualityData {
@@ -173,7 +174,17 @@ export interface BondingData {
   enabled: boolean;
   mode?: string;
   activeLink?: string;
-  links?: Record<string, { status: string; rtt?: number; loss?: number }>;
+  links?: Record<
+    string,
+    {
+      status: string;
+      rtt?: number;
+      loss?: number;
+      /** Heartbeat counters (linkHealthSnapshot); 0 means the figure was never measured. */
+      heartbeatsSent?: number;
+      heartbeatResponses?: number;
+    }
+  >;
 }
 
 export interface DeltaTimerConfig {
@@ -201,3 +212,12 @@ export interface SentenceFilterConfig {
 }
 
 export type NotificationType = "success" | "warning" | "error";
+
+/** Load result for one runtime config file (delta_timer.json and friends). */
+export interface ConfigLoadState {
+  loading: boolean;
+  /** Set when the GET failed; Save stays disabled so defaults cannot overwrite the file. */
+  error: string | null;
+  /** The server answered but the file is missing, empty or not the expected shape. */
+  empty: boolean;
+}
