@@ -98,6 +98,51 @@ describe("edge-link-cli token sources", () => {
     ).rejects.toThrow("Use only one of --token and --token-file");
   });
 
+  describe("an option without a value", () => {
+    const ENV = "SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN";
+    let savedEnv;
+    beforeEach(() => {
+      savedEnv = process.env[ENV];
+      process.env[ENV] = "env-token";
+    });
+    afterEach(() => {
+      if (savedEnv === undefined) {
+        delete process.env[ENV];
+      } else {
+        process.env[ENV] = savedEnv;
+      }
+    });
+
+    test.each([
+      [["instances", "list", "--token-file"], "--token-file requires a path"],
+      [["instances", "list", "--token-file", ""], "--token-file requires a path"],
+      [["instances", "list", "--token-file="], "--token-file requires a path"],
+      [["instances", "list", "--token-file", "--format=json"], "--token-file requires a path"],
+      [["status", "--token"], "--token requires a token"],
+      [["status", "--token="], "--token requires a token"],
+      [["bonding", "status", "--token", ""], "--token requires a token"],
+      [["status", "--token", "--token-file", "/x"], "Use only one of --token and --token-file"],
+      [["status", "--token-file=/x", "--token"], "Use only one of --token and --token-file"]
+    ])("%j is a usage error, not a request", async (argv, message) => {
+      const requestJson = jest.fn();
+      const readFile = jest.fn(() => Promise.resolve("file-token"));
+      await expect(main(argv, { requestJson, readFile })).rejects.toThrow(message);
+      expect(requestJson).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
+    });
+
+    test("the environment variable is used when neither option is given", async () => {
+      const requestJson = jest.fn().mockResolvedValue([]);
+      const log = jest.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await main(["instances", "list"], { requestJson });
+      } finally {
+        log.mockRestore();
+      }
+      expect(requestJson).toHaveBeenCalledWith(BASE, "/instances", { token: "env-token" });
+    });
+  });
+
   test("help recommends the environment variable", async () => {
     const log = jest.spyOn(console, "log").mockImplementation(() => {});
     await main(["help"]);

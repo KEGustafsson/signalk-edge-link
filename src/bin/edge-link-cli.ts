@@ -135,18 +135,45 @@ interface TokenSources {
 }
 
 /**
+ * Whether `flag` is given (bare or as `flag=value`), and its operand: null when
+ * a bare flag is last or followed by another option.
+ */
+function getOption(args: string[], flag: string): { present: boolean; value: string | null } {
+  const matched = args.find((arg) => arg.startsWith(`${flag}=`));
+  if (matched !== undefined) {
+    return { present: true, value: matched.slice(flag.length + 1) };
+  }
+  const index = args.indexOf(flag);
+  if (index < 0) {
+    return { present: false, value: null };
+  }
+  const next = args[index + 1];
+  return { present: true, value: next !== undefined && !next.startsWith("--") ? next : null };
+}
+
+/**
  * Token from --token-file, --token (`-` reads stdin), then the environment
- * variable. A token file or stdin that yields nothing is an error rather than
- * a silent fall-through to an unauthenticated request.
+ * variable. Either option without a value, both options together, and a token
+ * file or stdin that yields nothing are errors rather than a silent
+ * fall-through to the environment or an unauthenticated request. The
+ * environment variable is used only when neither option is given.
  */
 async function getManagementTokenArg(
   args: string[],
   sources: TokenSources = {}
 ): Promise<string | null> {
-  const tokenFile = getArgValue(args, "--token-file", null);
-  const rawToken = getArgValue(args, "--token", null);
-  if (tokenFile !== null && rawToken !== null) {
+  const tokenFileOpt = getOption(args, "--token-file");
+  const tokenOpt = getOption(args, "--token");
+  if (tokenFileOpt.present && tokenOpt.present) {
     throw new Error("Use only one of --token and --token-file");
+  }
+  const tokenFile = tokenFileOpt.value?.trim() ? tokenFileOpt.value : null;
+  if (tokenFileOpt.present && tokenFile === null) {
+    throw new Error("--token-file requires a path");
+  }
+  const rawToken = tokenOpt.value;
+  if (tokenOpt.present && rawToken !== "-" && normalizeToken(rawToken) === null) {
+    throw new Error("--token requires a token (or - to read it from standard input)");
   }
 
   if (tokenFile !== null) {

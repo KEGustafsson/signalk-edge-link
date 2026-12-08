@@ -72,7 +72,7 @@ window.__EDGE_LINK_AUTH__ = {
 | `--token -`            | Read the token from standard input                          |
 | `--format=json\|table` | `json` (list/show/status commands)                          |
 
-Prefer the `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` environment variable or `--token-file`: a token passed as `--token=<token>` is visible to other local users in the process list and stays in shell history. `--token` and `--token-file` cannot be combined, and an empty token file or empty standard input is an error. The `<id>` of `instances show|update|delete` is the first argument that is not an option or an option's value, so options may come before or after it.
+Prefer the `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` environment variable or `--token-file`: a token passed as `--token=<token>` is visible to other local users in the process list and stays in shell history. `--token` and `--token-file` cannot be combined, and either option without a value, an empty token file or empty standard input is an error; the environment variable is read only when neither option is given. The `<id>` of `instances show|update|delete` is the first argument that is not an option or an option's value, so options may come before or after it.
 
 The CLI sends the token in both `X-Edge-Link-Token` and `Authorization: Bearer`, and warns on stderr when sending it over `http://` to a non-local host.
 
