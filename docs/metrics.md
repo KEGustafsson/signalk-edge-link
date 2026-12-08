@@ -106,6 +106,8 @@ Alerts fire when a value reaches the threshold (`>=`).
 
 Other fields: `activeLink`, `dataSource` (`local`, or `remote-client` when a server uses client telemetry received within the last 15 s), and on a server `lastRemoteUpdate`. `/network-metrics` adds `timestamp`.
 
+On a server with several clients, the client-reported fields (`rtt`, `jitter`, `packetLoss`, `retransmissions`, `queueDepth`, `retransmitRate`, `activeLink`) describe one client: the first client that completed a HELLO and reported telemetry, kept until it has reported nothing for 15 s, after which the next reporting client takes over. Telemetry from the other clients is not mixed in. The server pipeline's `getMetrics()` names that client in `telemetryOwner` (its `address:port` session key) and lists every client's own values under `sessions[].remoteTelemetry`, with `clientId` and `instanceId`.
+
 A server with no client telemetry from the last 15 s (`dataSource: local`) omits `queueDepth` from JSON, but Prometheus still reports `signalk_edge_link_queue_depth 0` (and `signalk_edge_link_retransmissions_total 0`). On a server, 0 in those series does not show that the client's queue is empty; check `dataSource` in `/network-metrics`. When telemetry returns, the retransmissions series jumps back to the client's cumulative count, which `rate()` and `increase()` read as new retransmissions; compute rates from the client's own series.
 
 | linkQuality | Status    | Implication                                         |
