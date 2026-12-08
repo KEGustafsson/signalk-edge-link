@@ -183,10 +183,11 @@ interface RegistryContext {
   evictions: number;
   lastLoggedRegistrySize: number;
   /**
-   * Last structured `source` seen per (client, `$source`). Senders send the
-   * `source` object once per (context, `$source`) and omit it while it is
-   * unchanged; without this the omitted updates would turn the record's label
-   * into `legacy:<$source>`. Insertion-ordered LRU bounded like `records`.
+   * Last structured `source` seen per (client, context, `$source`), the key
+   * the sender omits it by: senders send the `source` object once per
+   * (context, `$source`) and omit it while it is unchanged; without this the
+   * omitted updates would turn the record's label into `legacy:<$source>`.
+   * Insertion-ordered LRU bounded like `records`.
    */
   lastSources: Map<string, Record<string, unknown>>;
 }
@@ -196,13 +197,14 @@ interface RegistryContext {
 function withRememberedSource(
   ctx: RegistryContext,
   update: DeltaUpdate,
+  context: string,
   sourceClientInstanceId: string
 ): DeltaUpdate {
   const sourceRef = normalizeText(update.$source);
   if (!sourceRef) {
     return update;
   }
-  const key = `${sourceClientInstanceId}\u0000${sourceRef}`;
+  const key = `${sourceClientInstanceId}\u0000${context}\u0000${sourceRef}`;
   const { lastSources } = ctx;
   if (update.source && typeof update.source === "object") {
     lastSources.delete(key);
@@ -331,10 +333,11 @@ function mergeExistingRecord(
 function upsertSingleUpdate(
   ctx: RegistryContext,
   incoming: DeltaUpdate,
+  context: string,
   sourceClientInstanceId: string
 ): void {
   const { records, metrics } = ctx;
-  const update = withRememberedSource(ctx, incoming, sourceClientInstanceId);
+  const update = withRememberedSource(ctx, incoming, context, sourceClientInstanceId);
   const identity = toCanonicalIdentity(update, sourceClientInstanceId);
   if (!identity) {
     metrics.missingIdentity++;
@@ -392,11 +395,14 @@ function upsertFromDelta(ctx: RegistryContext, delta: Delta, sourceClientInstanc
     return;
   }
 
+  // The sender omits a repeated source per (context, `$source`); see
+  // codec/source-elision.ts.
+  const context = typeof delta.context === "string" ? delta.context : "";
   for (const update of delta.updates) {
     if (!update || typeof update !== "object") {
       continue;
     }
-    upsertSingleUpdate(ctx, update, sourceClientInstanceId);
+    upsertSingleUpdate(ctx, update, context, sourceClientInstanceId);
   }
 
   evictStaleAndOverflow(ctx, Date.now());

@@ -131,6 +131,33 @@ describe("source replication registry", () => {
     expect(registry.getMetrics().conflicts).toBeGreaterThan(0);
   });
 
+  test("an omitted source is taken from the same context, not another one", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const nmea = (sentence) => ({ label: "gps", type: "NMEA0183", talker: "GP", sentence });
+    const send = (context, ts, source) =>
+      registry.upsertFromDelta(
+        {
+          context,
+          updates: [
+            {
+              timestamp: ts,
+              $source: "gps.GP",
+              ...(source ? { source } : {}),
+              values: [{ path: "navigation.speedOverGround", value: 1 }]
+            }
+          ]
+        },
+        "client-a"
+      );
+
+    send("vessels.self", "2026-04-27T00:00:00.000Z", nmea("RMC"));
+    send("vessels.urn:mrn:imo:mmsi:230000002", "2026-04-27T00:00:01.000Z", nmea("GGA"));
+    send("vessels.self", "2026-04-27T00:00:02.000Z", undefined);
+
+    const [record] = registry.snapshot().sources;
+    expect(record.raw.source).toEqual(nmea("RMC"));
+  });
+
   test("uses source update timestamp precedence when merging identity upgrades", () => {
     const registry = createSourceRegistry({ debug: jest.fn() });
     registry.upsertFromDelta(

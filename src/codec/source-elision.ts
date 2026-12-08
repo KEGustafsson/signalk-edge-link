@@ -9,7 +9,8 @@
  * (61 of 155 for a typical NMEA 2000 delta). It is sent once per
  * (context, `$source`), again whenever it changes, every
  * SOURCE_RESEND_INTERVAL_MS, and after a reset, and omitted otherwise. The
- * receiver's source registry remembers the last one per (client, `$source`).
+ * receiver's source registry remembers the last one per (client, context,
+ * `$source`).
  *
  * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
  * their `source`: the receiver derives the dispatch key from it in that case.
