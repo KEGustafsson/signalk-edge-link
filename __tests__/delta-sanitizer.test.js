@@ -148,6 +148,27 @@ describe("sanitizeDeltaForSignalK value bounds", () => {
     ]);
   });
 
+  test("normalizing non-finite numbers keeps non-plain objects as they are", () => {
+    const when = new Date("2026-01-02T03:04:05.000Z");
+    const out = sanitizeDeltaForSignalK(
+      deltaWith([
+        {
+          path: "a.o",
+          value: { when, x: NaN, nested: Object.assign(Object.create(null), { y: Infinity }) }
+        }
+      ])
+    );
+    const value = out.updates[0].values[0].value;
+    expect(value.when).toBe(when);
+    expect(value.x).toBeNull();
+    expect(value.nested).toEqual({ y: null });
+    expect(JSON.parse(JSON.stringify(value))).toEqual({
+      when: "2026-01-02T03:04:05.000Z",
+      x: null,
+      nested: { y: null }
+    });
+  });
+
   test("drops values JSON cannot carry", () => {
     expect(
       sanitizeDeltaForSignalK(

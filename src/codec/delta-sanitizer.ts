@@ -223,8 +223,16 @@ function checkContainer(value: object, depth: number, budget: WalkBudget): Value
   return result;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isObject(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 /** Replace NaN/±Infinity with null, the way JSON.stringify encodes them, so a
- *  msgpack link delivers the same value a JSON link does. */
+ *  msgpack link delivers the same value a JSON link does. Only arrays and
+ *  plain objects are rebuilt; any other object (a Date, a class instance) is
+ *  returned as is, so it encodes the same as on the path that skips this. */
 function normalizeNonFinite(value: unknown): unknown {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : null;
@@ -232,7 +240,7 @@ function normalizeNonFinite(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(normalizeNonFinite);
   }
-  if (isObject(value)) {
+  if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
       out[key] = normalizeNonFinite(value[key]);
