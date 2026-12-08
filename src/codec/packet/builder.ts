@@ -344,15 +344,23 @@ export class PacketBuilder {
     );
   }
 
-  /** Build a FLEET_ACK control packet (client → server). */
+  /**
+   * Build a FLEET_ACK control packet (client → server). `received`, when
+   * given, is appended as bytes 8..11: bit i set means sequence
+   * cumulativeSeq + 1 + i was received (protocol-v3-spec §15.5).
+   */
   buildFleetAckPacket(
     stream: number,
     cumulativeSeq: number,
-    options: { secretKey?: string; protocolVersion?: number } = {}
+    options: { secretKey?: string; protocolVersion?: number; received?: number } = {}
   ): Buffer {
-    const payload = Buffer.alloc(8);
+    const hasReceived = options.received !== undefined;
+    const payload = Buffer.alloc(hasReceived ? 12 : 8);
     payload.writeUInt32BE(stream >>> 0, 0);
     payload.writeUInt32BE(cumulativeSeq >>> 0, 4);
+    if (hasReceived) {
+      payload.writeUInt32BE(options.received! >>> 0, 8);
+    }
     return this._buildPacket(PacketType.FLEET_ACK, payload, {}, options);
   }
 

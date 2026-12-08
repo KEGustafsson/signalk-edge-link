@@ -221,7 +221,11 @@ function sendAck(ctx: ClientContext): void {
   }
   const cumulative = (fleet.tracker.expectedSeq - 1) >>> 0;
   fleet.lastAckSentAt = Date.now();
-  const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, cumulative);
+  // The bitmap lets the server skip timeout retransmits of packets that
+  // arrived behind a gap; older servers read only the first 8 bytes.
+  const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, cumulative, {
+    received: fleet.tracker.selectiveAckBitmap()
+  });
   ensureFleetMetrics(ctx.metricsApi.metrics).acksSent++;
   sendFleetControl(ctx, packet).catch((err: unknown) => {
     ctx.app.debug(
