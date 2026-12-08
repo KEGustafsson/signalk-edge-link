@@ -10,7 +10,6 @@
  */
 
 import { isIP } from "net";
-import { lookup } from "dns";
 import { PacketType } from "../../../codec/packet-codec";
 import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
@@ -19,30 +18,18 @@ import { confirmHelloAcknowledged } from "./lifecycle";
 import { handleHelloAck, handleFleetData } from "./fleet";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
+import {
+  normalizeAddress,
+  refreshHostResolution,
+  resolvedHostAddresses
+} from "../../udp-socket-manager";
 
-/**
- * Hostname -> the addresses it resolves to.
- *
- * A configured `udpAddress` may be a hostname, but `rinfo.address` is always a
- * literal address, so the two can never compare equal as strings. Resolving
- * closes that gap. Module-level because DNS results are not instance-specific.
- */
-const resolvedPeerHosts = new Map<string, Set<string>>();
-/** Hostnames with a lookup in flight, so the packet path issues one at a time. */
-const pendingHostLookups = new Set<string>();
-/**
- * When each hostname was last looked up, successfully or not.
- *
- * Without this, a name that fails to resolve is in neither the resolved nor the
- * pending set, so every inbound control packet would start another lookup — a
- * DNS flood at packet rate, triggered precisely by a misconfiguration. It also
- * bounds how long a stale success is trusted after the peer's address changes.
- */
-const hostLookupAttemptedAt = new Map<string, number>();
+// A configured `udpAddress` may be a hostname, but `rinfo.address` is always a
+// literal address, so the two can never compare equal as strings. The resolver
+// in udp-socket-manager, shared with the send path, closes that gap.
+
 /** When each hostname was FIRST asked for, to bound the startup grace below. */
 const hostFirstSeenAt = new Map<string, number>();
-/** Re-resolve at most this often per hostname. */
-const HOST_LOOKUP_INTERVAL_MS = 60_000;
 /**
  * How long a not-yet-resolved hostname is given the benefit of the doubt.
  *
@@ -52,44 +39,16 @@ const HOST_LOOKUP_INTERVAL_MS = 60_000;
  * means a name that never resolves accepts control packets from ANY source
  * forever, which is the validation switched off rather than relaxed.
  *
- * Failing closed after the grace costs nothing real: `dgram.send` resolves the
- * same name, so a peer whose hostname cannot be resolved is unreachable in the
- * send direction too. The link is already down; refusing spoofed control
- * packets does not make it more so.
+ * Failing closed after the grace costs nothing real: a peer whose hostname
+ * cannot be resolved is unreachable in the send direction too. The link is
+ * already down; refusing spoofed control packets does not make it more so.
  */
 const HOST_RESOLVE_GRACE_MS = 30_000;
 
-/**
- * Canonical form for comparing two addresses.
- *
- * A socket bound to IPv6 reports an IPv4 peer as `::ffff:192.0.2.1`, which does
- * not equal the `192.0.2.1` an operator configured.
- */
-function normalizeAddress(address: string): string {
-  const lower = address.toLowerCase();
-  return lower.startsWith("::ffff:") ? lower.slice("::ffff:".length) : lower;
-}
-
 /** Resolve a configured hostname in the background and cache every address. */
 function ensureHostResolved(ctx: ClientContext, host: string): void {
-  if (pendingHostLookups.has(host)) {
-    return;
-  }
-  const lastAttempt = hostLookupAttemptedAt.get(host);
-  if (lastAttempt !== undefined && Date.now() - lastAttempt < HOST_LOOKUP_INTERVAL_MS) {
-    return;
-  }
-  pendingHostLookups.add(host);
-  hostLookupAttemptedAt.set(host, Date.now());
-  lookup(host, { all: true }, (err, addresses) => {
-    pendingHostLookups.delete(host);
-    if (err || !Array.isArray(addresses) || addresses.length === 0) {
-      ctx.app.debug(
-        `Could not resolve configured peer ${host}: ${err ? err.message : "no result"}`
-      );
-      return;
-    }
-    resolvedPeerHosts.set(host, new Set(addresses.map((a) => normalizeAddress(a.address))));
+  refreshHostResolution(host, (message) => {
+    ctx.app.debug(`Could not resolve configured peer ${host}: ${message}`);
   });
 }
 
@@ -182,7 +141,7 @@ function isExpectedPeer(ctx: ClientContext, rinfo: dgram.RemoteInfo): boolean {
     // dropping every ACK exactly as the original string comparison did.
     ensureHostResolved(ctx, candidate);
 
-    const resolved = resolvedPeerHosts.get(candidate);
+    const resolved = resolvedHostAddresses(candidate);
     if (!resolved) {
       if (now - (hostFirstSeenAt.get(candidate) ?? now) < HOST_RESOLVE_GRACE_MS) {
         withinResolveGrace = true;
@@ -205,12 +164,43 @@ function isExpectedPeer(ctx: ClientContext, rinfo: dgram.RemoteInfo): boolean {
   return withinResolveGrace;
 }
 
+/**
+ * With bonding, only the active link's socket sends DATA and HELLO. A packet
+ * on the standby link (or the plain socket) comes from a session that link
+ * left behind and says nothing about the active one.
+ */
+function arrivedOnActiveLink(ctx: ClientContext, linkName: string | undefined): boolean {
+  const manager = ctx.mut.bondingManager;
+  return manager ? linkName === manager.getActiveLinkName() : true;
+}
+
+/**
+ * Retransmit and recovery destination. Never derived from the packet source:
+ * retransmits and recovery drains go to the configured peer (or the active
+ * bonding link), which `udpSendAsync` resolves.
+ */
+function configuredPeer(
+  ctx: ClientContext,
+  rinfo: dgram.RemoteInfo
+): { address: string; port: number } {
+  const options = ctx.state.options;
+  return {
+    address: options?.udpAddress ?? rinfo.address,
+    port: options?.udpPort ?? rinfo.port
+  };
+}
+
+/**
+ * `linkName` names the bonding link the packet arrived on; undefined for the
+ * plain client socket.
+ */
 export async function handleControlPacket(
   ctx: ClientContext,
   msg: Buffer,
-  rinfo: dgram.RemoteInfo
+  rinfo: dgram.RemoteInfo,
+  linkName?: string
 ): Promise<void> {
-  const { app, metricsApi, packetParser, mut, state } = ctx;
+  const { app, metricsApi, packetParser, mut } = ctx;
   const { metrics } = metricsApi;
   try {
     if (!packetParser.isV2Packet(msg)) {
@@ -228,18 +218,24 @@ export async function handleControlPacket(
     // learned it from our HELLO), so verification uses our own epoch.
     const parsed = packetParser.parseHeader(msg, { epoch: ctx.connectionEpoch });
 
-    // Any authenticated control packet proves the server has a session bound to
-    // this source port, which is what HELLO establishes.
-    confirmHelloAcknowledged(ctx);
+    const onActiveLink = arrivedOnActiveLink(ctx, linkName);
 
-    // Never derive a send destination from the packet source: retransmits and
-    // recovery drains go to the configured peer (or the active bonding link),
-    // which `udpSendAsync` resolves.
-    const peerAddress = state.options?.udpAddress ?? rinfo.address;
-    const peerPort = state.options?.udpPort ?? rinfo.port;
+    // Any authenticated control packet on the active link proves the server
+    // has a session bound to this source port, which is what HELLO
+    // establishes.
+    if (onActiveLink) {
+      confirmHelloAcknowledged(ctx);
+    }
+
+    const { address: peerAddress, port: peerPort } = configuredPeer(ctx, rinfo);
 
     if (parsed.type === PacketType.ACK) {
-      receiveACK(ctx, parsed, { address: peerAddress, port: peerPort } as dgram.RemoteInfo);
+      receiveACK(
+        ctx,
+        parsed,
+        { address: peerAddress, port: peerPort } as dgram.RemoteInfo,
+        onActiveLink
+      );
     } else if (parsed.type === PacketType.NAK) {
       await receiveNAK(ctx, parsed, peerAddress, peerPort);
     } else if (parsed.type === PacketType.META_REQUEST) {

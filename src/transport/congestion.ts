@@ -48,6 +48,7 @@ export class CongestionControl {
   private maxAdjustment: number;
   private currentDeltaTimer: number;
   private nominalDeltaTimer: number;
+  /** performance.now() ms of the last adjustment; immune to wall-clock steps. */
   private lastAdjustment: number;
   private avgRTT: number;
   private avgLoss: number;
@@ -76,7 +77,7 @@ export class CongestionControl {
 
     this.currentDeltaTimer = config.initialDeltaTimer ?? 1000;
     this.nominalDeltaTimer = config.nominalDeltaTimer ?? this.currentDeltaTimer;
-    this.lastAdjustment = Date.now();
+    this.lastAdjustment = performance.now();
 
     // Exponential moving average state
     this.avgRTT = 0;
@@ -122,7 +123,7 @@ export class CongestionControl {
     if (!this.hasRTTSample && !this.hasLossSample) {
       return false;
     }
-    return Date.now() - this.lastAdjustment >= this.adjustInterval;
+    return performance.now() - this.lastAdjustment >= this.adjustInterval;
   }
 
   /**
@@ -198,7 +199,7 @@ export class CongestionControl {
     newTimer = Math.max(this.minDeltaTimer, Math.min(this.maxDeltaTimer, newTimer));
 
     this.currentDeltaTimer = Math.round(newTimer);
-    this.lastAdjustment = Date.now();
+    this.lastAdjustment = performance.now();
 
     return this.currentDeltaTimer;
   }
@@ -255,7 +256,7 @@ export class CongestionControl {
    */
   enableAutoMode(): void {
     this._manualMode = false;
-    this.lastAdjustment = Date.now();
+    this.lastAdjustment = performance.now();
   }
 
   /**

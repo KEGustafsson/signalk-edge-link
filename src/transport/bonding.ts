@@ -66,10 +66,16 @@ export class BondingManager {
   private links: { primary: LinkState; backup: LinkState };
   private activeLink: string;
   failoverThresholds: FailoverThresholds;
+  /** Wall-clock time of the last failover, published by getState(). */
   private lastFailoverTime: number;
-  // Timestamp primary last became active (startup or last failback). Used to
-  // enforce a minimum dwell before a *soft* (degradation-driven) failover so a
-  // marginal primary cannot flap primary<->backup every health-check tick.
+  // Interval bookkeeping below uses performance.now(): with Date.now() one NTP
+  // step expired every pending heartbeat and marked both links down.
+  /** performance.now() of the last failover, for the failback delay. */
+  private lastFailoverMono: number;
+  // performance.now() primary last became active (startup or last failback).
+  // Used to enforce a minimum dwell before a *soft* (degradation-driven)
+  // failover so a marginal primary cannot flap primary<->backup every
+  // health-check tick.
   private lastFailbackTime: number;
   private healthCheckTimer: ReturnType<typeof setInterval> | null;
   private _initialized: boolean;
@@ -128,6 +134,7 @@ export class BondingManager {
     };
 
     this.lastFailoverTime = 0;
+    this.lastFailoverMono = 0;
     this.lastFailbackTime = 0;
     this.healthCheckTimer = null;
     this._initialized = false;
@@ -178,7 +185,7 @@ export class BondingManager {
     // degradation-driven failover on time-since-primary-active, so leaving this
     // at 0 would let the very first noisy RTT/loss sample flap off the primary.
     // A hard primary failure (no heartbeat responses) still fails over instantly.
-    this.lastFailbackTime = Date.now();
+    this.lastFailbackTime = performance.now();
 
     this._initialized = true;
 
@@ -242,7 +249,7 @@ export class BondingManager {
     // When a secretKey is configured, a truncated HMAC-SHA256 tag is appended
     // after the fixed 12-byte header so the server can reject forged probes.
     const seq = link.heartbeatSeq++;
-    const timestamp = Date.now();
+    const timestamp = performance.now();
     const probe = buildHeartbeatProbe(seq, this.secretKey, this.stretchAsciiKey);
 
     link.pendingHeartbeats.set(seq, timestamp);
@@ -326,7 +333,7 @@ export class BondingManager {
       return;
     }
 
-    this._recordHeartbeatRtt(name, link, seq, Date.now() - sendTime);
+    this._recordHeartbeatRtt(name, link, seq, performance.now() - sendTime);
   }
 
   /**
@@ -337,7 +344,7 @@ export class BondingManager {
   private _recordHeartbeatRtt(name: string, link: LinkState, seq: number, rtt: number): void {
     link.pendingHeartbeats.delete(seq);
     link.heartbeatResponses++;
-    link.lastHeartbeatResponse = Date.now();
+    link.lastHeartbeatResponse = performance.now();
     link.lossSamples.push(true);
 
     // Track RTT sample
@@ -443,8 +450,8 @@ export class BondingManager {
       backup: this.links.backup.health,
       thresholds: this.failoverThresholds,
       lastFailbackTime: this.lastFailbackTime,
-      lastFailoverTime: this.lastFailoverTime,
-      now: Date.now(),
+      lastFailoverTime: this.lastFailoverMono,
+      now: performance.now(),
       downStatus: LinkStatus.DOWN
     };
   }
@@ -464,6 +471,7 @@ export class BondingManager {
       this.links.primary.health.status === LinkStatus.DOWN ? LinkStatus.DOWN : LinkStatus.STANDBY;
     this.links.backup.health.status = LinkStatus.ACTIVE;
     this.lastFailoverTime = Date.now();
+    this.lastFailoverMono = performance.now();
 
     // Emit Signal K notification
     this._emitFailoverNotification("primary", "backup");
@@ -486,7 +494,7 @@ export class BondingManager {
     this.activeLink = "primary";
     this.links.primary.health.status = LinkStatus.ACTIVE;
     this.links.backup.health.status = LinkStatus.STANDBY;
-    this.lastFailbackTime = Date.now();
+    this.lastFailbackTime = performance.now();
 
     // Emit Signal K notification
     this._emitFailoverNotification("backup", "primary");

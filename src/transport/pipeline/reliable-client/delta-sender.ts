@@ -242,7 +242,7 @@ async function buildDataPacket(
   return { seq, packet };
 }
 
-/** Post-send bookkeeping: monitoring, retransmit queue, loss window, batching. */
+/** Post-send bookkeeping: monitoring, byte counters, queue pruning, batching. */
 function recordDataSend(
   ctx: ClientContext,
   seq: number,
@@ -255,14 +255,13 @@ function recordDataSend(
   const { metrics } = metricsApi;
 
   recordSentDataPacket(ctx, packet, udpAddress, udpPort);
+  metrics.bandwidth.bytesOut += packet.length;
+  metrics.bandwidth.packetsOut++;
 
   // The queue entry is added before the send (see sendDelta) so a failed send
   // stays recoverable; here we only maintain depth and age-pruning.
   metrics.queueDepth = retransmitQueue.getSize();
   pruneRetransmitQueue(ctx, "send");
-
-  // Record clean send in loss window
-  ctx.lossWindow.push(false);
 
   updateSmartBatch(ctx, packet.length, sentCount);
 
@@ -270,27 +269,21 @@ function recordDataSend(
 }
 
 /**
- * Compress, encrypt, wrap in v2 packet, and send delta data via UDP.
- * Pipeline: Serialize → Compress → Encrypt → PacketBuild → Send → Store in retransmit queue
+ * Process, serialize and build the DATA packet. Errors here happen before the
+ * packet is queued, so they reset the dedup/throttle baselines and rethrow for
+ * the batcher to retry.
  */
-export async function sendDelta(
+async function prepareDataPacket(
   ctx: ClientContext,
   delta: Delta | Delta[],
-  secretKey: string,
-  udpAddress: string,
-  udpPort: number
-): Promise<void> {
-  const { app, state, metricsApi } = ctx;
+  secretKey: string
+): Promise<{ seq: number; packet: Buffer; sentCount: number } | null> {
+  const { state, metricsApi } = ctx;
   const { metrics, trackPathStats } = metricsApi;
   try {
-    if (!state.options) {
-      app.debug("sendDelta called but plugin is stopped, ignoring");
-      return;
-    }
-
     const prepared = prepareDeltaPayload(ctx, delta);
-    if (prepared === null) {
-      return;
+    if (prepared === null || !state.options) {
+      return null;
     }
     const { processed: processedDelta, deduped: dedupedDelta } = prepared;
 
@@ -309,28 +302,61 @@ export async function sendDelta(
     recordPathLatencies(ctx, dedupedDelta);
 
     const { seq, packet } = await buildDataPacket(ctx, processedDelta, serialized, secretKey);
-
-    metrics.bandwidth.bytesOut += packet.length;
-    metrics.bandwidth.packetsOut++;
-
-    // Enqueue BEFORE sending. `buildDataPacket` has already consumed the
-    // sequence number, so if the send throws (EMSGSIZE, ENOBUFS after retries,
-    // socket closed mid-send, send timeout) and we enqueued afterwards, the
-    // packet would be neither sent nor recoverable: the server sees a gap it
-    // NAKs forever and the client cannot answer, freezing the cumulative ACK.
-    // Queued-then-failed is recoverable — the next NAK retransmits it.
-    ctx.retransmitQueue.add(seq, packet);
-    metrics.queueDepth = ctx.retransmitQueue.getSize();
-
-    await udpSendAsync(ctx, packet, udpAddress, udpPort);
-    metrics.deltasSent++;
-    const sentAt = Date.now();
-
-    recordDataSend(ctx, seq, packet, udpAddress, udpPort, sentItems.length);
-
-    state.lastPacketTime = sentAt;
+    return { seq, packet, sentCount: sentItems.length };
   } catch (error: unknown) {
     reportSendDeltaError(ctx, error);
     throw error;
   }
+}
+
+/**
+ * Compress, encrypt, wrap in v2 packet, and send delta data via UDP.
+ * Pipeline: Serialize → Compress → Encrypt → PacketBuild → Store in retransmit queue → Send
+ */
+export async function sendDelta(
+  ctx: ClientContext,
+  delta: Delta | Delta[],
+  secretKey: string,
+  udpAddress: string,
+  udpPort: number
+): Promise<void> {
+  const { app, state, metricsApi } = ctx;
+  const { metrics } = metricsApi;
+  if (!state.options) {
+    app.debug("sendDelta called but plugin is stopped, ignoring");
+    return;
+  }
+
+  const built = await prepareDataPacket(ctx, delta, secretKey);
+  if (built === null) {
+    return;
+  }
+  const { seq, packet, sentCount } = built;
+
+  // Enqueue BEFORE sending. `buildDataPacket` has already consumed the
+  // sequence number, so if the send throws (EMSGSIZE, ENOBUFS after retries,
+  // socket closed mid-send, send timeout) and we enqueued afterwards, the
+  // packet would be neither sent nor recoverable: the server sees a gap it
+  // NAKs forever and the client cannot answer, freezing the cumulative ACK.
+  // Queued-then-failed is recoverable — the next NAK retransmits it.
+  ctx.retransmitQueue.add(seq, packet);
+  metrics.queueDepth = ctx.retransmitQueue.getSize();
+  // The deltas now belong to the queue, which retransmits or reports them.
+  metrics.deltasSent++;
+  // One `false` per DATA packet: the denominator of calculatePacketLoss.
+  ctx.lossWindow.push(false);
+
+  try {
+    await udpSendAsync(ctx, packet, udpAddress, udpPort);
+  } catch (error: unknown) {
+    // Not rethrown: the batcher would resend these deltas under a new
+    // sequence while this copy stays queued, and the server would later
+    // deliver both. NAK and recovery-burst retransmits recover this one.
+    const msg = error instanceof Error ? error.message : String(error);
+    app.error(`v2 DATA seq=${seq} send failed, left queued for retransmit: ${msg}`);
+    return;
+  }
+
+  recordDataSend(ctx, seq, packet, udpAddress, udpPort, sentCount);
+  state.lastPacketTime = Date.now();
 }

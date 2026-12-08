@@ -92,7 +92,7 @@ Each table gives the JSON field (from `GET /metrics` unless stated) and the matc
 | ---------------- | --------------------------------------- | ----- | ------------- | -------- | -------- | ----------------------------------------------------------------------------- |
 | `rtt`            | `signalk_edge_link_rtt_milliseconds`    | ms    | 10–200 ms     | ≥ 300 ms | ≥ 800 ms | RTT from ACKs of DATA that was not retransmitted                              |
 | `jitter`         | `signalk_edge_link_jitter_milliseconds` | ms    | 0–50 ms       | ≥ 100 ms | ≥ 300 ms | RTT variance (standard deviation)                                             |
-| `packetLoss`     | `signalk_edge_link_packet_loss_rate`    | ratio | 0–0.02        | ≥ 0.03   | ≥ 0.10   | Loss-event estimate over a recent window ([below](#loss-and-retransmit-rate)) |
+| `packetLoss`     | `signalk_edge_link_packet_loss_rate`    | ratio | 0–0.02        | ≥ 0.03   | ≥ 0.10   | Lost / sent packets over a recent window ([below](#loss-and-retransmit-rate)) |
 | `retransmitRate` | `signalk_edge_link_retransmit_rate`     | ratio | 0–0.02        | ≥ 0.05   | ≥ 0.15   | Retransmissions per sent packet ([below](#loss-and-retransmit-rate))          |
 | `queueDepth`     | `signalk_edge_link_queue_depth`         | count | 0–20          | ≥ 100    | ≥ 500    | Sent packets not yet acknowledged, kept for possible retransmission           |
 | `linkQuality`    | `signalk_edge_link_link_quality_score`  | 0–100 | 85–100        | < 70     | < 50     | Composite of RTT, jitter, loss and retransmit rate                            |
@@ -101,7 +101,7 @@ Alerts fire when a value reaches the threshold (`>=`).
 
 ### Loss and retransmit rate
 
-- `packetLoss` is a loss-event estimate, not a fraction of packets lost. The client keeps a window of the last 50 samples: one per sent packet, and one per NAK or retransmit burst however many packets the burst resends.
+- `packetLoss` on a client is lost packets divided by DATA packets sent, over a window of the last 50 samples, capped at `1`. A sent packet adds one sample; a lost packet adds one more when it is retransmitted for the first time (by NAK or recovery burst) or, never retransmitted, expires or is evicted from the retransmit queue unacknowledged. A packet NAKed repeatedly counts once. During a total blackout the loss shows once queued packets start to expire (`retransmitMinAge`, default 10 s, at the earliest).
 - `retransmitRate` is computed two ways. On a client, `GET /metrics`, `/network-metrics` and Prometheus report the lifetime ratio, `retransmissions / packetsOut`. A server with fresh client telemetry reports the client's latest-interval ratio instead, capped at `1`, so the server and client values are not the same quantity. Alerts and the Signal K `networking.edgeLink.retransmitRate` path use the ratio over the latest publishing interval; an interval with retransmissions but no new packets reports `0`. An alert can fire while the API value is still below the threshold.
 
 Other fields: `activeLink`, `dataSource` (`local`, or `remote-client` when a server uses client telemetry received within the last 15 s), and on a server `lastRemoteUpdate`. `/network-metrics` adds `timestamp`.

@@ -38,6 +38,8 @@ import type { FleetClientRuntime } from "./fleet";
 
 /** Reliability tuning derived once from `state.options.reliability`. */
 export interface ReliabilitySettings {
+  /** Server NAK repeat interval; floor of the client's retransmit spacing. */
+  nakTimeout: number;
   retransmitMaxAge: number;
   retransmitMinAge: number;
   retransmitRttMultiplier: number;
@@ -65,6 +67,7 @@ export interface ClientMutableState {
   metaEnvelopeSeq: number;
   sourceEnvelopeSeq: number;
   lastAckedSeq: number | null;
+  /** Last ACK proving the active link delivers; `performance.now()` ms. */
   lastAckAt: number;
   lastAckRinfo: { address: string; port: number } | null;
   recoveryDrainTimer: ReturnType<typeof setInterval> | null;
@@ -78,6 +81,16 @@ export interface ClientMutableState {
   helloRetryDelay: number;
   /** True once any control packet has proved the server sees this source port. */
   helloAcknowledged: boolean;
+  /** Latched true by the first confirmation; picks the "waiting" status. */
+  serverConfirmed: boolean;
+  /** HELLOs carry `resync: true` until the handshake is confirmed. */
+  pendingResync: boolean;
+  /** Last bonding initialisation error; null while bonding is up or unused. */
+  bondingError: string | null;
+  /** Pending bonding initialisation retry. */
+  bondingRetryTimer: ReturnType<typeof setTimeout> | null;
+  /** Last link status message this pipeline published. */
+  lastStatus: string | null;
   recoveryDrainInFlight: boolean;
   telemetrySendInFlight: boolean;
 }
@@ -136,6 +149,7 @@ export function buildReliabilitySettings(
 ): ReliabilitySettings {
   const cfg = reliabilityConfig || {};
   return {
+    nakTimeout: cfg.nakTimeout ?? 100,
     retransmitMaxAge: cfg.retransmitMaxAge ?? 120000,
     retransmitMinAge: cfg.retransmitMinAge ?? 10000,
     retransmitRttMultiplier: cfg.retransmitRttMultiplier ?? 12,
@@ -172,7 +186,7 @@ export function createMutableState(): ClientMutableState {
     metaEnvelopeSeq: 0,
     sourceEnvelopeSeq: 0,
     lastAckedSeq: null,
-    lastAckAt: now,
+    lastAckAt: performance.now(),
     lastAckRinfo: null,
     recoveryDrainTimer: null,
     heartbeatTimer: null,
@@ -180,6 +194,11 @@ export function createMutableState(): ClientMutableState {
     helloRetryTimer: null,
     helloRetryDelay: HELLO_RETRY_BASE_MS,
     helloAcknowledged: false,
+    serverConfirmed: false,
+    pendingResync: false,
+    bondingError: null,
+    bondingRetryTimer: null,
+    lastStatus: null,
     recoveryDrainInFlight: false,
     telemetrySendInFlight: false
   };

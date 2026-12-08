@@ -78,7 +78,10 @@ describe("pipeline-v2-client authenticated control packets", () => {
     expect(pipeline.getRetransmitQueue().getSize()).toBe(1);
     expect(metricsApi.metrics.malformedPackets).toBe(1);
   });
-  test("rethrows sendDelta errors after recording udp send failure", async () => {
+  // Once the packet is queued the queue owns recovery. Rethrowing made the
+  // batcher resend the deltas under a new sequence while this copy stayed
+  // queued, so the server later delivered both.
+  test("records a udp send failure but keeps the queued packet instead of rethrowing", async () => {
     const app = makeApp();
     const state = makeState({
       socketUdp: {
@@ -97,11 +100,13 @@ describe("pipeline-v2-client authenticated control packets", () => {
         "127.0.0.1",
         4446
       )
-    ).rejects.toThrow("forced UDP send failure");
+    ).resolves.toBeUndefined();
 
-    expect(metricsApi.metrics.udpSendErrors).toBeGreaterThanOrEqual(1);
-    expect(metricsApi.metrics.errorCounts.udpSend).toBeGreaterThanOrEqual(1);
-    expect(metricsApi.metrics.errorCounts.general).toBe(1);
-    expect(app.error).toHaveBeenCalledWith(expect.stringContaining("v2 sendDelta error"));
+    expect(pipeline.getRetransmitQueue().getSize()).toBe(1);
+    expect(metricsApi.metrics.udpSendErrors).toBe(1);
+    expect(metricsApi.metrics.errorCounts.udpSend).toBe(1);
+    expect(metricsApi.metrics.bandwidth.packetsOut).toBe(0);
+    expect(metricsApi.metrics.bandwidth.bytesOut).toBe(0);
+    expect(app.error).toHaveBeenCalledWith(expect.stringContaining("left queued for retransmit"));
   });
 });

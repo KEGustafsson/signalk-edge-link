@@ -58,6 +58,8 @@ import {
   stopHeartbeat,
   startHeartbeat,
   initBonding,
+  retryBondingInit,
+  resyncAfterLinkSwitch,
   stopBonding
 } from "./reliable-client/lifecycle";
 import { createFleetClientRuntime, sendFleetNak, stopFleetClient } from "./reliable-client/fleet";
@@ -179,15 +181,22 @@ function buildClientContext(
   // deadband of it — so it resets alongside.
   const dedupState = createDedupState();
   const throttleState = createThrottleState();
+  const lossWindow = new CircularBuffer<boolean>(LOSS_WINDOW_SIZE);
 
   // Reliability: extract config once to avoid repetitive deep-access chains
   const reliabilityConfig = (state.options && state.options.reliability) || {};
   const retransmitQueue = new RetransmitQueue({
     maxSize: reliabilityConfig.retransmitQueueSize ?? 5000,
     maxRetransmits: reliabilityConfig.maxRetransmits ?? 3,
-    onPacketDropped: (sequence, reason) => {
+    onPacketDropped: (sequence, reason, attempts) => {
       resetValueDedupState(dedupState);
       resetPathThrottleState(throttleState);
+      // A retransmitted entry was already counted as lost on its first
+      // retransmit; one that expires or is evicted untouched never was, and
+      // during a blackout that is the only loss signal there is.
+      if (attempts === 0) {
+        lossWindow.push(true);
+      }
       app.debug(`v2 dedup/throttle baseline reset: seq=${sequence} ${reason} without delivery`);
     }
   });
@@ -232,7 +241,7 @@ function buildClientContext(
     reliability: buildReliabilitySettings(reliabilityConfig),
     // RTT tracking for jitter (CircularBuffer gives O(1) push w/ auto-eviction)
     rttSamples: new CircularBuffer<number>(10),
-    lossWindow: new CircularBuffer<boolean>(LOSS_WINDOW_SIZE),
+    lossWindow,
     fleet: null,
     mut: createMutableState()
   };
@@ -267,8 +276,11 @@ function buildSendApi(ctx: ClientContext) {
     setFullStatusRequestHandler(handler: (() => void) | null) {
       ctx.mut.fullStatusRequestHandler = handler;
     },
-    sendHello(udpAddress: string, udpPort: number) {
-      return sendHello(ctx, udpAddress, udpPort);
+    sendHello(udpAddress: string, udpPort: number, options?: { resync?: boolean }) {
+      return sendHello(ctx, udpAddress, udpPort, options);
+    },
+    resyncAfterLinkSwitch(udpAddress: string, udpPort: number) {
+      return resyncAfterLinkSwitch(ctx, udpAddress, udpPort);
     },
     startHeartbeat(udpAddress: string, udpPort: number, options?: { heartbeatInterval?: number }) {
       return startHeartbeat(ctx, udpAddress, udpPort, options);
@@ -317,6 +329,12 @@ function buildControlApi(ctx: ClientContext) {
     },
     initBonding(bondingConfig: Record<string, unknown>) {
       return initBonding(ctx, bondingConfig);
+    },
+    retryBondingInit(
+      bondingConfig: Record<string, unknown>,
+      onReady: (manager: BondingManager) => void
+    ) {
+      return retryBondingInit(ctx, bondingConfig, onReady);
     },
     stopBonding() {
       return stopBonding(ctx);

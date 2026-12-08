@@ -16,6 +16,9 @@ import { maybeRehandshake, sendHello } from "./lifecycle";
 import { fleetMaintenance } from "./fleet";
 import { sendDelta } from "./delta-sender";
 
+/** ACK silence with packets outstanding before the status reports no response. */
+export const NO_RESPONSE_STATUS_MS = 10000;
+
 interface PeriodRates {
   uploadBandwidth: number;
   packetsSentPerSec: number;
@@ -173,6 +176,63 @@ function emitTelemetryDelta(ctx: ClientContext, rates: PeriodRates): void {
   }
 }
 
+/** Ms since the last ACK that proved the active link delivers. */
+function ackAgeMs(ctx: ClientContext): number {
+  return Math.max(0, Math.round(performance.now() - ctx.mut.lastAckAt));
+}
+
+/**
+ * Feed the congestion controller while ACKs are missing. receiveACK is its
+ * only other input, so in a blackout it kept the last healthy sample and
+ * never backed off. Outstanding packets unacknowledged for the recovery ACK
+ * gap are reported as total loss.
+ */
+function feedCongestionWithoutAck(ctx: ClientContext, ackAge: number): void {
+  if (ctx.retransmitQueue.getSize() === 0 || ackAge < ctx.reliability.recoveryAckGapMs) {
+    return;
+  }
+  ctx.congestionControl.updateMetrics({ rtt: -1, packetLoss: 1 });
+}
+
+/** Client link status from the handshake, ACK age and bonding state. */
+function linkStatus(ctx: ClientContext, ackAge: number): { message: string; healthy: boolean } {
+  const { mut, retransmitQueue } = ctx;
+  if (retransmitQueue.getSize() > 0 && ackAge >= NO_RESPONSE_STATUS_MS) {
+    return {
+      message: `No response from server for ${Math.round(ackAge / 1000)}s`,
+      healthy: false
+    };
+  }
+  if (!mut.serverConfirmed) {
+    return { message: "Waiting for server", healthy: true };
+  }
+  if (mut.bondingError !== null) {
+    return {
+      message: `Connected on one link; bonding unavailable (retrying): ${mut.bondingError}`,
+      healthy: false
+    };
+  }
+  return { message: "Connected", healthy: true };
+}
+
+/**
+ * Publish the link status when it differs from what is shown. Socket
+ * recovery owns the status while it runs.
+ */
+function publishLinkStatus(ctx: ClientContext, ackAge: number): void {
+  const { state, mut } = ctx;
+  if (state.stopped || state.socketRecoveryInProgress) {
+    return;
+  }
+  const { message, healthy } = linkStatus(ctx, ackAge);
+  const shown = typeof state.instanceStatus === "string" ? state.instanceStatus : mut.lastStatus;
+  if (shown === message) {
+    return;
+  }
+  mut.lastStatus = message;
+  ctx.setStatus(message, healthy);
+}
+
 /** Collect and publish metrics to Signal K. */
 export function publishMetrics(ctx: ClientContext): void {
   const { metricsApi, mut } = ctx;
@@ -180,6 +240,10 @@ export function publishMetrics(ctx: ClientContext): void {
   updateBandwidthRates(false);
 
   pruneRetransmitQueue(ctx, "metrics");
+  const ackAge = ackAgeMs(ctx);
+  metrics.ackAgeMs = ackAge;
+  feedCongestionWithoutAck(ctx, ackAge);
+  publishLinkStatus(ctx, ackAge);
   maybeRehandshake(ctx);
   fleetMaintenance(ctx, () => {
     const options = ctx.state.options;
