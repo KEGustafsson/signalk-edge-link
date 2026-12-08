@@ -361,13 +361,19 @@ export function shouldFailover(input: FailoverDecisionInput): boolean {
 
 /**
  * Determine whether failback from backup to primary is appropriate, applying
- * the failback delay and hysteresis on RTT/loss to avoid oscillation.
+ * the failback delay and hysteresis on RTT/loss to avoid oscillation. A down
+ * backup with a primary that is not down fails back at once: the delay and
+ * hysteresis exist to avoid flapping between two working links, not to keep
+ * traffic on a dead one.
  */
 export function shouldFailback(input: FailoverDecisionInput): boolean {
   if (input.activeLink !== "backup") {
     return false;
   }
-  const { primary, thresholds, downStatus } = input;
+  const { primary, backup, thresholds, downStatus } = input;
+  if (backup.status === downStatus && primary.status !== downStatus) {
+    return true;
+  }
   const timeSinceFailover = input.now - input.lastFailoverTime;
 
   // Wait for failback delay

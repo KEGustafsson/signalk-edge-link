@@ -38,6 +38,7 @@ Probes are `HBPROBE` packets with an 8-byte truncated HMAC-SHA256 tag keyed by `
           backup not DOWN
  PRIMARY ─────────────────────────────────────────────► BACKUP
  ACTIVE  ◄───────────────────────────────────────────── ACTIVE
+          backup DOWN and primary not DOWN (immediately), or
           failbackDelay since the failover elapsed, and
           primary not DOWN, and
           RTT < rttThreshold × 0.8, and
@@ -46,7 +47,7 @@ Probes are `HBPROBE` packets with an 8-byte truncated HMAC-SHA256 tag keyed by `
 
 - Automatic failover never switches to a backup that is `down`. A manual switch with `POST /bonding/failover` does not check link status; check `GET /bonding` first.
 - The 5 s minimum on the primary (from startup or the last failback) stops a primary near the threshold from flapping on every health check. A `down` primary skips it.
-- `failbackDelay` (default 30000 ms) is counted from the moment of failover.
+- `failbackDelay` (default 30000 ms) is counted from the moment of failover. A `down` backup skips it and the RTT/loss hysteresis: traffic returns to any primary that is not `down`.
 - With `enableNotifications: true` on the client connection, each switch in either direction sets `notifications.signalk-edge-link.<instanceId>.linkFailover` (or `notifications.signalk-edge-link.linkFailover` without an instance ID) to state `alert`, methods `visual` and `sound`, message `Link switched: <from> to <to>`. A failover is also logged as an error: `[FAILOVER] Switching from primary to backup link`.
 
 ---
