@@ -395,6 +395,66 @@ describe("createWatcherWithRecovery", () => {
     expect(fs.watch).toHaveBeenCalledTimes(2);
   });
 
+  test("keeps retrying at the capped interval after the backoff attempts run out", () => {
+    // Regression: recovery gave up after 10 attempts (~435 s), so a file that
+    // was deleted and later recreated by an API save never reloaded.
+    jest.useFakeTimers();
+    let failing = true;
+    jest.spyOn(fs, "watch").mockImplementation((_filePath, callback) => {
+      if (failing) {
+        throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+      }
+      const watcher = { callback, close: jest.fn(), on: jest.fn(() => watcher) };
+      return watcher;
+    });
+    const app = { debug: jest.fn(), error: jest.fn() };
+    const onChange = jest.fn();
+    const handle = createWatcherWithRecovery({
+      filePath: path.join(tmpDir, "watch.json"),
+      onChange,
+      name: "Watch",
+      instanceId: "default",
+      app,
+      state: { stopped: false }
+    });
+
+    jest.advanceTimersByTime(60 * 60 * 1000);
+    const callsAfterAnHour = fs.watch.mock.calls.length;
+    expect(callsAfterAnHour).toBeGreaterThan(20);
+    expect(app.error).toHaveBeenCalledWith(
+      expect.stringContaining("watcher recovery failed after 10 attempts, retrying every 60s")
+    );
+
+    failing = false;
+    jest.advanceTimersByTime(60000);
+    expect(handle.watcher).not.toBeNull();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    handle.close();
+  });
+
+  test("two rename events from one atomic save schedule a single recreate", () => {
+    jest.useFakeTimers();
+    const watchers = mockFsWatch();
+    const app = { debug: jest.fn(), error: jest.fn() };
+    createWatcherWithRecovery({
+      filePath: path.join(tmpDir, "watch.json"),
+      onChange: jest.fn(),
+      name: "Watch",
+      instanceId: "default",
+      app,
+      state: { stopped: false }
+    });
+
+    watchers[0].callback("change");
+    watchers[0].callback("rename");
+    watchers[0].callback("rename");
+    jest.advanceTimersByTime(WATCHER_RECOVERY_DELAY);
+
+    expect(fs.watch).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(10 * WATCHER_RECOVERY_DELAY);
+    expect(fs.watch).toHaveBeenCalledTimes(2);
+  });
+
   test("ignores fs events that are neither change nor rename", () => {
     const watchers = mockFsWatch();
     const onChange = jest.fn();

@@ -41,6 +41,9 @@ export {
   type DebounceHandlerOpts
 } from "../../foundation/config-reload";
 
+// Backoff doubles up to MAX_RECOVERY_DELAY; after MAX_RECOVERY_ATTEMPTS the
+// watcher keeps retrying at that cap so a file deleted and later recreated
+// (e.g. by an API save) is picked up again without a plugin restart.
 const MAX_RECOVERY_ATTEMPTS = 10;
 const MAX_RECOVERY_DELAY = 60000;
 
@@ -56,14 +59,15 @@ interface WatcherContext {
 function scheduleWatcherRecreate(ctx: WatcherContext): void {
   const { app, name, instanceId, state } = ctx.opts;
   const { watcherObj } = ctx;
+  // An atomic save emits `rename` twice; one pending recreate covers both, and
+  // rescheduling would only push it out and double its backoff.
   if (watcherObj.recoveryTimer) {
-    clearTimeout(watcherObj.recoveryTimer);
-  }
-  if (watcherObj.recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) {
-    app.error(
-      `[${instanceId}] ${name} watcher recovery failed after ${MAX_RECOVERY_ATTEMPTS} attempts, giving up`
-    );
     return;
+  }
+  if (watcherObj.recoveryAttempts === MAX_RECOVERY_ATTEMPTS) {
+    app.error(
+      `[${instanceId}] ${name} watcher recovery failed after ${MAX_RECOVERY_ATTEMPTS} attempts, retrying every ${MAX_RECOVERY_DELAY / 1000}s`
+    );
   }
   const delay = Math.min(
     WATCHER_RECOVERY_DELAY * Math.pow(2, watcherObj.recoveryAttempts),
@@ -76,7 +80,7 @@ function scheduleWatcherRecreate(ctx: WatcherContext): void {
       return;
     }
     app.debug(
-      `[${instanceId}] Recreating ${name} watcher (attempt ${watcherObj.recoveryAttempts}/${MAX_RECOVERY_ATTEMPTS}, delay ${delay}ms)...`
+      `[${instanceId}] Recreating ${name} watcher (attempt ${watcherObj.recoveryAttempts}, delay ${delay}ms)...`
     );
     const created = createWatcher(ctx);
     if (created) {
