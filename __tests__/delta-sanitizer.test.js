@@ -3,7 +3,9 @@
 const {
   sanitizeDeltaForSignalK,
   sanitizeDeltaPayloadForSignalK,
-  stripOwnDataFromDelta
+  stripOwnDataFromDelta,
+  MAX_VALUE_DEPTH,
+  MAX_VALUE_NODES
 } = require("../lib/delta-sanitizer");
 
 describe("sanitizeDeltaForSignalK", () => {
@@ -75,6 +77,101 @@ describe("sanitizeDeltaForSignalK", () => {
         updates: [{ values: [{ path: "navigation.speedOverGround", value: 5 }] }]
       }
     });
+  });
+});
+
+describe("sanitizeDeltaForSignalK value bounds", () => {
+  function deltaWith(values, context = "vessels.self") {
+    return { context, updates: [{ $source: "s.1", values }] };
+  }
+
+  function nested(depth) {
+    let value = 1;
+    for (let i = 0; i < depth; i++) value = { a: value };
+    return value;
+  }
+
+  test("drops a value nested beyond MAX_VALUE_DEPTH and keeps one within it", () => {
+    const deep = JSON.parse(`${'{"a":'.repeat(5000)}1${"}".repeat(5000)}`);
+    const out = sanitizeDeltaForSignalK(
+      deltaWith([
+        { path: "a.deep", value: deep },
+        { path: "a.ok", value: nested(MAX_VALUE_DEPTH) }
+      ])
+    );
+    expect(out.updates[0].values.map((v) => v.path)).toEqual(["a.ok"]);
+    expect(() => JSON.stringify(out)).not.toThrow();
+    expect(
+      sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: nested(MAX_VALUE_DEPTH + 1) }]))
+    ).toBeNull();
+  });
+
+  test("drops a value with more than MAX_VALUE_NODES nodes", () => {
+    const wide = new Array(MAX_VALUE_NODES).fill(0);
+    expect(sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: wide }]))).toBeNull();
+    const fits = new Array(MAX_VALUE_NODES - 1).fill(0);
+    expect(sanitizeDeltaForSignalK(deltaWith([{ path: "a.b", value: fits }]))).not.toBeNull();
+  });
+
+  test("drops entries without a value but keeps null", () => {
+    const out = sanitizeDeltaForSignalK(
+      deltaWith([{ path: "a.c" }, { path: "a.d", value: undefined }, { path: "a.e", value: null }])
+    );
+    expect(out.updates[0].values).toEqual([{ path: "a.e", value: null }]);
+  });
+
+  test("replaces non-finite numbers with null, matching JSON", () => {
+    const out = sanitizeDeltaForSignalK(
+      deltaWith([
+        { path: "a.n", value: NaN },
+        { path: "a.o", value: { x: -Infinity, y: [Infinity, 2] } }
+      ])
+    );
+    expect(out.updates[0].values).toEqual([
+      { path: "a.n", value: null },
+      { path: "a.o", value: { x: null, y: [null, 2] } }
+    ]);
+  });
+
+  test("drops values JSON cannot carry", () => {
+    expect(
+      sanitizeDeltaForSignalK(
+        deltaWith([
+          { path: "a.b", value: 1n },
+          { path: "a.c", value: { f: () => 1 } }
+        ])
+      )
+    ).toBeNull();
+  });
+
+  test("rejects a non-string context and keeps a missing one", () => {
+    const values = [{ path: "a.b", value: 1 }];
+    expect(sanitizeDeltaForSignalK(deltaWith(values, 42))).toBeNull();
+    expect(sanitizeDeltaForSignalK(deltaWith(values, { x: 1 }))).toBeNull();
+    const noContext = { updates: [{ values }] };
+    expect(sanitizeDeltaForSignalK(noContext)).toBe(noContext);
+  });
+
+  test("rejects prototype-bearing path segments and value keys", () => {
+    const out = sanitizeDeltaForSignalK(
+      deltaWith([
+        { path: "__proto__.polluted", value: 1 },
+        { path: "a.constructor", value: 1 },
+        { path: "a.prototype.b", value: 1 },
+        { path: "", value: JSON.parse('{"__proto__":{"polluted":1}}') },
+        { path: "a.constructorName", value: 1 }
+      ])
+    );
+    expect(out.updates[0].values).toEqual([{ path: "a.constructorName", value: 1 }]);
+  });
+
+  test("returns the input reference when every value is acceptable", () => {
+    const delta = deltaWith([
+      { path: "navigation.position", value: { latitude: 60, longitude: 24 } },
+      { path: "", value: { name: "X" } },
+      { path: "a.b", value: null }
+    ]);
+    expect(sanitizeDeltaForSignalK(delta)).toBe(delta);
   });
 });
 
