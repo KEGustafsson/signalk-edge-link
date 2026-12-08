@@ -418,6 +418,7 @@ export function buildConnectionContext(args: BuildContextArgs): ConnectionContex
     v1Pipeline: null,
     socketRecoveryBackoffMs: SOCKET_RECOVERY_BASE_MS,
     startingSocketError: null,
+    startFailure: null,
     fullStatusCascadeHandler: null
   };
 

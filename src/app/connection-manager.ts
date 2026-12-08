@@ -88,6 +88,10 @@ export function createConnectionManager({
 
   // ── Status aggregation ────────────────────────────────────────────────────
   function updateAggregatedStatus(): void {
+    // Each instance stop() reports "Stopped"; aggregating those mid-teardown
+    // raised a plugin error ("0/1 active — c1: Stopped") on every plugin stop
+    // and config save.
+    if (ctx.tearingDown) return;
     const all = [...instances.values()];
     if (all.length === 0) {
       setStatus("No connections configured");
@@ -120,7 +124,8 @@ export function createConnectionManager({
     instances,
     updateAggregatedStatus,
     startGeneration: 0,
-    startRetryTimers: new Set()
+    startRetryTimers: new Set(),
+    tearingDown: false
   };
 
   // ── stop ──────────────────────────────────────────────────────────────────
@@ -129,7 +134,12 @@ export function createConnectionManager({
     // instances into a registry we are about to clear.
     ctx.startGeneration++;
     cancelStartRetries(ctx);
-    for (const inst of instances.values()) safeStopInstance(ctx, inst);
+    ctx.tearingDown = true;
+    try {
+      for (const inst of instances.values()) safeStopInstance(ctx, inst);
+    } finally {
+      ctx.tearingDown = false;
+    }
     instances.clear();
     setStatus("Stopped");
   }

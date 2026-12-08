@@ -45,6 +45,9 @@ export interface ManagerContext {
    * clear these so repeated reconfiguration cannot accumulate them.
    */
   startRetryTimers: Set<ReturnType<typeof setTimeout>>;
+  /** True while registered instances are being stopped as a group; status
+   *  aggregation is suppressed meanwhile. */
+  tearingDown: boolean;
 }
 
 /** Cancel every pending start-retry timer (safe no-op when none exist). */
@@ -194,7 +197,12 @@ export function safeStopInstance(ctx: ManagerContext, inst: ConnectionApi): void
 
 /** Stop and clear every registered instance. */
 function teardownAll(ctx: ManagerContext): void {
-  for (const inst of ctx.instances.values()) safeStopInstance(ctx, inst);
+  ctx.tearingDown = true;
+  try {
+    for (const inst of ctx.instances.values()) safeStopInstance(ctx, inst);
+  } finally {
+    ctx.tearingDown = false;
+  }
   ctx.instances.clear();
 }
 

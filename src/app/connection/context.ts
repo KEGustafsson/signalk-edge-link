@@ -139,6 +139,13 @@ export interface ConnectionContext {
    * machinery instead of transitioning to Ready on a possibly dead socket.
    */
   startingSocketError: Error | null;
+  /**
+   * Status text of the last failed start(), cleared by the next start(). stop()
+   * re-applies it (status and lastError) after its reset, so the manager's
+   * follow-up stop of a failed instance does not replace the cause with
+   * "Stopped".
+   */
+  startFailure: string | null;
   fullStatusCascadeHandler: (() => void) | null;
 }
 

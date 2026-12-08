@@ -61,6 +61,79 @@ describe("connection manager", () => {
     expect(plugin._currentOptions.serverType).toBe("client");
   });
 
+  test("a failed start keeps its cause as status and lastError", async () => {
+    const dgram = require("node:dgram");
+    const realCreateSocket = dgram.createSocket;
+    const spy = jest.spyOn(dgram, "createSocket").mockImplementation((...args) => {
+      const real = realCreateSocket(...args);
+      const origBind = real.bind.bind(real);
+      real.bind = (port, ...rest) => {
+        if (port !== 4590) return origBind(port, ...rest);
+        process.nextTick(() => {
+          const err = new Error("bind EADDRINUSE 0.0.0.0:4590");
+          err.code = "EADDRINUSE";
+          real.emit("error", err);
+        });
+        return real;
+      };
+      return real;
+    });
+    const { createConnectionManager } = require("../../lib/app/connection-manager");
+    const manager = createConnectionManager({
+      app,
+      pluginId: "test",
+      setStatus: app.setPluginStatus,
+      setError: app.setPluginError
+    });
+    try {
+      await manager.start({
+        connections: [
+          { name: "srv", serverType: "server", udpPort: 4590, secretKey: KEY, protocolVersion: 3 },
+          {
+            name: "cli",
+            serverType: "client",
+            udpPort: 4591,
+            udpAddress: "127.0.0.1",
+            secretKey: KEY,
+            protocolVersion: 3
+          }
+        ]
+      });
+
+      const cause = "Failed to start – port 4590 already in use";
+      expect(app.setPluginStatus).toHaveBeenLastCalledWith(`1/2 active — srv: ${cause}`);
+      const srv = manager.registry.get("srv");
+      expect(srv.state.instanceStatus).toBe(cause);
+      expect(srv.metricsApi.metrics.lastError).toBe(cause);
+    } finally {
+      manager.stop();
+      spy.mockRestore();
+    }
+  });
+
+  test("stopping the plugin does not report a plugin error", async () => {
+    await plugin.start({
+      connections: [
+        {
+          name: "c1",
+          serverType: "client",
+          udpPort: 4592,
+          udpAddress: "127.0.0.1",
+          secretKey: KEY,
+          protocolVersion: 3
+        }
+      ]
+    });
+    app.setPluginError.mockClear();
+    app.setPluginStatus.mockClear();
+
+    plugin.stop();
+
+    expect(app.setPluginError).not.toHaveBeenCalled();
+    expect(app.setPluginStatus).toHaveBeenCalledTimes(1);
+    expect(app.setPluginStatus).toHaveBeenCalledWith("Stopped");
+  });
+
   test("reloadRuntimeFile applies a saved runtime file without the watcher", async () => {
     const { createConnectionManager } = require("../../lib/app/connection-manager");
     const manager = createConnectionManager({
