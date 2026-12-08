@@ -6,7 +6,7 @@
  * Based on official Signal K specification: https://github.com/SignalK/specification
  */
 
-import type { Delta, DeltaValue } from "../foundation/types";
+import type { Delta, DeltaUpdate, DeltaValue } from "../foundation/types";
 
 import { PATH_TO_ID } from "./path-dictionary-data";
 
@@ -189,17 +189,19 @@ function transformDelta(
       }
     }
 
-    transformedUpdates[i] = {
-      // Ensure source is always an object (never null/undefined)
-      source: update.source ?? {},
-      timestamp: update.timestamp,
-      $source: update.$source,
-      // Preserve inline update.meta across the path-dictionary round-trip.
-      // compact-delta already carries meta, so dropping it here silently lost
-      // inline meta whenever usePathDictionary was enabled (asymmetric codecs).
-      ...(update.meta !== undefined ? { meta: update.meta } : {}),
-      values: transformedValues
-    };
+    // Only defined keys are written: an absent source used to go out as `{}`
+    // and an absent timestamp/$source as msgpack nil, bytes on every update.
+    // Every receiver reads these keys as optional.
+    const next = {} as DeltaUpdate;
+    if (update.source !== undefined && update.source !== null) next.source = update.source;
+    if (update.timestamp !== undefined) next.timestamp = update.timestamp;
+    if (update.$source !== undefined) next.$source = update.$source;
+    // Preserve inline update.meta across the path-dictionary round-trip.
+    // compact-delta already carries meta, so dropping it here silently lost
+    // inline meta whenever usePathDictionary was enabled (asymmetric codecs).
+    if (update.meta !== undefined) next.meta = update.meta;
+    next.values = transformedValues;
+    transformedUpdates[i] = next;
   }
 
   return {

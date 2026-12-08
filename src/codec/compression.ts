@@ -35,7 +35,9 @@ let sharedEncoder: msgpack.Encoder | null = null;
  */
 export function encodeMsgpack(value: unknown): Buffer {
   if (sharedEncoder === null) {
-    sharedEncoder = new msgpack.Encoder();
+    // ignoreUndefined: omit `key: undefined` like JSON.stringify does, instead
+    // of spending a nil byte plus the key on it and decoding it as null.
+    sharedEncoder = new msgpack.Encoder({ ignoreUndefined: true });
   }
   return Buffer.from(sharedEncoder.encodeSharedRef(value));
 }
