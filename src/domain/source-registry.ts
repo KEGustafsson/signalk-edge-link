@@ -182,6 +182,39 @@ interface RegistryContext {
   metrics: SourceRegistryMetrics;
   evictions: number;
   lastLoggedRegistrySize: number;
+  /**
+   * Last structured `source` seen per (client, `$source`). Senders send the
+   * `source` object once per (context, `$source`) and omit it while it is
+   * unchanged; without this the omitted updates would turn the record's label
+   * into `legacy:<$source>`. Insertion-ordered LRU bounded like `records`.
+   */
+  lastSources: Map<string, Record<string, unknown>>;
+}
+
+/** Fill in the remembered structured source for an update that carries only
+ *  `$source`, and remember the one an update does carry. */
+function withRememberedSource(
+  ctx: RegistryContext,
+  update: DeltaUpdate,
+  sourceClientInstanceId: string
+): DeltaUpdate {
+  const sourceRef = normalizeText(update.$source);
+  if (!sourceRef) {
+    return update;
+  }
+  const key = `${sourceClientInstanceId}\u0000${sourceRef}`;
+  const { lastSources } = ctx;
+  if (update.source && typeof update.source === "object") {
+    lastSources.delete(key);
+    lastSources.set(key, update.source as Record<string, unknown>);
+    if (lastSources.size > SOURCE_REGISTRY_MAX_RECORDS) {
+      const oldest = lastSources.keys().next();
+      if (!oldest.done) lastSources.delete(oldest.value);
+    }
+    return update;
+  }
+  const remembered = lastSources.get(key);
+  return remembered ? { ...update, source: remembered as DeltaUpdate["source"] } : update;
 }
 
 function evictStaleAndOverflow(ctx: RegistryContext, nowMs: number): void {
@@ -297,10 +330,11 @@ function mergeExistingRecord(
 /** Upsert a single update into the registry (one iteration of the loop). */
 function upsertSingleUpdate(
   ctx: RegistryContext,
-  update: DeltaUpdate,
+  incoming: DeltaUpdate,
   sourceClientInstanceId: string
 ): void {
   const { records, metrics } = ctx;
+  const update = withRememberedSource(ctx, incoming, sourceClientInstanceId);
   const identity = toCanonicalIdentity(update, sourceClientInstanceId);
   if (!identity) {
     metrics.missingIdentity++;
@@ -412,7 +446,8 @@ export function createSourceRegistry(app: { debug: (msg: string) => void }) {
       conflicts: 0
     },
     evictions: 0,
-    lastLoggedRegistrySize: 0
+    lastLoggedRegistrySize: 0,
+    lastSources: new Map<string, Record<string, unknown>>()
   };
 
   function getMetrics(): SourceRegistryMetrics {

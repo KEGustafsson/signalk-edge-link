@@ -1,0 +1,113 @@
+"use strict";
+
+/**
+ * L1 codec — sender-side omission of repeated structured `source` objects.
+ *
+ * The receiver dispatches by `$source` and drops the structured `source`
+ * whenever a fresh `$source` is present (source-dispatch.ts
+ * prepareUpdateForDispatch), so repeating it on every update only costs bytes
+ * (61 of 155 for a typical NMEA 2000 delta). It is sent once per
+ * (context, `$source`), again whenever it changes, every
+ * SOURCE_RESEND_INTERVAL_MS, and after a reset, and omitted otherwise. The
+ * receiver's source registry remembers the last one per (client, `$source`).
+ *
+ * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
+ * their `source`: the receiver derives the dispatch key from it in that case.
+ *
+ * @module codec/source-elision
+ */
+
+import type { Delta, DeltaUpdate } from "../foundation/types";
+
+/** Resend interval so a receiver that lost its state relearns each source. */
+export const SOURCE_RESEND_INTERVAL_MS = 60_000;
+/** Bound on remembered (context, `$source`) pairs per connection. */
+export const SOURCE_ELISION_MAX_ENTRIES = 4096;
+
+export interface SourceElisionState {
+  sent: Map<string, { repr: string; atMs: number }>;
+}
+
+export function createSourceElisionState(): SourceElisionState {
+  return { sent: new Map() };
+}
+
+/** Per-owner state (one owner per connection), so callers that share the
+ *  owner object need no extra wiring to reach the same state. */
+const STATES = new WeakMap<object, SourceElisionState>();
+
+export function sourceElisionStateFor(owner: object): SourceElisionState {
+  let state = STATES.get(owner);
+  if (!state) {
+    state = createSourceElisionState();
+    STATES.set(owner, state);
+  }
+  return state;
+}
+
+/** Forget what was sent so the next update per (context, `$source`) carries
+ *  its `source` again. Called where the receiver may have lost state. */
+export function resetSourceElision(owner: object): void {
+  STATES.get(owner)?.sent.clear();
+}
+
+function isStaleEdgeLinkRef(sourceRef: string): boolean {
+  return (
+    sourceRef === "signalk-edge-link" ||
+    sourceRef.startsWith("signalk-edge-link.") ||
+    sourceRef.startsWith("signalk-edge-link:")
+  );
+}
+
+/** Returns the update with `source` removed when it may be omitted. */
+function elideUpdate(
+  context: string,
+  update: DeltaUpdate,
+  state: SourceElisionState,
+  nowMs: number
+): DeltaUpdate {
+  const source = update?.source;
+  const sourceRef = typeof update?.$source === "string" ? update.$source.trim() : "";
+  if (!source || typeof source !== "object" || !sourceRef || isStaleEdgeLinkRef(sourceRef)) {
+    return update;
+  }
+  const key = `${context}\u0000${sourceRef}`;
+  const repr = JSON.stringify(source);
+  const last = state.sent.get(key);
+  if (last && last.repr === repr && nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS) {
+    const { source: _omitted, ...rest } = update;
+    return rest as DeltaUpdate;
+  }
+  state.sent.delete(key);
+  state.sent.set(key, { repr, atMs: nowMs });
+  if (state.sent.size > SOURCE_ELISION_MAX_ENTRIES) {
+    const oldest = state.sent.keys().next();
+    if (!oldest.done) state.sent.delete(oldest.value);
+  }
+  return update;
+}
+
+/** Omit each update's `source` that the receiver has already been sent.
+ *  Returns the input reference when nothing is omitted. */
+export function elideRepeatedSources(
+  delta: Delta,
+  state: SourceElisionState,
+  nowMs: number = Date.now()
+): Delta {
+  if (!delta || !Array.isArray(delta.updates)) {
+    return delta;
+  }
+  const context = typeof delta.context === "string" ? delta.context : "";
+  let updates: DeltaUpdate[] | null = null;
+  for (let i = 0; i < delta.updates.length; i++) {
+    const update = delta.updates[i];
+    const next = elideUpdate(context, update, state, nowMs);
+    if (next !== update && updates === null) {
+      updates = delta.updates.slice(0, i);
+    }
+    if (updates !== null) {
+      updates.push(next);
+    }
+  }
+  return updates === null ? delta : { ...delta, updates };
+}

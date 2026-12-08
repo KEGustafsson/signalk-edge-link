@@ -1,7 +1,8 @@
 "use strict";
 
 /**
- * Outbound filters in processDelta: the NMEA 0183 sentence filter.
+ * Outbound filters in processDelta: the NMEA 0183 sentence filter and the
+ * omission of repeated structured sources.
  */
 
 jest.mock("ping-monitor", () =>
@@ -10,6 +11,7 @@ jest.mock("ping-monitor", () =>
 
 const path = require("path");
 const { createConnection } = require("../../lib/app/connection");
+const { resetSourceElision } = require("../../src/codec/source-elision");
 
 function makeMockApp() {
   return {
@@ -128,5 +130,27 @@ describe("sentence filter", () => {
       updates: [nmeaUpdate("GSV", "navigation.gnss.satellitesInView", { count: 9 })]
     });
     expect(state.deltas).toHaveLength(2);
+  });
+});
+
+describe("repeated structured source", () => {
+  test("is enqueued once per (context, $source) until a reset", () => {
+    const { state } = makeReadyConnection("source-elision");
+    const send = (value, ts) =>
+      state.processDelta({
+        context: "vessels.self",
+        updates: [nmeaUpdate("RMC", "navigation.speedOverGround", value, ts)]
+      });
+
+    send(1, "2026-01-01T00:00:00.000Z");
+    send(2, "2026-01-01T00:00:01.000Z");
+    expect(state.deltas).toHaveLength(2);
+    expect(state.deltas[0].updates[0].source).toEqual(nmeaUpdate("RMC").source);
+    expect(state.deltas[1].updates[0]).not.toHaveProperty("source");
+    expect(state.deltas[1].updates[0].$source).toBe("gps.GP");
+
+    resetSourceElision(state);
+    send(3, "2026-01-01T00:00:02.000Z");
+    expect(state.deltas[2].updates[0].source).toEqual(nmeaUpdate("RMC").source);
   });
 });

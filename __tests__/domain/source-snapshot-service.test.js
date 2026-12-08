@@ -14,6 +14,7 @@ jest.mock("../../lib/values-snapshot", () => ({ collectValuesSnapshot: jest.fn((
 const { collectSourceSnapshot } = require("../../lib/source-snapshot");
 const { collectValuesSnapshot } = require("../../lib/values-snapshot");
 const { createSourceSnapshotService } = require("../../lib/domain/source-snapshot-service");
+const { sourceElisionStateFor } = require("../../src/codec/source-elision");
 
 function makeState(overrides = {}) {
   return {
@@ -168,6 +169,30 @@ describe("domain/source-snapshot-service", () => {
       service.handleFullStatusRequest();
 
       expect(cascade).toHaveBeenCalledTimes(1);
+    });
+
+    test("forgets sent structured sources, even when the replay is rate-limited", () => {
+      const state = makeState({ processDelta: jest.fn() });
+      const { service } = makeService({ state });
+      const elision = sourceElisionStateFor(state);
+
+      service.handleFullStatusRequest();
+      elision.sent.set("k", { repr: "{}", atMs: 0 });
+      service.handleFullStatusRequest();
+      expect(elision.sent.size).toBe(0);
+    });
+  });
+
+  describe("source elision reset on replay", () => {
+    test("replayValuesSnapshot forgets sent structured sources", () => {
+      collectValuesSnapshot.mockReturnValue([{ d: 1 }]);
+      const state = makeState({ processDelta: jest.fn() });
+      const { service } = makeService({ state });
+      const elision = sourceElisionStateFor(state);
+      elision.sent.set("k", { repr: "{}", atMs: 0 });
+
+      service.replayValuesSnapshot("socket recovery");
+      expect(elision.sent.size).toBe(0);
     });
   });
 

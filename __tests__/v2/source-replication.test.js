@@ -101,6 +101,36 @@ describe("source replication registry", () => {
     expect(metrics.noops).toBe(1);
   });
 
+  test("an update whose repeated source was omitted keeps the remembered identity", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const update = (ts, withSource) => ({
+      timestamp: ts,
+      $source: "n2k.3",
+      ...(withSource ? { source: { label: "N2K", type: "NMEA2000", src: "3", pgn: 129026 } } : {}),
+      values: [{ path: "navigation.speedOverGround", value: 1 }]
+    });
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:00.000Z", true)] },
+      "client-a"
+    );
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:01.000Z", false)] },
+      "client-a"
+    );
+
+    const [record] = registry.snapshot().sources;
+    expect(record.identity).toMatchObject({ label: "N2K", type: "NMEA2000", src: "3" });
+    expect(record.raw.source).toEqual({ label: "N2K", type: "NMEA2000", src: "3", pgn: 129026 });
+    expect(registry.getMetrics().conflicts).toBe(0);
+
+    // Another client's $source-only update does not borrow client-a's source.
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:02.000Z", false)] },
+      "client-b"
+    );
+    expect(registry.getMetrics().conflicts).toBeGreaterThan(0);
+  });
+
   test("uses source update timestamp precedence when merging identity upgrades", () => {
     const registry = createSourceRegistry({ debug: jest.fn() });
     registry.upsertFromDelta(
