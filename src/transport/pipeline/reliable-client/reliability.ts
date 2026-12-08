@@ -17,7 +17,7 @@ import { udpSendAsync } from "./lifecycle";
 import { serialAhead } from "../../../foundation/serial";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
-import { resetSourceElision } from "../../../codec/source-elision";
+import { resendSourcesCarriedBy, resetSourceElision } from "../../../codec/source-elision";
 
 /** Returns true when seq is strictly ahead of reference in uint32 sequence space. */
 export const isSeqAhead = serialAhead;
@@ -283,6 +283,8 @@ export async function receiveNAK(
     const missingSeqs = packetParser.parseNAKPayload(parsed.payload);
 
     app.debug(`NAK received: missing=${missingSeqs.join(", ")}`);
+    // The receiver may give up on these and ACK past them.
+    resendSourcesCarriedBy(ctx.state, missingSeqs);
 
     const abandonedBefore = retransmitQueue.abandonedCount;
     const toRetransmit = retransmitQueue.retransmit(missingSeqs);

@@ -6,6 +6,7 @@ const {
   resetSourceElision,
   sourceElisionStateFor,
   assignCarrierSequence,
+  resendSourcesCarriedBy,
   SOURCE_RESEND_INTERVAL_MS
 } = require("../../src/codec/source-elision");
 const { SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH } = require("../../src/foundation/constants");
@@ -184,6 +185,33 @@ describe("elideRepeatedSources", () => {
     expect(send(at(b, 12), 13)).toEqual(b);
     delivered.add(12);
     expect(send(at(b, 13), 14)).toBeUndefined();
+  });
+
+  test("a NAK for the packet that carried a source makes the next update carry it", () => {
+    const owner = {};
+    const state = sourceElisionStateFor(owner);
+    const delivered = new Set();
+    state.isDelivered = (seq) => delivered.has(seq);
+    const a = { ...N2K_SOURCE, pgn: 129025 };
+    const b = { ...N2K_SOURCE, pgn: 129026 };
+    const send = (d, seq) => {
+      const carried = [];
+      const out = elideRepeatedSources(d, state, seq, carried);
+      assignCarrierSequence(carried, seq);
+      return out.updates[0].source;
+    };
+
+    expect(send(at(a, 10), 10)).toEqual(a);
+    expect(send(at(b, 11), 11)).toEqual(b);
+    // Packet 11 is lost; the receiver NAKs it, then abandons the gap and
+    // acknowledges packet 12 cumulatively, so 11 leaves the queue undelivered.
+    resendSourcesCarriedBy(owner, [11]);
+    delivered.add(11);
+    delivered.add(12);
+    expect(send(at(b, 13), 13)).toEqual(b);
+    expect(send(at(b, 14), 14)).toEqual(b);
+    delivered.add(13);
+    expect(send(at(b, 15), 15)).toBeUndefined();
   });
 
   test("a source too long to be remembered is always sent", () => {
@@ -366,6 +394,20 @@ describe("source elision in the send pipelines", () => {
     ackAll(pipe);
     await send(withPath("navigation.speedOverGround"));
     expect(sentUpdate(2)).not.toHaveProperty("source");
+  });
+
+  test("v2: a NAKed packet's source is sent again even if the gap is acknowledged past", async () => {
+    const pipe = createPipeline(2, "client", makeApp(), makeState(), createMetrics());
+    const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+    const { PacketBuilder, PacketParser } = require("../../lib/packet");
+    const nak = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET }).buildNAKPacket([0]);
+
+    await send(withPath("navigation.speedOverGround")); // seq 0 carries the source
+    await pipe.receiveNAK(new PacketParser({ secretKey: SECRET }).parseHeader(nak), "127.0.0.1", 1);
+    // The receiver abandons the gap and acknowledges past seq 0.
+    ackAll(pipe);
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
   });
 
   test("v2: a force-drained retransmit queue resends its sources", async () => {

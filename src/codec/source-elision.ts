@@ -22,7 +22,9 @@
  * a timestamp, it always sends it. On the reliable pipeline the sender also
  * omits a source only once the DATA packet that carried it has been
  * acknowledged: until then a later packet could reach the receiver first and
- * restore the source the receiver held before.
+ * restore the source the receiver held before. A NAK for that packet makes
+ * the next update carry the source again, because the receiver may abandon
+ * the gap and acknowledge past a packet it never received.
  *
  * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
  * their `source`: the receiver derives the dispatch key from it in that case.
@@ -96,6 +98,21 @@ export function resetSourceElision(owner: object): void {
   if (!state) return;
   for (const entry of state.sent.values()) {
     entry.atMs = -Infinity;
+  }
+}
+
+/** The receiver reported these DATA packets missing (NAK). It may abandon a
+ *  gap and acknowledge past it, so a source one of them carried is sent again
+ *  with the next update, and that packet's acknowledgement is awaited. */
+export function resendSourcesCarriedBy(owner: object, sequences: readonly number[]): void {
+  const state = STATES.get(owner);
+  if (!state || sequences.length === 0) return;
+  const missing = new Set(sequences);
+  for (const entry of state.sent.values()) {
+    if (entry.carrierSeq !== undefined && missing.has(entry.carrierSeq)) {
+      entry.atMs = -Infinity;
+      entry.carrierSeq = NaN;
+    }
   }
 }
 
