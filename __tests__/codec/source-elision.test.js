@@ -93,6 +93,26 @@ describe("elideRepeatedSources", () => {
     expect(elideRepeatedSources(at(a, 13), state, 4).updates[0].source).toEqual(a);
   });
 
+  test("after a reset, an older source is not taken as the retained one", () => {
+    const owner = {};
+    const state = sourceElisionStateFor(owner);
+    const a = { ...N2K_SOURCE, pgn: 129025 };
+    const b = { ...N2K_SOURCE, pgn: 129026 };
+    const at = (source, second) => {
+      const d = delta(source);
+      d.updates[0].timestamp = `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+      return d;
+    };
+
+    expect(elideRepeatedSources(at(b, 20), state, 0).updates[0].source).toEqual(b);
+    resetSourceElision(owner);
+    // The receiver may still retain B at 20, so it rejects A at 10 and A at 30
+    // must carry its source.
+    expect(elideRepeatedSources(at(a, 10), state, 1).updates[0].source).toEqual(a);
+    expect(elideRepeatedSources(at(a, 30), state, 2).updates[0].source).toEqual(a);
+    expect(elideRepeatedSources(at(a, 31), state, 3).updates[0].source).toBeUndefined();
+  });
+
   test("a source on an update without a timestamp becomes the retained one", () => {
     const state = createSourceElisionState();
     const a = { ...N2K_SOURCE, pgn: 129025 };

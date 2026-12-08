@@ -56,10 +56,17 @@ export function sourceElisionStateFor(owner: object): SourceElisionState {
   return state;
 }
 
-/** Forget what was sent so the next update per (context, `$source`) carries
- *  its `source` again. Called where the receiver may have lost state. */
+/** Make the next update per (context, `$source`) carry its `source` again.
+ *  Called where the receiver may have lost state. Each entry keeps its
+ *  retained source and timestamp: the receiver may still hold a newer source,
+ *  so an older update sent after the reset must not become the baseline that
+ *  later updates are omitted against. */
 export function resetSourceElision(owner: object): void {
-  STATES.get(owner)?.sent.clear();
+  const state = STATES.get(owner);
+  if (!state) return;
+  for (const entry of state.sent.values()) {
+    entry.atMs = -Infinity;
+  }
 }
 
 function isStaleEdgeLinkRef(sourceRef: string): boolean {

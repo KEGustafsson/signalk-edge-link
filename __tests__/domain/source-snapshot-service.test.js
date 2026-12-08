@@ -171,28 +171,29 @@ describe("domain/source-snapshot-service", () => {
       expect(cascade).toHaveBeenCalledTimes(1);
     });
 
-    test("forgets sent structured sources, even when the replay is rate-limited", () => {
+    test("marks sent structured sources for resend, even when the replay is rate-limited", () => {
       const state = makeState({ processDelta: jest.fn() });
       const { service } = makeService({ state });
       const elision = sourceElisionStateFor(state);
 
       service.handleFullStatusRequest();
-      elision.sent.set("k", { repr: "{}", atMs: 0 });
+      elision.sent.set("k", { repr: "{}", tsMs: 5, atMs: 0 });
       service.handleFullStatusRequest();
-      expect(elision.sent.size).toBe(0);
+      // Marked for resend; the retained source and timestamp are kept.
+      expect(elision.sent.get("k")).toEqual({ repr: "{}", tsMs: 5, atMs: -Infinity });
     });
   });
 
   describe("source elision reset on replay", () => {
-    test("replayValuesSnapshot forgets sent structured sources", () => {
+    test("replayValuesSnapshot marks sent structured sources for resend", () => {
       collectValuesSnapshot.mockReturnValue([{ d: 1 }]);
       const state = makeState({ processDelta: jest.fn() });
       const { service } = makeService({ state });
       const elision = sourceElisionStateFor(state);
-      elision.sent.set("k", { repr: "{}", atMs: 0 });
+      elision.sent.set("k", { repr: "{}", tsMs: 5, atMs: 0 });
 
       service.replayValuesSnapshot("socket recovery");
-      expect(elision.sent.size).toBe(0);
+      expect(elision.sent.get("k")).toEqual({ repr: "{}", tsMs: 5, atMs: -Infinity });
     });
   });
 
