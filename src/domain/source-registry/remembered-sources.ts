@@ -3,9 +3,10 @@
 /**
  * The structured `source` the receiver last kept per (client, context,
  * `$source`), used to restore sources a sender omits (codec/source-elision.ts).
- * Insertion-ordered LRU bounded by entry count and by total JSON length, so
- * no client can make it hold more than a few MiB. A dropped entry is a cache
- * miss, which source-registry.ts handles.
+ * Insertion-ordered LRU bounded by entry count and by total length, where
+ * each entry counts its key (which carries the unbounded context) plus its
+ * source's JSON, so no client can make it hold more than a few MiB. A dropped
+ * entry is a cache miss, which source-registry.ts handles.
  *
  * @module domain/source-registry/remembered-sources
  */
@@ -19,7 +20,7 @@ export interface RememberedSource {
   source: Record<string, unknown>;
   /** The carrying update's timestamp; -Infinity when it had none. */
   tsMs: number;
-  /** JSON length of `source`, counted against the total. */
+  /** JSON length of `source`; counted against the total with the key length. */
   length: number;
 }
 
@@ -38,7 +39,7 @@ export function createRememberedSources(
   function remove(key: string): void {
     const entry = entries.get(key);
     if (entry) {
-      totalLength -= entry.length;
+      totalLength -= key.length + entry.length;
       entries.delete(key);
     }
   }
@@ -48,7 +49,7 @@ export function createRememberedSources(
     set(key, entry) {
       remove(key);
       entries.set(key, entry);
-      totalLength += entry.length;
+      totalLength += key.length + entry.length;
       while (entries.size > maxEntries || totalLength > maxTotalLength) {
         const oldest = entries.keys().next();
         if (oldest.done) break;

@@ -16,6 +16,16 @@ describe("remembered sources", () => {
     expect(remembered.get("c")).toBeDefined();
   });
 
+  test("counts each key's length, which carries the context, against the total", () => {
+    const remembered = createRememberedSources(10, 100);
+    const longContextKey = (c) => `client-a\u0000vessels.${c.repeat(50)}\u0000n2k.3`;
+    remembered.set(longContextKey("a"), entry(1));
+    remembered.set(longContextKey("b"), entry(1));
+
+    expect(remembered.get(longContextKey("a"))).toBeUndefined();
+    expect(remembered.get(longContextKey("b"))).toBeDefined();
+  });
+
   test("drops the oldest entries to stay within the entry count", () => {
     const remembered = createRememberedSources(2, 1000);
     remembered.set("a", entry(1));

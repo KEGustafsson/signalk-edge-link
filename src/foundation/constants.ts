@@ -162,7 +162,8 @@ export const SOURCE_REGISTRY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // A structured `source` longer than this as JSON is always sent and never
 // remembered (codec/source-elision.ts, domain/source-registry); typical
 // NMEA 2000 sources are a few hundred characters. The receiver's remembered
-// sources are also capped in total JSON length across all clients.
+// sources are also capped in total length across all clients, each counting
+// its key (client, context, `$source`) plus its source's JSON.
 export const SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH = 2048;
 export const SOURCE_REGISTRY_REMEMBERED_SOURCES_MAX_JSON_LENGTH = 4 * 1024 * 1024;
 
