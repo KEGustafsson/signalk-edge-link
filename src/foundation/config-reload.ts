@@ -40,7 +40,8 @@ export interface DebounceHandlerOpts {
  */
 export interface DebouncedConfigHandler {
   (): void;
-  flush(): Promise<void>;
+  /** Resolves false when the load failed (already logged), true otherwise. */
+  flush(): Promise<boolean>;
 }
 
 /** Mutable serialization state shared between the producer and queued callers. */
@@ -87,7 +88,14 @@ async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
     return;
   }
 
-  const hashSource = content || JSON.stringify(readFallback) || "";
+  // Only an absent file (null) falls back. A zero-byte file is what power loss
+  // or a full disk leaves behind; treating it as absent would switch a curated
+  // subscription to the `path: "*"` fallback.
+  if (content !== null && content.trim() === "") {
+    throw new Error(`${name} file is empty — keeping previous configuration`);
+  }
+
+  const hashSource = content ?? (JSON.stringify(readFallback) || "");
   const contentHash = crypto.createHash(CONTENT_HASH_ALGORITHM).update(hashSource).digest("hex");
 
   if (contentHash === state.configContentHashes[name]) {
@@ -98,7 +106,7 @@ async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
   // Parse failure propagates: we do not advance the hash (the update below is
   // gated on success), so a subsequent file event with corrected content is not
   // silently skipped.
-  const parsed: unknown = content ? JSON.parse(content) : readFallback;
+  const parsed: unknown = content !== null ? JSON.parse(content) : readFallback;
 
   // Processing failure propagates too: leaving the previous hash intact lets a
   // retry re-detect the same content as still-pending.
@@ -173,12 +181,14 @@ export function createDebouncedConfigHandler(opts: DebounceHandlerOpts): Debounc
     }, FILE_WATCH_DEBOUNCE_DELAY);
   } as DebouncedConfigHandler;
 
-  handleChange.flush = async function flush(): Promise<void> {
+  handleChange.flush = async function flush(): Promise<boolean> {
     clearTimeout(state.configDebounceTimers[name]);
     try {
       await runLoad(opts, ser);
+      return true;
     } catch (err: unknown) {
       reportError(err);
+      return false;
     }
   };
 

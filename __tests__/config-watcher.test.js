@@ -144,6 +144,32 @@ describe("createDebouncedConfigHandler", () => {
     });
   });
 
+  test("treats a zero-byte file as an error, not as missing", async () => {
+    // A truncated subscription.json must not become the subscribe-everything
+    // fallback; the previous configuration stays in place.
+    const emptyPath = path.join(tmpDir, "subscription.json");
+    await fs.promises.writeFile(emptyPath, "");
+    const processConfig = jest.fn().mockResolvedValue(undefined);
+    const app = { debug: jest.fn(), error: jest.fn() };
+    const state = { configDebounceTimers: {}, configContentHashes: {} };
+
+    const handleChange = createDebouncedConfigHandler({
+      name: "Subscription",
+      getFilePath: () => emptyPath,
+      processConfig,
+      state,
+      instanceId: "default",
+      app,
+      readFallback: { context: "*", subscribe: [{ path: "*" }] }
+    });
+
+    await expect(handleChange.flush()).resolves.toBe(false);
+    expect(processConfig).not.toHaveBeenCalled();
+    expect(app.error).toHaveBeenCalledWith(
+      expect.stringContaining("Subscription file is empty — keeping previous configuration")
+    );
+  });
+
   test("does not invoke processConfig once state.stopped is set during debounce", async () => {
     const configPath = path.join(tmpDir, "delta_timer.json");
     await fs.promises.writeFile(configPath, JSON.stringify({ deltaTimer: 500 }), "utf-8");
