@@ -53,11 +53,13 @@ function validateStartPreconditions(ctx: ConnectionContext): void {
   }
 }
 
-/** Status text for a failed start: the unhealthy status the startup path
- *  set, else the error message without its `[instanceId]` prefix. */
-function startFailureText(ctx: ConnectionContext, err: unknown): string {
+/** Status text for a failed start: the unhealthy status this start attempt
+ *  set (e.g. a bind error), else the error message without its `[instanceId]`
+ *  prefix. A status older than `statusSeqAtStart` is a previous attempt's
+ *  failure and must not be reported as this one's cause. */
+function startFailureText(ctx: ConnectionContext, err: unknown, statusSeqAtStart: number): string {
   const { state, instanceId } = ctx;
-  if (state.instanceStatus && !state.isHealthy) {
+  if (state.statusSeq !== statusSeqAtStart && state.instanceStatus && !state.isHealthy) {
     return state.instanceStatus;
   }
   const msg = (err instanceof Error ? err.message : String(err)).replace(`[${instanceId}] `, "");
@@ -79,6 +81,7 @@ export async function start(ctx: ConnectionContext): Promise<void> {
   state.stopped = false;
   state.options = options;
   state.isServerMode = isServer(ctx);
+  const statusSeqAtStart = state.statusSeq;
 
   // Throws (after forcing Stopped) on an invalid key or port, so nothing
   // below runs for a config that cannot start.
@@ -116,7 +119,7 @@ export async function start(ctx: ConnectionContext): Promise<void> {
   } catch (err) {
     // Keep the cause (e.g. "Failed to start – port N already in use") as the
     // status; stop() would otherwise overwrite it with "Stopped".
-    ctx.startFailure = startFailureText(ctx, err);
+    ctx.startFailure = startFailureText(ctx, err, statusSeqAtStart);
     // Full teardown before rethrowing: startServer()/startClient() may have
     // allocated sockets, timers, heartbeat, or pipeline state before failing.
     // stop() is idempotent, so it is safe even from a partial start and even

@@ -113,6 +113,41 @@ describe("connection manager", () => {
     }
   });
 
+  test("a retried start reports its own failure, not the previous attempt's", async () => {
+    const { createConnection } = require("../../lib/app/connection");
+    const failures = ["disk A unavailable", "disk B unavailable"];
+    app.getDataDirPath = jest.fn(() => {
+      throw new Error(failures.shift());
+    });
+    const conn = createConnection(
+      app,
+      {
+        name: "cli",
+        serverType: "client",
+        udpPort: 4594,
+        udpAddress: "127.0.0.1",
+        secretKey: KEY,
+        protocolVersion: 3
+      },
+      "cli",
+      "test",
+      jest.fn()
+    );
+
+    await expect(conn.start()).rejects.toThrow("disk A unavailable");
+    expect(conn.getStatus()).toEqual({
+      text: "Failed to start: disk A unavailable",
+      healthy: false
+    });
+
+    await expect(conn.start()).rejects.toThrow("disk B unavailable");
+    expect(conn.getStatus()).toEqual({
+      text: "Failed to start: disk B unavailable",
+      healthy: false
+    });
+    expect(conn.getMetricsApi().metrics.lastError).toBe("Failed to start: disk B unavailable");
+  });
+
   test("stopping the plugin does not report a plugin error", async () => {
     await plugin.start({
       connections: [

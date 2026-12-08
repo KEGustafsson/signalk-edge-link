@@ -26,6 +26,9 @@ export interface InstanceState {
   instanceStatus: string;
   /** True while the connection is operating normally and sending/receiving data. */
   isHealthy: boolean;
+  /** Incremented on every status change; `start()` compares it to tell a status
+   *  set by the current start attempt from one left by an earlier attempt. */
+  statusSeq: number;
   /** Active configuration for this instance; null when the plugin is stopped. */
   options: ConnectionConfig | null;
   /** Bound UDP socket; null before `start()` or after `stop()`. */

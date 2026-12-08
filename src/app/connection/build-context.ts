@@ -73,6 +73,7 @@ function createInitialState(
     instanceName: typeof options.name === "string" && options.name ? options.name : instanceId,
     instanceStatus: "",
     isHealthy: false,
+    statusSeq: 0,
     options,
     socketUdp: null,
     readyToSend: false,
@@ -193,6 +194,7 @@ function createStatusHelper(
   const { app, instanceId, onStatusChange } = args;
   function setStatus(msg: string, healthyOverride?: boolean): void {
     state.instanceStatus = msg;
+    state.statusSeq++;
     state.isHealthy =
       typeof healthyOverride === "boolean"
         ? healthyOverride
