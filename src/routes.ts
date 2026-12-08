@@ -504,12 +504,19 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
    * first instance happens to be a server.
    */
   function getFirstClientBundle() {
+    // A client registered with a configuration error has no runtime files;
+    // prefer one that started so the legacy single-instance routes keep working.
+    let fallback: InstanceBundle | null = null;
     for (const bundle of instanceRegistry.getAll()) {
-      if (!bundle.state.isServerMode) {
+      if (bundle.state.isServerMode) {
+        continue;
+      }
+      if (bundle.state.subscriptionFile) {
         return bundle;
       }
+      fallback = fallback ?? bundle;
     }
-    return null;
+    return fallback;
   }
 
   // Rate limiting state
