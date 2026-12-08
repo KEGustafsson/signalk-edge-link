@@ -24,6 +24,7 @@ import { PacketBuilder, PacketParser } from "../../codec/packet-codec";
 import { RetransmitQueue } from "../reliability/retransmit-queue";
 import { resetValueDedupState } from "../../codec/value-dedup";
 import { resetPathThrottleState } from "../../codec/delta-sanitizer";
+import { resetSourceElision } from "../../codec/source-elision";
 import { MetricsPublisher } from "../metrics/publisher";
 import { CongestionControl } from "../congestion";
 import { BondingManager } from "../bonding";
@@ -176,7 +177,8 @@ function buildClientContext(
   // every later sentinel for those paths expands to a stale value. The
   // throttle deadband state has the same failure mode — a value recorded as
   // "sent" that never arrived would suppress every later value within the
-  // deadband of it — so it resets alongside.
+  // deadband of it — so it resets alongside. A structured source the packet
+  // carried may not have arrived either, so source elision resets too.
   const dedupState = createDedupState();
   const throttleState = createThrottleState();
 
@@ -188,6 +190,7 @@ function buildClientContext(
     onPacketDropped: (sequence, reason) => {
       resetValueDedupState(dedupState);
       resetPathThrottleState(throttleState);
+      resetSourceElision(state);
       app.debug(`v2 dedup/throttle baseline reset: seq=${sequence} ${reason} without delivery`);
     }
   });

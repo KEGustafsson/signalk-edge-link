@@ -202,4 +202,21 @@ describe("source elision in the send pipelines", () => {
       expect(sentUpdate(2).source).toEqual(N2K_SOURCE);
     }
   );
+
+  test("v2: a packet dropped from the retransmit queue unacknowledged resends its source", async () => {
+    const pipe = createPipeline(2, "client", makeApp(), makeState(), createMetrics());
+    const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(0).source).toEqual(N2K_SOURCE);
+
+    // The packet that carried the source expires without an ACK.
+    expect(pipe.getRetransmitQueue().expireOld(-1)).toBe(1);
+
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
+
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(2)).not.toHaveProperty("source");
+  });
 });
