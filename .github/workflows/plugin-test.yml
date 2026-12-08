@@ -92,11 +92,26 @@ on:
         default: '["latest"]'
         type: string
 
+# Read-only token for the called workflow; it only checks out and tests.
+permissions:
+  contents: read
+
+# Push and pull_request both fire for every commit on a PR branch. Grouping by
+# branch lets the later run cancel the earlier one, so the full OS × Node
+# matrix runs once per commit, and a newer push cancels a superseded run.
+# Manual runs get their own group so they never cancel the automatic one.
+concurrency:
+  group: plugin-ci-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'auto' }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   # ── Automatic runs (push / pull request) ──────────────────
   test-plugin-auto:
     if: ${{ github.event_name != 'workflow_dispatch' }}
-    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
+    # Pinned to signalk-server master as resolved by CI on 2026-11-09. A
+    # moving @master ref let an upstream change alter or break this run
+    # without a commit here. Bump deliberately.
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@c08587e76ea7e843e3fb61a305bb82a0b3279abb
     with:
       test-command: npm run test
       build-command: npm run build --if-present
@@ -111,7 +126,10 @@ jobs:
   # ── Manual runs (workflow_dispatch with custom inputs) ────
   test-plugin-manual:
     if: ${{ github.event_name == 'workflow_dispatch' }}
-    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
+    # Pinned to signalk-server master as resolved by CI on 2026-11-09. A
+    # moving @master ref let an upstream change alter or break this run
+    # without a commit here. Bump deliberately.
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@c08587e76ea7e843e3fb61a305bb82a0b3279abb
     with:
       test-command: ${{ inputs.test-command }}
       build-command: ${{ inputs.build-command }}
