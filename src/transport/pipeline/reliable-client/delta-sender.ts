@@ -5,7 +5,7 @@
  *
  * Extracted from the v2 client factory: payload shape helpers, path-latency
  * recording, and the full `sendDelta` send pipeline (sanitize → filter →
- * quantize → throttle → dedup → encode → compress → encrypt → packet → UDP →
+ * quantize → throttle → source elision → dedup → encode → compress → encrypt → packet → UDP →
  * retransmit-queue).
  *
  * @module transport/pipeline/reliable-client/delta-sender
@@ -23,6 +23,11 @@ import {
 import { dedupDeltaPayload, resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { encodeCompactPayload } from "../../../codec/compact-delta";
+import {
+  elideRepeatedSourcesInPayload,
+  resetSourceElision,
+  sourceElisionStateFor
+} from "../../../codec/source-elision";
 import { deltaBuffer, compressPayload, encodeMsgpack } from "../../../codec/compression";
 import {
   MAX_SAFE_UDP_PAYLOAD,
@@ -94,7 +99,7 @@ export function recordPathLatencies(ctx: ClientContext, deltaPayload: DeltaPaylo
 
 /**
  * Apply the outbound delta transforms (sanitize → filter → quantize →
- * throttle → dedup → path-dictionary) and return the processed payload plus
+ * throttle → source elision → dedup → path-dictionary) and return the processed payload plus
  * the deduped payload (used for path stats / latency recording), or null when
  * the whole payload is dropped by a sanitize/filter/throttle stage.
  */
@@ -132,9 +137,13 @@ function prepareDeltaPayload(
     return null;
   }
 
+  // After filter and throttle, so an update they drop never marks its
+  // structured source as sent.
+  const elidedDelta = elideRepeatedSourcesInPayload(throttledDelta, sourceElisionStateFor(state));
+
   const dedupedDelta = options.useValueDedup
-    ? dedupDeltaPayload(throttledDelta, ctx.dedupState)
-    : throttledDelta;
+    ? dedupDeltaPayload(elidedDelta, ctx.dedupState)
+    : elidedDelta;
 
   const processed = options.usePathDictionary ? encodeDeltaPayload(dedupedDelta) : dedupedDelta;
   return { processed, deduped: dedupedDelta };
@@ -186,10 +195,11 @@ function reportSendDeltaError(ctx: ClientContext, error: unknown): void {
   // failure happened before the packet was queued (compress/encrypt/encode),
   // nothing will ever carry them, and the cached baseline would silently
   // suppress the same values from the next delta. Resync rather than lose
-  // them — the throttle deadband state records "sent" at the same point and
-  // fails the same way, so it resets alongside.
+  // them — the throttle deadband state and the source-elision state record
+  // "sent" at the same point and fail the same way, so they reset alongside.
   resetValueDedupState(ctx.dedupState);
   resetPathThrottleState(ctx.throttleState);
+  resetSourceElision(ctx.state);
   const msg = error instanceof Error ? error.message : String(error);
   if (msg.includes("compress")) {
     app.error(`v2 compression error: ${msg}`);

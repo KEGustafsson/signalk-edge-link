@@ -14,10 +14,16 @@
  * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
  * their `source`: the receiver derives the dispatch key from it in that case.
  *
+ * The send pipelines (v1 packCrypt, v2/v3 sendDelta) apply it after the path
+ * filter and throttle, so only updates that are put on the wire mark their
+ * source as sent; a failed send resets the state.
+ *
  * @module codec/source-elision
  */
 
 import type { Delta, DeltaUpdate } from "../foundation/types";
+import type { DeltaPayload } from "./delta-sanitizer";
+import { mapDeltaPayload } from "./delta-sanitizer/internal";
 
 /** Resend interval so a receiver that lost its state relearns each source. */
 export const SOURCE_RESEND_INTERVAL_MS = 60_000;
@@ -110,4 +116,16 @@ export function elideRepeatedSources(
     }
   }
   return updates === null ? delta : { ...delta, updates };
+}
+
+/** {@link elideRepeatedSources} over each delta of a send payload, in order.
+ *  Returns the input reference when nothing is omitted. */
+export function elideRepeatedSourcesInPayload(
+  payload: DeltaPayload,
+  state: SourceElisionState,
+  nowMs: number = Date.now()
+): DeltaPayload {
+  // elideRepeatedSources never returns null, so only an empty payload maps to
+  // null; it carries nothing to elide.
+  return mapDeltaPayload(payload, (d) => elideRepeatedSources(d, state, nowMs)) ?? payload;
 }

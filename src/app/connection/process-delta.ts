@@ -21,7 +21,6 @@ import {
 import { extractLiveMeta, resolveSelfContext } from "../../codec/metadata-codec";
 import type { SignalKApp } from "../../foundation/types";
 import { sanitizeDeltaForSignalK, stripOwnDataFromDelta } from "../../codec/delta-sanitizer";
-import { elideRepeatedSources, sourceElisionStateFor } from "../../codec/source-elision";
 import type { Delta } from "../../foundation/types";
 import { ensureFleetMetrics } from "../../transport/fleet/common";
 import type { ConnectionContext } from "./context";
@@ -266,5 +265,5 @@ export function processDelta(ctx: ConnectionContext, delta: Delta): void {
   const now = Date.now();
   if (suppressDuplicate(ctx, outboundDelta, now)) return;
 
-  enqueueOutbound(ctx, elideRepeatedSources(outboundDelta, sourceElisionStateFor(state), now));
+  enqueueOutbound(ctx, outboundDelta);
 }

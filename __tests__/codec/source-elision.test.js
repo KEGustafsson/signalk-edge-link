@@ -7,8 +7,12 @@ const {
   sourceElisionStateFor,
   SOURCE_RESEND_INTERVAL_MS
 } = require("../../src/codec/source-elision");
+const compression = require("../../lib/codec/compression");
 const { deltaBuffer } = require("../../lib/pipeline-utils");
 const { handleMessageBySource } = require("../../lib/source-dispatch");
+const createV1Pipeline = require("../../lib/pipeline");
+const { createPipeline } = require("../../lib/pipeline-factory");
+const createMetrics = require("../../lib/metrics");
 
 const N2K_SOURCE = {
   label: "n2k-gateway",
@@ -91,4 +95,107 @@ describe("elideRepeatedSources", () => {
     const without = deltaBuffer(elideRepeatedSources(delta(), state, 1), true).length;
     expect(without).toBeLessThan(withSource - 50);
   });
+});
+
+describe("source elision in the send pipelines", () => {
+  const SECRET = "12345678901234567890123456789012";
+
+  function makeState() {
+    return {
+      options: {
+        secretKey: SECRET,
+        udpAddress: "127.0.0.1",
+        udpPort: 12345,
+        protocolVersion: 2,
+        useMsgpack: false,
+        usePathDictionary: false,
+        initialSequence: 0,
+        reliability: {},
+        congestionControl: {},
+        pathFilter: { deny: ["navigation.courseOverGroundTrue"] }
+      },
+      deltaTimerTime: 1000,
+      instanceId: null,
+      avgBytesPerDelta: 200,
+      maxDeltasPerBatch: 5,
+      lastPacketTime: 0,
+      readyToSend: true,
+      deltas: [],
+      socketUdp: { send: jest.fn((buf, port, addr, cb) => cb && cb(null)) }
+    };
+  }
+
+  function makeApp() {
+    return {
+      debug: jest.fn(),
+      error: jest.fn(),
+      handleMessage: jest.fn(),
+      setPluginStatus: jest.fn(),
+      setProviderStatus: jest.fn()
+    };
+  }
+
+  const pipelines = {
+    v1: (state) => {
+      const pipe = createV1Pipeline(makeApp(), state, createMetrics());
+      return (d) => pipe.packCrypt([d], SECRET, "127.0.0.1", 12345);
+    },
+    v2: (state) => {
+      const pipe = createPipeline(2, "client", makeApp(), state, createMetrics());
+      return (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
+    }
+  };
+
+  function withPath(path) {
+    const d = delta();
+    d.updates[0].values = [{ path, value: 1 }];
+    return d;
+  }
+
+  let serialize;
+  beforeEach(() => {
+    serialize = jest.spyOn(compression, "deltaBuffer");
+  });
+  afterEach(() => {
+    serialize.mockRestore();
+  });
+
+  /** The update of the n-th serialized payload. */
+  const sentUpdate = (n) => serialize.mock.calls[n][0][0].updates[0];
+
+  test.each(Object.keys(pipelines))(
+    "%s: an update the path filter drops does not mark its source as sent",
+    async (version) => {
+      const send = pipelines[version](makeState());
+
+      await send(withPath("navigation.courseOverGroundTrue"));
+      expect(serialize).not.toHaveBeenCalled();
+
+      await send(withPath("navigation.speedOverGround"));
+      expect(sentUpdate(0).source).toEqual(N2K_SOURCE);
+
+      await send(withPath("navigation.speedOverGround"));
+      expect(sentUpdate(1)).not.toHaveProperty("source");
+      expect(sentUpdate(1).$source).toBe("n2k-gateway.3");
+    }
+  );
+
+  test.each(Object.keys(pipelines))(
+    "%s: a failed send makes the next update carry its source again",
+    async (version) => {
+      const send = pipelines[version](makeState());
+
+      await send(withPath("navigation.speedOverGround"));
+      expect(sentUpdate(0).source).toEqual(N2K_SOURCE);
+
+      const compress = jest
+        .spyOn(compression, "compressPayload")
+        .mockRejectedValueOnce(new Error("compress failed"));
+      await send(withPath("navigation.speedOverGround")).catch(() => {});
+      compress.mockRestore();
+
+      await send(withPath("navigation.speedOverGround"));
+      expect(sentUpdate(2).source).toEqual(N2K_SOURCE);
+    }
+  );
 });

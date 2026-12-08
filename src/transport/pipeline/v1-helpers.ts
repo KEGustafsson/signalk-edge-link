@@ -23,6 +23,12 @@ import {
   type PathThrottleState
 } from "../../codec/delta-sanitizer";
 import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../codec/source-dispatch";
+import {
+  elideRepeatedSourcesInPayload,
+  resetSourceElision,
+  sourceElisionStateFor,
+  type SourceElisionState
+} from "../../codec/source-elision";
 import { deltaBuffer, compressPayload, brotliDecompressAsync } from "../../codec/compression";
 import { udpSendAsync as _udpSendAsyncShared } from "../udp-socket-manager";
 import {
@@ -60,13 +66,15 @@ export interface V1PipelineContext {
 
 /**
  * Applies the v1 outbound delta transforms (filter → quantize → throttle →
- * path-dictionary encoding) and returns the processed payload, or null if the
- * payload was entirely dropped by a filter/throttle stage.
+ * source elision → path-dictionary encoding) and returns the processed
+ * payload, or null if the payload was entirely dropped by a filter/throttle
+ * stage.
  */
 export function prepareOutboundDelta(
   delta: Delta | Delta[],
   options: ConnectionConfig,
-  throttleState: PathThrottleState
+  throttleState: PathThrottleState,
+  elisionState: SourceElisionState
 ): { processed: Delta | Delta[]; sentItems: Delta[] } | null {
   const filterConfig = options.pathFilter;
   const filtered = filterConfig
@@ -87,14 +95,17 @@ export function prepareOutboundDelta(
   if (throttled === null) {
     return null;
   }
+  // After filter and throttle, so an update they drop never marks its
+  // structured source as sent.
+  const elided = elideRepeatedSourcesInPayload(throttled, elisionState) as Delta | Delta[];
 
   const processed = options.usePathDictionary
-    ? Array.isArray(throttled)
-      ? throttled.map(encodeDelta)
-      : encodeDelta(throttled)
-    : throttled;
+    ? Array.isArray(elided)
+      ? elided.map(encodeDelta)
+      : encodeDelta(elided)
+    : elided;
 
-  const sentItems = Array.isArray(throttled) ? throttled : [throttled];
+  const sentItems = Array.isArray(elided) ? elided : [elided];
   return { processed, sentItems };
 }
 
@@ -327,9 +338,15 @@ export async function packCrypt(
       return;
     }
 
-    // Filter → quantize → throttle → path-dictionary encoding. Returns null
-    // when the whole payload is dropped by a filter/throttle stage.
-    const prepared = prepareOutboundDelta(delta, state.options, throttleState);
+    // Filter → quantize → throttle → source elision → path-dictionary
+    // encoding. Returns null when the whole payload is dropped by a
+    // filter/throttle stage.
+    const prepared = prepareOutboundDelta(
+      delta,
+      state.options,
+      throttleState,
+      sourceElisionStateFor(state)
+    );
     if (prepared === null) {
       return;
     }
@@ -370,6 +387,8 @@ export async function packCrypt(
 
     state.lastPacketTime = Date.now();
   } catch (error: unknown) {
+    // The update that carried a structured source may not have been sent.
+    resetSourceElision(state);
     reportPackCryptError(app, recordError, error);
   }
 }
