@@ -163,6 +163,98 @@ describe("source replication registry", () => {
     expect(record.raw.source).toEqual(n2k);
   });
 
+  test("an omitted source with no record or remembered source is restored by the next full one", () => {
+    // A receiver restart: the sender still omits the source it sent before.
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const n2k = { label: "N2K", type: "NMEA2000", src: "3", pgn: 129026 };
+    const update = (timestamp, source) => ({
+      timestamp,
+      $source: "n2k.3",
+      ...(source ? { source } : {}),
+      values: [{ path: "navigation.speedOverGround", value: 1 }]
+    });
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:10.000Z")] },
+      "client-a"
+    );
+    let record = registry.snapshot().sources.find((s) => s.raw.$source === "n2k.3");
+    expect(record.identity).toMatchObject({ label: "legacy:n2k.3", type: "legacy" });
+
+    // The resend carries an older timestamp (a delayed packet); it still
+    // replaces the placeholder.
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:05.000Z", n2k)] },
+      "client-a"
+    );
+    record = registry.snapshot().sources.find((s) => s.raw.$source === "n2k.3");
+    expect(record.identity).toMatchObject({ label: "N2K", type: "NMEA2000", pgn: 129026 });
+    expect(registry.getMetrics().conflicts).toBe(0);
+  });
+
+  test("an omitted source whose record was evicted is restored by the next full one", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const n2k = { label: "N2K", type: "NMEA2000", src: "3", pgn: 129026 };
+    const update = ($source, timestamp, source) => ({
+      timestamp,
+      $source,
+      ...(source ? { source } : {}),
+      values: [{ path: "navigation.speedOverGround", value: 1 }]
+    });
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("n2k.3", "2026-04-27T00:00:00.000Z", n2k)] },
+      "client-a"
+    );
+    // Distinct `$source` values evict both the record and the remembered source.
+    for (let i = 0; i < SOURCE_REGISTRY_MAX_RECORDS; i++) {
+      registry.upsertFromDelta(
+        {
+          context: "vessels.self",
+          updates: [
+            update(`ais.${i}`, "2026-04-27T00:00:01.000Z", { label: "ais", type: "NMEA0183" })
+          ]
+        },
+        "client-b"
+      );
+    }
+    expect(registry.snapshot().sources.find((s) => s.raw.$source === "n2k.3")).toBeUndefined();
+
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("n2k.3", "2026-04-27T00:00:30.000Z")] },
+      "client-a"
+    );
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("n2k.3", "2026-04-27T00:00:20.000Z", n2k)] },
+      "client-a"
+    );
+    const record = registry.snapshot().sources.find((s) => s.raw.$source === "n2k.3");
+    expect(record.identity).toMatchObject({ label: "N2K", type: "NMEA2000", pgn: 129026 });
+  });
+
+  test("a later $source-only update from another client keeps the structured label and type", () => {
+    const registry = createSourceRegistry({ debug: jest.fn() });
+    const update = (timestamp, source) => ({
+      timestamp,
+      $source: "n2k.3",
+      ...(source ? { source } : {}),
+      values: [{ path: "navigation.speedOverGround", value: 1 }]
+    });
+    registry.upsertFromDelta(
+      {
+        context: "vessels.self",
+        updates: [update("2026-04-27T00:00:00.000Z", { label: "N2K", type: "NMEA2000" })]
+      },
+      "client-a"
+    );
+    registry.upsertFromDelta(
+      { context: "vessels.self", updates: [update("2026-04-27T00:00:01.000Z")] },
+      "client-b"
+    );
+
+    const record = registry.snapshot().sources.find((s) => s.raw.$source === "n2k.3");
+    expect(record.identity).toMatchObject({ label: "N2K", type: "NMEA2000" });
+    expect(record.provenance.sourceClientInstanceId).toBe("client-b");
+  });
+
   test("an omitted source is taken from the same context, not another one", () => {
     const registry = createSourceRegistry({ debug: jest.fn() });
     const nmea = (sentence) => ({ label: "gps", type: "NMEA0183", talker: "GP", sentence });

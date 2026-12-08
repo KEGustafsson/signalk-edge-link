@@ -31,6 +31,7 @@ import type {
 } from "../foundation/types";
 import { SOURCE_REGISTRY_MAX_RECORDS, SOURCE_REGISTRY_TTL_MS } from "../foundation/constants";
 import { toMergeHash } from "./source-registry/merge-hash";
+import { chooseValue, pickOverPlaceholder } from "./source-registry/choose-value";
 
 /** Wire schema version for source-replication snapshots. Bump on breaking changes. */
 export const SOURCE_REPLICATION_SCHEMA_VERSION = 1;
@@ -141,36 +142,6 @@ function createSourceKey(
     return `source-identity:${identityHash}`;
   }
   return "source-identity:unknown";
-}
-
-function chooseValue(
-  current: unknown,
-  incoming: unknown,
-  currentTs: number,
-  incomingTs: number,
-  conflicts: { count: number }
-): unknown {
-  if (incoming === undefined || incoming === null || incoming === "") {
-    return current;
-  }
-  if (current === undefined || current === null || current === "") {
-    return incoming;
-  }
-  // Fast path: the six identity fields this runs over are primitives, so a
-  // reference/value comparison settles almost every call without the two
-  // JSON.stringify allocations.
-  if (current === incoming) {
-    return current;
-  }
-  if (typeof current !== "object" && typeof incoming !== "object") {
-    conflicts.count++;
-    return incomingTs >= currentTs ? incoming : current;
-  }
-  if (JSON.stringify(current) === JSON.stringify(incoming)) {
-    return current;
-  }
-  conflicts.count++;
-  return incomingTs >= currentTs ? incoming : current;
 }
 
 /** Shared mutable state + deps for the source registry's module-level helpers. */
@@ -332,8 +303,10 @@ function mergeExistingRecord(
     chooseValue(current, incoming, currentTs, updateTsMs, conflictCounter);
 
   const id = mergedBase.identity;
-  id.label = pick(existing.identity.label, id.label) as string;
-  id.type = pick(existing.identity.type, id.type) as string;
+  const sourceRef = mergedBase.raw.$source ?? existing.raw?.$source;
+  const legacyLabel = sourceRef ? `legacy:${sourceRef}` : undefined;
+  id.label = pickOverPlaceholder(existing.identity.label, id.label, legacyLabel, pick) as string;
+  id.type = pickOverPlaceholder(existing.identity.type, id.type, "legacy", pick) as string;
   id.src = pick(existing.identity.src, id.src) as string | undefined;
   id.instance = pick(existing.identity.instance, id.instance) as string | undefined;
   id.pgn = pick(existing.identity.pgn, id.pgn) as number | undefined;
