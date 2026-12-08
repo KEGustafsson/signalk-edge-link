@@ -165,7 +165,7 @@ How the two modes work: [protocol-v3.md](protocol-v3.md). Settings and defaults:
 Configuration is a `connections` array; each entry is one independent link. A legacy single-object config is converted to a one-item array at startup ([section 18](#18-upgrades-and-migration)).
 
 - Each server connection needs its own UDP port. The configuration panel blocks a save with duplicate server ports.
-- `name` (max 40 characters) labels the connection in the UI and logs and names its runtime config directory.
+- `name` (max 40 characters) labels the connection in the UI and logs. Its slug names the runtime config directory only when the connection has no `connectionId` ([section 8](#8-runtime-configuration-files)).
 - Server connections must not contain `congestionControl`, `bonding`, `alertThresholds` or `skipOwnData`. The full validation rules are in [configuration-reference.md](configuration-reference.md).
 
 **Partial startup failure.** A connection that fails to start (for example `EADDRINUSE` on its `udpPort`, or an interface that is not up yet) does not stop the others. It stays registered and shows as unhealthy, and the plugin status reads `N/M active — <name>: <error>`. The failed connection is retried with exponential backoff from 30 s up to 300 s, so it comes up once the cause clears. If every connection fails, the status is `Startup failed: <first error>`. A connection whose configuration fails validation is not started and not retried; it is listed in `/status` and `/connections` as unhealthy with the status `Configuration error: <validation error>`, and the other connections start. Duplicate server ports still stop every connection.

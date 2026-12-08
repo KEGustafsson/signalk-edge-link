@@ -269,7 +269,7 @@ Each pcap record starts with a fixed 20-byte pseudo-header, followed by the pack
 | 2–3   | Peer UDP port, big-endian                                                |
 | 4–19  | Peer address: IPv4 in bytes 4–7, IPv6 in all 16 bytes; zero when unknown |
 
-For a sent packet the recorded peer is the destination the pipeline requested: the configured server address, or the source of the last ACK for a recovery-burst retransmission. With bonding enabled the packet is sent over the active link, whose address can differ from the recorded one. In Wireshark, open Preferences → Protocols → DLT_USER → Encapsulations Table, add `User 0 (DLT=147)` with payload protocol `data` and header size `20`; the pseudo-header then shows as a separate field and the packet bytes start at the v3 header ([protocol-v3-spec.md](protocol-v3-spec.md)). Captures before this layout carried a 1-byte direction prefix instead.
+For a sent packet the recorded peer is the destination the pipeline requested: the configured server address and port, including for a recovery-burst retransmission. A configured hostname is recorded with address family `0`. With bonding enabled the packet is sent over the active link, whose address can differ from the recorded one. In Wireshark, open Preferences → Protocols → DLT_USER → Encapsulations Table, add `User 0 (DLT=147)` with payload protocol `data` and header size `20`; the pseudo-header then shows as a separate field and the packet bytes start at the v3 header ([protocol-v3-spec.md](protocol-v3-spec.md)). Captures before this layout carried a 1-byte direction prefix instead.
 
 ---
 
