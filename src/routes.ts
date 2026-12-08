@@ -534,9 +534,11 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   const authFailureMap = new Map<string, AuthFailureBudget>();
   /**
    * Shared budget for new sources that arrive while authFailureMap holds
-   * RATE_LIMIT_MAX_KEYS unexpired lockouts. A lockout is never evicted before
-   * it expires; the new source is counted here instead, and once this budget
-   * is spent every source without its own entry gets 429 until it resets.
+   * RATE_LIMIT_MAX_KEYS unexpired budgets. No budget is evicted before its
+   * window ends, so a source cannot reset its count by pushing itself out with
+   * failures from other addresses; the new source is counted here instead, and
+   * once this budget is spent every source without its own entry gets 429
+   * until it resets.
    */
   let authFailureOverflow: AuthFailureBudget | null = null;
   const authDenialLogMap = new Map<string, { lastLogged: number; suppressed: number }>();
@@ -567,23 +569,15 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     return !!budget && isLockedOut(budget, Date.now());
   }
 
-  /** Drop an expired entry, else the oldest one that is not a lockout; false if none. */
-  function evictAuthFailureEntry(now: number): boolean {
-    let oldestUnlocked: string | null = null;
+  /** Drop one expired entry; false if every entry is still in its window. */
+  function evictExpiredAuthFailureEntry(now: number): boolean {
     for (const [key, budget] of authFailureMap.entries()) {
       if (now >= budget.resetTime) {
         authFailureMap.delete(key);
         return true;
       }
-      if (oldestUnlocked === null && !isLockedOut(budget, now)) {
-        oldestUnlocked = key;
-      }
     }
-    if (oldestUnlocked === null) {
-      return false;
-    }
-    authFailureMap.delete(oldestUnlocked);
-    return true;
+    return false;
   }
 
   function recordAuthFailure(key: string): void {
@@ -593,7 +587,11 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       entry.count++;
       return;
     }
-    if (!entry && authFailureMap.size >= RATE_LIMIT_MAX_KEYS && !evictAuthFailureEntry(now)) {
+    if (
+      !entry &&
+      authFailureMap.size >= RATE_LIMIT_MAX_KEYS &&
+      !evictExpiredAuthFailureEntry(now)
+    ) {
       if (authFailureOverflow && now < authFailureOverflow.resetTime) {
         authFailureOverflow.count++;
       } else {

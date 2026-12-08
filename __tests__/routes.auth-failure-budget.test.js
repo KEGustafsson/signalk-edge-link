@@ -115,16 +115,32 @@ describe("management auth failure budget", () => {
     expect((await status("2001:db8:1:2:0:0:1.2.3.4", TOKEN)).statusCode).toBe(429);
   });
 
-  test("a full source map evicts a source that is not locked out, never a lockout", async () => {
+  test("a full source map never drops a budget before its window ends", async () => {
     const { status } = setup(createRoutesWithMaxKeys(3));
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 9; i++) {
       await status("192.0.2.1", `guess-${i}`);
     }
+    for (let i = 2; i <= 9; i++) {
+      await status(`192.0.2.${i}`, "guess");
+    }
+
+    await status("192.0.2.1", "guess-9");
+    expect((await status("192.0.2.1", TOKEN)).statusCode).toBe(429);
+  });
+
+  test("a full source map makes room by dropping an expired budget", async () => {
+    const { status } = setup(createRoutesWithMaxKeys(3));
+    await status("192.0.2.1", "guess");
+    now += 30_000;
     await status("192.0.2.2", "guess");
     await status("192.0.2.3", "guess");
-    await status("192.0.2.4", "guess");
+    now += 30_000;
 
-    expect((await status("192.0.2.1", TOKEN)).statusCode).toBe(429);
+    for (let i = 0; i < 10; i++) {
+      await status("192.0.2.4", `guess-${i}`);
+    }
+    expect((await status("192.0.2.4", TOKEN)).statusCode).toBe(429);
+    expect((await status("203.0.113.1", TOKEN)).statusCode).toBe(200);
   });
 
   test("new sources share one budget while the source map holds only lockouts", async () => {
