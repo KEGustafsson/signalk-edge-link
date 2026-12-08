@@ -22,6 +22,7 @@ import {
 } from "../foundation/constants";
 import type CircularBuffer from "../foundation/circular-buffer";
 import type { LinkHealth, FailoverThresholds, LinkState } from "./bonding-types";
+import { sendAddressFor } from "./udp-socket-manager";
 
 /** Link-status string values needed by socket-recovery bookkeeping. */
 export interface RecoveryStatuses {
@@ -402,7 +403,7 @@ export function sendHeartbeatProbe(
   report: (message: string) => void
 ): void {
   try {
-    link.socket!.send(probe, link.port, link.address, (err?: Error | null) => {
+    link.socket!.send(probe, link.port, sendAddressFor(link.address), (err?: Error | null) => {
       if (err) {
         report(`heartbeat send error: ${err.message}`);
       }

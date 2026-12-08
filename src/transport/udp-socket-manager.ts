@@ -18,7 +18,87 @@
  */
 
 import * as dgram from "dgram";
+import { isIP } from "net";
+import { lookup } from "dns";
 import { UDP_RETRY_MAX, UDP_RETRY_DELAY, UDP_SEND_TIMEOUT_MS } from "../foundation/constants";
+
+/** Re-resolve a configured hostname at most this often. */
+export const HOST_LOOKUP_INTERVAL_MS = 60_000;
+
+/**
+ * Hostname (lowercased) -> the addresses it last resolved to. Module-level
+ * because DNS results are not instance-specific; the client's control-packet
+ * source check reads the same cache.
+ */
+const resolvedHosts = new Map<string, Set<string>>();
+/** Hostnames with a lookup in flight, so callers issue one at a time. */
+const pendingHostLookups = new Set<string>();
+/**
+ * When each hostname was last looked up, successfully or not. Without it a
+ * name that fails to resolve would start a lookup per call, i.e. per packet.
+ */
+const hostLookupAttemptedAt = new Map<string, number>();
+
+/**
+ * Canonical form for comparing two addresses. A socket bound to IPv6 reports
+ * an IPv4 peer as `::ffff:192.0.2.1`, which does not equal `192.0.2.1`.
+ */
+export function normalizeAddress(address: string): string {
+  const lower = address.toLowerCase();
+  return lower.startsWith("::ffff:") ? lower.slice("::ffff:".length) : lower;
+}
+
+/**
+ * Resolve `host` in the background unless a lookup is in flight or ran within
+ * HOST_LOOKUP_INTERVAL_MS. A failed lookup keeps the previous result.
+ */
+export function refreshHostResolution(host: string, onFailure?: (message: string) => void): void {
+  const key = host.toLowerCase();
+  if (isIP(key) || pendingHostLookups.has(key)) {
+    return;
+  }
+  const lastAttempt = hostLookupAttemptedAt.get(key);
+  if (lastAttempt !== undefined && Date.now() - lastAttempt < HOST_LOOKUP_INTERVAL_MS) {
+    return;
+  }
+  pendingHostLookups.add(key);
+  hostLookupAttemptedAt.set(key, Date.now());
+  lookup(key, { all: true }, (err, addresses) => {
+    pendingHostLookups.delete(key);
+    if (err || !Array.isArray(addresses) || addresses.length === 0) {
+      onFailure?.(err ? err.message : "no result");
+      return;
+    }
+    resolvedHosts.set(key, new Set(addresses.map((a) => normalizeAddress(a.address))));
+  });
+}
+
+/** Addresses `host` last resolved to, or undefined before the first success. */
+export function resolvedHostAddresses(host: string): ReadonlySet<string> | undefined {
+  return resolvedHosts.get(host.toLowerCase());
+}
+
+/**
+ * Destination to hand `socket.send` for `host`. A hostname passed to dgram is
+ * looked up on every datagram (dns.lookup on the libuv pool Brotli also uses),
+ * so the cached IPv4 address is used once known; the hostname is the fallback
+ * until then or when it resolves to no IPv4 address.
+ */
+export function sendAddressFor(host: string): string {
+  if (isIP(host)) {
+    return host;
+  }
+  refreshHostResolution(host);
+  const resolved = resolvedHosts.get(host.toLowerCase());
+  if (resolved) {
+    for (const address of resolved) {
+      if (isIP(address) === 4) {
+        return address;
+      }
+    }
+  }
+  return host;
+}
 
 interface UdpSendCallbacks {
   onRetry?: (retryCount: number, error: NodeJS.ErrnoException) => void;
@@ -50,7 +130,9 @@ export function udpSendAsync(
   // The cancellation flag is retry-control state internal to the module, so it
   // is kept out of the public signature: each top-level send starts a fresh one
   // and shares it across the retry chain via sendWithRetry.
-  return sendWithRetry(socket, message, host, port, callbacks, retryCount, { aborted: false });
+  return sendWithRetry(socket, message, sendAddressFor(host), port, callbacks, retryCount, {
+    aborted: false
+  });
 }
 
 /**
