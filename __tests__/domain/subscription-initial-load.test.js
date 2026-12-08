@@ -80,6 +80,7 @@ describe("subscription manager initial load", () => {
     expect(state.instanceStatus).toBe(SUBSCRIPTION_LOAD_FAILED_STATUS);
     expect(state.isHealthy).toBe(false);
     expect(deps.recordError).toHaveBeenCalledWith("subscription", SUBSCRIPTION_LOAD_FAILED_STATUS);
+    expect(manager.isInitialLoadPending()).toBe(true);
 
     // What a watcher event does once the operator fixes the file.
     await fs.promises.writeFile(file, JSON.stringify({ context: "*", subscribe: [{ path: "a" }] }));
@@ -88,6 +89,7 @@ describe("subscription manager initial load", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(state.instanceStatus).toBe("Connected");
     expect(state.isHealthy).toBe(true);
+    expect(manager.isInitialLoadPending()).toBe(false);
     manager.invalidateGeneration();
   });
 

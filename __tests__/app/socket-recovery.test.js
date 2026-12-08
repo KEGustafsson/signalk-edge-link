@@ -18,6 +18,7 @@ const {
   SOCKET_RECOVERY_BASE_MS,
   SOCKET_RECOVERY_MAX_MS
 } = require("../../lib/app/connection/context");
+const { SUBSCRIPTION_LOAD_FAILED_STATUS } = require("../../lib/domain/subscription-manager");
 
 function makeCtx({ createImpl } = {}) {
   const shuttingDown = { value: false };
@@ -62,7 +63,8 @@ function makeCtx({ createImpl } = {}) {
     services: {
       sendSourceSnapshot: jest.fn().mockResolvedValue(undefined),
       scheduleMetadataSnapshot: jest.fn(),
-      replayValuesSnapshot: jest.fn()
+      replayValuesSnapshot: jest.fn(),
+      isSubscriptionLoadPending: jest.fn(() => false)
     }
   };
 
@@ -133,6 +135,19 @@ describe("client socket recovery", () => {
     expect(state.pipeline.sendHello).toHaveBeenCalledWith("127.0.0.1", 4446);
     expect(state.pipeline.startHeartbeat).toHaveBeenCalled();
     expect(ctx.services.replayValuesSnapshot).toHaveBeenCalledWith("socket recovery");
+    expect(ctx.setStatus).toHaveBeenLastCalledWith("UDP socket recovered", true);
+  });
+
+  test("recovery keeps a pending subscription.json load failure unhealthy", () => {
+    const { ctx, state } = makeCtx();
+    state.socketRecoveryInProgress = true;
+    ctx.services.isSubscriptionLoadPending.mockReturnValue(true);
+
+    recoverClientSocket(ctx);
+
+    expect(state.socketRecoveryInProgress).toBe(false);
+    expect(ctx.setStatus).toHaveBeenLastCalledWith(SUBSCRIPTION_LOAD_FAILED_STATUS, false);
+    expect(ctx.setStatus).not.toHaveBeenCalledWith("UDP socket recovered", true);
   });
 
   test("backoff doubles on each failure and caps at the maximum", () => {

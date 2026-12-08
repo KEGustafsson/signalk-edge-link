@@ -335,8 +335,8 @@ function buildServices(ctx: ConnectionContext, metaCache: MetaCache): Connection
   const boundProcessDelta = (delta: Delta): void => processDelta(ctx, delta);
   state.processDelta = boundProcessDelta;
 
-  const { handleSubscriptionChange, invalidateGeneration, loadInitial } = createSubscriptionManager(
-    {
+  const { handleSubscriptionChange, invalidateGeneration, loadInitial, isInitialLoadPending } =
+    createSubscriptionManager({
       state,
       app,
       instanceId,
@@ -348,8 +348,7 @@ function buildServices(ctx: ConnectionContext, metaCache: MetaCache): Connection
       restartMetadataTimer,
       scheduleMetadataSnapshot,
       replayValuesSnapshot
-    }
-  );
+    });
 
   return {
     scheduleDeltaTimer,
@@ -368,7 +367,8 @@ function buildServices(ctx: ConnectionContext, metaCache: MetaCache): Connection
     handleSubscriptionChange,
     parseMetaConfig,
     invalidateSubscriptionGeneration: invalidateGeneration,
-    loadInitialSubscription: loadInitial
+    loadInitialSubscription: loadInitial,
+    isSubscriptionLoadPending: isInitialLoadPending
   };
 }
 

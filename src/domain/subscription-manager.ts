@@ -70,6 +70,8 @@ export interface SubscriptionManager {
    * and the load is retried until it succeeds or the connection stops.
    */
   loadInitial(): Promise<void>;
+  /** True from a failed loadInitial() until a load succeeds or the connection stops. */
+  isInitialLoadPending(): boolean;
 }
 
 /** Shared mutable context for the subscription manager's module-level helpers. */
@@ -571,5 +573,10 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
     cancelInitialLoadRetry();
   }
 
-  return { handleSubscriptionChange, invalidateGeneration, loadInitial };
+  return {
+    handleSubscriptionChange,
+    invalidateGeneration,
+    loadInitial,
+    isInitialLoadPending: () => ctx.initialLoadPending
+  };
 }

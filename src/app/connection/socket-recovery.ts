@@ -11,6 +11,7 @@
  */
 
 import type dgram from "dgram";
+import { SUBSCRIPTION_LOAD_FAILED_STATUS } from "../../domain/subscription-manager";
 import { SOCKET_RECOVERY_BASE_MS, SOCKET_RECOVERY_MAX_MS, type ConnectionContext } from "./context";
 
 /** Re-attach the control-packet message handler and restart pipeline subsystems. */
@@ -93,7 +94,13 @@ export function recoverClientSocket(ctx: ConnectionContext): void {
     ctx.socketRecoveryBackoffMs = SOCKET_RECOVERY_BASE_MS;
     state.readyToSend = true;
     lifecycle.transition("Ready", (m) => app.error(m));
-    ctx.setStatus("UDP socket recovered", true);
+    if (ctx.services.isSubscriptionLoadPending()) {
+      // The socket is back but subscription.json has still never loaded, so
+      // nothing is being sent; the load retry restores "Connected" on success.
+      ctx.setStatus(SUBSCRIPTION_LOAD_FAILED_STATUS, false);
+    } else {
+      ctx.setStatus("UDP socket recovered", true);
+    }
     app.debug(`[${instanceId}] UDP socket recovered`);
     resumeAfterRecovery(ctx);
   } catch (err: unknown) {

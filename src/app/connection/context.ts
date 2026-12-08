@@ -72,6 +72,7 @@ export interface ConnectionServices
   parseMetaConfig: (raw: unknown) => MetaConfig | null;
   invalidateSubscriptionGeneration: () => void;
   loadInitialSubscription: SubscriptionManager["loadInitial"];
+  isSubscriptionLoadPending: SubscriptionManager["isInitialLoadPending"];
 }
 
 /** Config-watcher change handlers used during client setup. */
