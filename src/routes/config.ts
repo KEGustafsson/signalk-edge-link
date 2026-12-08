@@ -12,7 +12,7 @@ import {
   normalizeServerType
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
-import { wrap } from "./handler-utils";
+import { wrap, readRuntimeConfigFile } from "./handler-utils";
 
 /**
  * Registers config routes: /paths, /plugin-config (GET+POST), /plugin-schema,
@@ -30,7 +30,6 @@ function register(router: Router, ctx: RouteContext): void {
     getFirstBundle,
     getFirstClientBundle,
     getConfigFilePath,
-    loadConfigFile,
     saveConfigFile,
     managementAuthMiddleware
   } = ctx;
@@ -485,9 +484,9 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: "Invalid filename" });
         }
 
+        const config = await readRuntimeConfigFile(filePath);
         res.contentType("application/json");
-        const config = await loadConfigFile(filePath);
-        res.send(JSON.stringify(config || {}));
+        res.send(JSON.stringify(config));
       } catch (error: unknown) {
         // Log the detail (may include absolute paths) but return a generic
         // message so filesystem layout is not disclosed to API callers.

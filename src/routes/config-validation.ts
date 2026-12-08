@@ -82,7 +82,9 @@ function validateRuntimeConfigBody(filename: string, body: Record<string, unknow
       }
     }
   } else if (filename === "sentence_filter.json") {
-    if (body.excludedSentences !== undefined && !Array.isArray(body.excludedSentences)) {
+    // The reload handler rejects a file without the array, so `{}` would be
+    // saved and then logged as invalid on every reload.
+    if (!Array.isArray(body.excludedSentences)) {
       return "excludedSentences must be an array";
     }
     if (Array.isArray(body.excludedSentences)) {

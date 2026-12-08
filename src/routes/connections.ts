@@ -7,7 +7,7 @@ import {
   findConnectionIndexByInstanceId
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
-import { wrap } from "./handler-utils";
+import { wrap, readRuntimeConfigFile } from "./handler-utils";
 import {
   sendAlertsState,
   sendPacketLossView,
@@ -45,7 +45,6 @@ function register(router: Router, ctx: RouteContext): void {
     getBundleById,
     getEffectiveNetworkQuality,
     getConfigFilePath,
-    loadConfigFile,
     saveConfigFile,
     buildFullMetricsResponse,
     pluginRef,
@@ -516,8 +515,8 @@ function register(router: Router, ctx: RouteContext): void {
         if (!filePath) {
           return res.status(400).json({ error: "Invalid filename" });
         }
-        const config = await loadConfigFile(filePath);
-        res.contentType("application/json").send(JSON.stringify(config || {}));
+        const config = await readRuntimeConfigFile(filePath);
+        res.contentType("application/json").send(JSON.stringify(config));
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
         if (app?.error)

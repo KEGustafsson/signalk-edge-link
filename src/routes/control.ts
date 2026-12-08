@@ -1,3 +1,4 @@
+import { validateBondingFailover } from "../connection-config";
 import { wrap } from "./handler-utils";
 import { sendBondingFailover } from "./monitoring-views";
 import { RouteRequest, RouteResponse, Router, RouteContext, InstanceBundle } from "./types";
@@ -186,6 +187,13 @@ function register(router: Router, ctx: RouteContext): void {
 
         if (Object.keys(updates).length === 0) {
           return res.status(400).json({ error: "At least one bonding setting must be provided" });
+        }
+
+        // The ranges `bonding.failover` is validated against at start. A
+        // heartbeatTimeout of 0 expires every heartbeat probe as it is sent.
+        const rangeError = validateBondingFailover(updates, "");
+        if (rangeError) {
+          return res.status(400).json({ error: rangeError });
         }
 
         const updatedInstances: Array<{ id: string; thresholds: Record<string, number> }> = [];

@@ -1,4 +1,4 @@
-import { findConnectionIndexByInstanceId } from "../connection-config";
+import { findConnectionIndexByInstanceId, validateAlertThresholds } from "../connection-config";
 import { wrap } from "./handler-utils";
 import { sendAlertsState, sendPacketLossView, sendRetransmissionsView } from "./monitoring-views";
 import { RouteRequest, RouteResponse, Router, RouteContext, InstanceBundle } from "./types";
@@ -392,6 +392,14 @@ function register(router: Router, ctx: RouteContext): () => void {
           effectiveWarning > effectiveCritical
         ) {
           return res.status(400).json({ error: "warning must be less than or equal to critical" });
+        }
+        // Same ranges as connection validation, which would otherwise reject
+        // the persisted value at the next start and start no connection.
+        const rangeError = validateAlertThresholds({
+          [metric]: { warning: effectiveWarning, critical: effectiveCritical }
+        });
+        if (rangeError) {
+          return res.status(400).json({ error: rangeError });
         }
 
         state.monitoring.alertManager.setThreshold(metric, update);
