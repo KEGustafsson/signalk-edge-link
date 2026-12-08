@@ -20,7 +20,7 @@ Errors are JSON `{ "error": "<message>" }`. `/plugin-config` handler errors also
 | 401  | Missing or invalid token: `Unauthorized management API request`                                                                                                                                                                          |
 | 403  | Token required but none configured (`requireManagementApiToken: true`); or a bodyless POST with `Sec-Fetch-Site` other than `same-origin`/`same-site`/`none`                                                                             |
 | 404  | Instance/connection not found; `Not available in server mode` on client-only routes when no client instance exists                                                                                                                       |
-| 415  | JSON POST/PUT without `Content-Type: application/json`; bodyless POST (`/capture/start`, `/capture/stop`, `/bonding/failover`, `/connections/:id/bonding/failover`) with a form content type                                             |
+| 415  | JSON POST/PUT without `Content-Type: application/json`; bodyless POST (`/capture/start`, `/capture/stop`, `/capture/clear`, `/bonding/failover`, `/connections/:id/bonding/failover`) with a form content type                           |
 | 429  | Rate limit exceeded: `Too many requests, please try again later`; or 10 wrong tokens from one source within 60 s: `Too many failed authentication attempts, please try again later` ([security.md](security.md#management-api-security)) |
 | 500  | Handler error                                                                                                                                                                                                                            |
 | 503  | `Plugin not started`; the subsystem the route needs is not initialized; or the auth check could not read the plugin configuration (`Management API temporarily unavailable: unable to read configuration`)                               |
@@ -56,6 +56,7 @@ The auth action is the `action` label in `managementAuth.byAction` and `signalk_
 | GET    | `/capture`                    | `capture.read`                         | Both   |
 | POST   | `/capture/start`              | `capture.update`                       | Both   |
 | POST   | `/capture/stop`               | `capture.update`                       | Both   |
+| POST   | `/capture/clear`              | `capture.update`                       | Both   |
 | GET    | `/capture/export`             | `capture.export`                       | Both   |
 | GET    | `/status`                     | `status.read`                          | Both   |
 | GET    | `/connections`                | `connections.list`                     | Both   |
@@ -252,9 +253,23 @@ Monitoring trackers, alerts and packet capture exist only on Advanced (v3) clien
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /capture/start` / `POST /capture/stop` | No body. Returns `{ "success": true, "enabled": true \| false }`. Circular buffer of at most 1000 packets.                                                                                                            |
 | `GET /capture`                               | `{ "enabled": true, "captured": 500, "dropped": 0, "buffered": 500, "maxPackets": 1000 }`. While capture is not initialized: `{ "enabled": false, "captured": 0, "dropped": 0, "buffered": 0 }`, without `maxPackets` |
-| `GET /capture/export`                        | `.pcap` download (`application/vnd.tcpdump.pcap`, libpcap, link type DLT_USER0 = 147), filename `edge-link-capture-<ms>.pcap`. Open in Wireshark.                                                                     |
+| `POST /capture/clear`                        | No body. Empties the buffer and resets `captured` and `dropped`; capture stays on or off as it was. Returns `{ "success": true, ...GET /capture fields }`.                                                            |
+| `GET /capture/export`                        | `.pcap` download (`application/vnd.tcpdump.pcap`, libpcap, link type DLT_USER0 = 147), filename `edge-link-capture-<ms>.pcap`; layout below.                                                                          |
 
-Start, stop and export return `503 Packet capture not initialized` when capture is unavailable.
+Start, stop, clear and export return `503 Packet capture not initialized` when capture is unavailable.
+
+Capture runs on the first connection when it is an Advanced (v3) client; servers have no capture buffer. It records DATA and METADATA packets as first sent, DATA retransmissions (NAK replies and recovery bursts), and every v3 packet received from the configured peer (ACK, NAK, HELLO_ACK and the rest), before authentication is checked. HELLO, heartbeat and bonding probe packets are not recorded.
+
+Each pcap record starts with a fixed 20-byte pseudo-header, followed by the packet as sent or received:
+
+| Bytes | Content                                                                  |
+| ----- | ------------------------------------------------------------------------ |
+| 0     | Direction: `0` sent, `1` received                                        |
+| 1     | Peer address family: `4`, `6`, or `0` when unknown                       |
+| 2–3   | Peer UDP port, big-endian                                                |
+| 4–19  | Peer address: IPv4 in bytes 4–7, IPv6 in all 16 bytes; zero when unknown |
+
+For a sent packet the recorded peer is the destination the pipeline requested: the configured server address, or the source of the last ACK for a recovery-burst retransmission. With bonding enabled the packet is sent over the active link, whose address can differ from the recorded one. In Wireshark, open Preferences → Protocols → DLT_USER → Encapsulations Table, add `User 0 (DLT=147)` with payload protocol `data` and header size `20`; the pseudo-header then shows as a separate field and the packet bytes start at the v3 header ([protocol-v3-spec.md](protocol-v3-spec.md)). Captures before this layout carried a 1-byte direction prefix instead.
 
 ---
 

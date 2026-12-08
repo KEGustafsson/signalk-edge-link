@@ -8,7 +8,7 @@ import type { ConnectionConfig } from "../foundation/types";
  * Registers monitoring and capture routes:
  *   /monitoring/packet-loss, /monitoring/path-latency, /monitoring/retransmissions,
  *   /monitoring/alerts (GET+POST), /monitoring/inspector, /monitoring/simulation,
- *   /capture, /capture/start, /capture/stop, /capture/export
+ *   /capture, /capture/start, /capture/stop, /capture/clear, /capture/export
  *
  * @param router - Express router
  * @param ctx - Shared route context
@@ -500,6 +500,31 @@ function register(router: Router, ctx: RouteContext): () => void {
         }
         state.monitoring.packetCapture.stop();
         res.json({ success: true, enabled: false });
+      } catch (err: unknown) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  );
+
+  router.post(
+    "/capture/clear",
+    rateLimitMiddleware,
+    blockCrossSiteForm,
+    managementAuthMiddleware("capture.update"),
+    (req: RouteRequest, res: RouteResponse) => {
+      try {
+        const bundle = getFirstBundle();
+        if (!bundle) {
+          return res.status(503).json({ error: "Plugin not started" });
+        }
+        const { state } = bundle;
+        if (!state.monitoring || !state.monitoring.packetCapture) {
+          return res.status(503).json({ error: "Packet capture not initialized" });
+        }
+        // Drops the buffered packets (sensitive data) without changing
+        // whether capture is running.
+        state.monitoring.packetCapture.clear();
+        res.json({ success: true, ...(state.monitoring.packetCapture.getStats() as object) });
       } catch (err: unknown) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
       }

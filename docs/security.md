@@ -228,5 +228,5 @@ The audit test skips its assertions with a warning when the registry is unreacha
 Packet capture and PCAP export (`/capture/*`) record raw on-the-wire bytes: encrypted payloads, sequence numbers and peer addresses. With no forward secrecy, a stored capture becomes decryptable if the key is later compromised.
 
 - Protect the capture endpoints with a `managementApiToken`; do not run the management API in open-access mode with captures enabled.
-- Keep captures only as long as the analysis needs, then delete them.
+- Keep captures only as long as the analysis needs, then delete them. `POST /capture/clear` empties the in-memory buffer without stopping capture; stopping the plugin also empties it.
 - Store and transfer exported PCAP files as you would the shared key.

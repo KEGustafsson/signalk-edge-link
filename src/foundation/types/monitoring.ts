@@ -73,6 +73,7 @@ export interface MonitoringState {
     exportPcap(): Buffer;
     start(): void;
     stop(): void;
+    clear(): void;
     reset(): void;
   };
   packetInspector?: {

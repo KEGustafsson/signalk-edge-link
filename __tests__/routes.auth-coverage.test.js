@@ -189,6 +189,7 @@ describe("cross-site form protection on bodyless mutating routes", () => {
   const MUTATING_BODYLESS = [
     ["post", "/capture/start"],
     ["post", "/capture/stop"],
+    ["post", "/capture/clear"],
     ["post", "/bonding/failover"],
     ["post", "/connections/:id/bonding/failover"]
   ];
