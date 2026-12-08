@@ -21,6 +21,16 @@ interface SequenceTrackerConfig {
   maxNakRounds?: number;
   /** Called when a sequence is given up on and the window advances past it. */
   onGapAbandoned?: (sequence: number) => void;
+  /**
+   * Double the NAK re-arm interval after each round, starting from
+   * max(nakTimeout, RTT estimate) and capped at `maxNakInterval`. Off by
+   * default. Without it a gap is given up after a fixed
+   * nakTimeout × (maxNakRounds + 1), ~600 ms with the defaults, whatever the
+   * link's RTT.
+   */
+  nakBackoff?: boolean;
+  /** Cap on one backed-off NAK re-arm interval, ms. */
+  maxNakInterval?: number;
 }
 
 interface ProcessSequenceResult {
@@ -34,11 +44,33 @@ interface ProcessSequenceResult {
    * payload must not be dispatched again.
    */
   lateArrival: boolean;
+  /**
+   * True when the sequence had been abandoned (NAK rounds exhausted) and now
+   * arrived after all. It was never delivered, so its payload is new data.
+   */
+  recovered: boolean;
 }
+
+/** Default cap on one backed-off NAK re-arm interval. */
+const DEFAULT_MAX_NAK_INTERVAL_MS = 2000;
 
 export class SequenceTracker {
   expectedSeq: number | null;
+  /** First sequence of the baseline: the first packet seen, or the seed. */
   private _firstSeq: number | null;
+  /**
+   * Abandoned sequences, never delivered. They stay in `receivedSeqs` so the
+   * window can advance, and are listed here so a late arrival is recognised
+   * as new data and {@link latestUndeliveredBefore} can report them.
+   * Insertion order is abandonment order.
+   */
+  private _abandoned: Set<number>;
+  /** Newest abandoned sequence dropped from `_abandoned`; still undelivered. */
+  private _lostBarrier: number | null;
+  nakBackoff: boolean;
+  maxNakInterval: number;
+  /** Peer RTT in ms (0 = unknown); raises the backed-off re-arm interval. */
+  rttEstimate: number;
   receivedSeqs: Set<number>;
   maxOutOfOrder: number;
   nakTimeout: number;
@@ -68,6 +100,11 @@ export class SequenceTracker {
   constructor(config: SequenceTrackerConfig = {}) {
     this.expectedSeq = null;
     this._firstSeq = null;
+    this._abandoned = new Set();
+    this._lostBarrier = null;
+    this.nakBackoff = config.nakBackoff === true;
+    this.maxNakInterval = config.maxNakInterval ?? DEFAULT_MAX_NAK_INTERVAL_MS;
+    this.rttEstimate = 0;
     this.receivedSeqs = new Set();
     this.maxOutOfOrder = config.maxOutOfOrder ?? 100;
     this.nakTimeout = config.nakTimeout ?? 100;
@@ -113,6 +150,10 @@ export class SequenceTracker {
   private _abandonSequence(sequence: number): void {
     this._cancelNAK(sequence);
     this.receivedSeqs.add(sequence);
+    this._abandoned.add(sequence);
+    if (this._abandoned.size > this.maxGapTracking) {
+      this._forgetAbandoned(this._abandoned.values().next().value as number);
+    }
     this.abandonedCount++;
 
     if (this.expectedSeq !== null && sequence === this.expectedSeq) {
@@ -125,6 +166,18 @@ export class SequenceTracker {
     }
 
     this.onGapAbandoned(sequence);
+  }
+
+  /**
+   * Stop listing an abandoned sequence individually. It stays undelivered, so
+   * it becomes the barrier {@link latestUndeliveredBefore} reports.
+   * @private
+   */
+  private _forgetAbandoned(sequence: number): void {
+    this._abandoned.delete(sequence);
+    if (this._lostBarrier === null || serialAhead(sequence, this._lostBarrier)) {
+      this._lostBarrier = sequence;
+    }
   }
 
   /**
@@ -164,7 +217,8 @@ export class SequenceTracker {
       missing: [],
       duplicate: false,
       resynced: false,
-      lateArrival: false
+      lateArrival: false,
+      recovered: false
     };
 
     // Initialize baseline from the first packet we actually receive.
@@ -173,6 +227,15 @@ export class SequenceTracker {
       this.expectedSeq = (sequence + 1) >>> 0;
       this._firstSeq = sequence;
       result.inOrder = true;
+      return result;
+    }
+
+    // Checked before the duplicate test: an abandoned sequence sits in
+    // `receivedSeqs` only so the window could move past it.
+    if (this._abandoned.has(sequence)) {
+      this._abandoned.delete(sequence);
+      this.receivedSeqs.add(sequence);
+      result.recovered = true;
       return result;
     }
 
@@ -220,6 +283,21 @@ export class SequenceTracker {
       this._resync(sequence);
       result.inOrder = true;
       result.resynced = true;
+      return;
+    }
+
+    // A sequence just behind the baseline was never seen: the baseline is
+    // whichever packet arrived first, or a seed announced after this packet was
+    // sent (a HELLO retry carries a later sequence than DATA still in flight).
+    // Accept it as new while it is inside the tracked range, so a repeat is
+    // caught as a duplicate.
+    if (
+      this._firstSeq !== null &&
+      this._isBehind(sequence, this._firstSeq) &&
+      behindDistance <= this.maxOutOfOrder
+    ) {
+      this.receivedSeqs.add(sequence);
+      this._cancelNAK(sequence);
       return;
     }
 
@@ -324,7 +402,82 @@ export class SequenceTracker {
     this.expectedSeq = null;
     this._firstSeq = null;
     this.receivedSeqs.clear();
+    this._abandoned.clear();
+    this._lostBarrier = null;
     this._clearNAKTimers();
+  }
+
+  /**
+   * Reset and take the baseline from the sender's announced next sequence
+   * (the HELLO header sequence) instead of the first DATA that happens to
+   * arrive. A lost or reordered first packet is then NAKed, and a packet of
+   * an unrelated sequence space cannot become the baseline.
+   */
+  seed(nextSequence: number): void {
+    this.reset();
+    this.expectedSeq = nextSequence >>> 0;
+    this._firstSeq = this.expectedSeq;
+  }
+
+  /** Feed the peer's RTT (ms) into the backed-off NAK re-arm interval. */
+  setRttEstimate(rttMs: number): void {
+    this.rttEstimate = Number.isFinite(rttMs) && rttMs > 0 ? rttMs : 0;
+  }
+
+  /** True when `sequence` was received (not merely abandoned) and is still tracked. */
+  isDelivered(sequence: number): boolean {
+    const seq = sequence >>> 0;
+    return this.receivedSeqs.has(seq) && !this._abandoned.has(seq);
+  }
+
+  /**
+   * Bit i set when `expectedSeq + i` (i = 0..31) was received. Bit 0 is always
+   * clear: `expectedSeq` is the first sequence not yet received.
+   */
+  selectiveAckBitmap(): number {
+    if (this.expectedSeq === null) {
+      return 0;
+    }
+    let bits = 0;
+    for (let i = 1; i < 32; i++) {
+      if (this.isDelivered((this.expectedSeq + i) >>> 0)) {
+        bits |= 1 << i;
+      }
+    }
+    return bits >>> 0;
+  }
+
+  /**
+   * The newest sequence before `sequence` that was not delivered: still
+   * missing in the forward window, or abandoned. Null when every earlier
+   * sequence the tracker knows of was delivered.
+   */
+  latestUndeliveredBefore(sequence: number): number | null {
+    const seq = sequence >>> 0;
+    if (this.expectedSeq !== null && this._isAhead(seq, this.expectedSeq)) {
+      const span = Math.min(this._distanceForward(this.expectedSeq, seq), this.maxGapTracking);
+      for (let i = 1; i <= span; i++) {
+        const candidate = (seq - i) >>> 0;
+        if (!this.isDelivered(candidate)) {
+          return candidate;
+        }
+      }
+    }
+    let latest: number | null = null;
+    for (const a of this._abandoned) {
+      if (this._isBehind(a, seq) && (latest === null || this._isAhead(a, latest))) {
+        latest = a;
+      }
+    }
+    const barrier = this._lostBarrier;
+    if (
+      barrier !== null &&
+      this._isBehind(barrier, seq) &&
+      (latest === null || this._isAhead(barrier, latest))
+    ) {
+      latest = barrier;
+    }
+    return latest;
   }
 
   /**
@@ -335,6 +488,8 @@ export class SequenceTracker {
     this._clearNAKTimers();
     this.receivedSeqs.clear();
     this.receivedSeqs.add(sequence);
+    this._abandoned.clear();
+    this._lostBarrier = null;
     this.expectedSeq = (sequence + 1) >>> 0;
     this._firstSeq = sequence;
   }
@@ -360,7 +515,7 @@ export class SequenceTracker {
    * Schedule a NAK callback for a missing sequence
    * @private
    */
-  private _scheduleNAK(sequence: number): void {
+  private _scheduleNAK(sequence: number, delay: number = this.nakTimeout): void {
     if (this.nakTimers.has(sequence)) {
       return;
     }
@@ -404,11 +559,25 @@ export class SequenceTracker {
         this._scheduleNAKFlush();
         // Re-arm so the retry cadence does not depend on another ahead-packet
         // arriving to reschedule it.
-        this._scheduleNAK(sequence);
+        this._scheduleNAK(sequence, this._retryDelay(attempts));
       }
-    }, this.nakTimeout);
+    }, delay);
 
     this.nakTimers.set(sequence, timer);
+  }
+
+  /**
+   * Delay before the round after `attempts` NAKs. With backoff the rounds are
+   * spaced base × 1, 2, 4, 8 … (base = max(nakTimeout, RTT estimate)), so the
+   * give-up time grows with the peer's RTT.
+   * @private
+   */
+  private _retryDelay(attempts: number): number {
+    if (!this.nakBackoff) {
+      return this.nakTimeout;
+    }
+    const base = Math.max(this.nakTimeout, this.rttEstimate);
+    return Math.min(base * 2 ** Math.min(attempts - 1, 16), this.maxNakInterval);
   }
 
   /**
@@ -465,6 +634,16 @@ export class SequenceTracker {
     }
     for (const seq of toDelete) {
       this.receivedSeqs.delete(seq);
+    }
+    // An abandoned sequence this far behind can no longer be accepted (it
+    // would trigger a resync), so only the newest one is kept, as the barrier.
+    if (this._abandoned.size > 0) {
+      const oldest = (this.expectedSeq! - this.behindResyncThreshold) >>> 0;
+      for (const a of [...this._abandoned]) {
+        if (this._isBehind(a, oldest)) {
+          this._forgetAbandoned(a);
+        }
+      }
     }
   }
 }
