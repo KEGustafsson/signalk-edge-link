@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { SubscriptionConfig } from "../../types";
+import { ConfigLoadState, SubscriptionConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked } from "./shared";
 
 const DEBOUNCE_MS = 300;
 
@@ -11,6 +11,9 @@ interface Props {
   config: SubscriptionConfig | null;
   onNotify: (msg: string, type: string) => void;
   onSaved: (cfg: SubscriptionConfig) => void;
+  /** Omitted when the caller does not track loading (Save is then always enabled). */
+  loadState?: ConfigLoadState;
+  onRetryLoad?: () => void;
 }
 
 function buildJson(
@@ -44,7 +47,14 @@ function buildJson(
   return cfg;
 }
 
-export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
+export function SubscriptionCard({
+  connId,
+  config,
+  onNotify,
+  onSaved,
+  loadState,
+  onRetryLoad
+}: Props) {
   const [context, setContext] = useState(config?.context ?? "*");
   const [paths, setPaths] = useState<string[]>(config?.subscribe?.map((s) => s.path) ?? []);
   const [metaEnabled, setMetaEnabled] = useState(config?.meta?.enabled ?? false);
@@ -217,6 +227,7 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
       title="Subscription Configuration"
       subtitle="Define which SignalK data paths to subscribe to"
     >
+      <ConfigLoadNotice file="subscription.json" state={loadState} onRetry={onRetryLoad} />
       <div className="form-group">
         <label htmlFor="context">Context:</label>
         <input
@@ -338,7 +349,7 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
         <small className="help-text">Advanced: Edit the raw JSON configuration</small>
       </div>
 
-      <button className="btn btn-primary" onClick={handleSave}>
+      <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Subscription
       </button>
     </Card>

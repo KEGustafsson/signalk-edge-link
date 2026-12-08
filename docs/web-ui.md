@@ -94,6 +94,8 @@ Cards marked _(v3)_ appear only for Advanced connections.
 
 The three Configuration cards write the runtime files described in [Runtime Configuration Files](configuration-reference.md#runtime-configuration-files-hot-reload); changes apply without a restart.
 
+Each Configuration card loads its file separately. If the request fails (for example HTTP 429 or 500), the card shows the error and a **Retry loading** button, and its Save button stays disabled until the file loads, so defaults cannot overwrite the stored file. If the server returns `{}` (file missing, unreadable or not valid JSON) or a file without the expected fields, the card says so and shows defaults; Save writes them.
+
 **Fleet Sharing card.** On a client: state (`active`, `offered`, `declined`, `not-offered`, `disabled`) with a hint for each, vessels known (received in the last 24 h, kept across restarts), values and metadata received, echo suppressed, duplicates and rejections. On a server: state (`active`, or `disabled` after the connection stops), members, values and bytes sent, slowest member pacing (with an explanation below 100%), retransmits, relayed copies dropped, identity conflicts, replayed HELLOs ignored and refused identities. A vessel reconnecting from a new port also counts as an identity conflict, so that counter is not shown as an error. Field definitions: [metrics.md — Fleet Sharing Metrics](metrics.md#fleet-sharing-metrics).
 
 ### Reading `N/A` on the Network Quality card

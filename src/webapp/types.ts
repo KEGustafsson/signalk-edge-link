@@ -201,3 +201,12 @@ export interface SentenceFilterConfig {
 }
 
 export type NotificationType = "success" | "warning" | "error";
+
+/** Load result for one runtime config file (delta_timer.json and friends). */
+export interface ConfigLoadState {
+  loading: boolean;
+  /** Set when the GET failed; Save stays disabled so defaults cannot overwrite the file. */
+  error: string | null;
+  /** The server answered but the file is missing, empty or not the expected shape. */
+  empty: boolean;
+}
