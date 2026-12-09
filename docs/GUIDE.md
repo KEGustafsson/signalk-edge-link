@@ -60,7 +60,7 @@ Server, in order:
 4. Brotli decompress; a payload that would decompress past the parse size limit is rejected ([`safe-decode.ts`](../src/codec/safe-decode.ts)).
 5. Advanced (v3): sequence tracking, NAK for gaps, cumulative ACK every `ackInterval` (default 100 ms).
 6. Deserialize JSON or MessagePack, then decode the path dictionary. MessagePack input is walked first, so a declared length the payload does not hold, or nesting that is too deep, is rejected before the decoder allocates for it.
-7. Source normalization, then `app.handleMessage` into the local tree.
+7. Advanced (v3): restore `source` references and expand value-dedup. Then sanitize, normalize sources and `app.handleMessage` into the local tree.
 
 Diagrams and module responsibilities: [architecture-overview.md](architecture-overview.md). Wire format: [protocol-v3-spec.md](protocol-v3-spec.md).
 
@@ -217,7 +217,7 @@ An Advanced (v3) server keeps a registry of every data source seen across its cl
 
 - Key: `source-ref:<$source>` when `$source` is present, otherwise `source-identity:<sha256>` of the canonical identity (`identity.type`, `label`, `src`, `instance`, `pgn`, `deviceId`). Source fields are kept as the client sent them, including legacy `$source` values.
 - Merge: field by field; an empty or undefined incoming field never clears a stored value; conflicts go to the latest update timestamp (current time when there is none). A merge that changes nothing has an unchanged `mergeHash` and is counted in `noops`.
-- Clients send an update's `source` object only when it is new or changed, on the first update at least 60 s after it was last sent, and after a replay, a link switch, a send failure, a packet the server never acknowledged or a server request; other updates carry a short reference to it, and the server restores the exact object the reference names. When the server does not hold it (the packet that carried it was lost, the server restarted, or it was evicted), the update is left out of the registry, counted in `unknownSourceRefs`, and the server asks the client to send its `source` objects again; the record is never updated from a `source` other than the one the client sent. A client before 4.5.0 sends `source` on every update; a server before 4.5.0 switches the record's label to `legacy:<$source>` on an update with a reference, counting a conflict, until the next update that carries the object. Dispatch into the Signal K tree uses `$source` on every version and is not affected. Limits and the exact rules: [Source elision](architecture-overview.md#source-elision).
+- Clients send an update's `source` object only when it is new or changed, on the first update at least 60 s after it was last sent, and after a replay, a link switch, a send failure, a packet the server never acknowledged or a server request; other updates carry a short reference to it, and the server restores the exact object the reference names. When the server does not hold it (the packet that carried it was lost, the server restarted, or it was evicted), the update is left out of the registry, counted in `unknownSourceRefs`, and the server asks the client to send its `source` objects again; the record is never updated from a `source` other than the one the client sent. A client before 4.5.0 sends `source` on every update; a server before 4.5.0 switches the record's label to `legacy:<$source>` and its type to `legacy` on each update with a reference, counting conflicts, and back on each update that carries the object. Dispatch into the Signal K tree uses `$source` on every version and is not affected. Limits and the exact rules: [Source elision](architecture-overview.md#source-elision).
 - Each record keeps `raw.source` and `raw.$source`. Responses also carry legacy lookups `legacy.byLabel[label]` and `legacy.bySourceRef[$source]`, each mapping to the canonical key.
 
 **Check:** `GET /status` lists the server instance as healthy; `GET /sources` grows as vessels report. To have the vessels see each other, see [Fleet Sharing](#13-topology-fleet-sharing).
@@ -395,7 +395,7 @@ Upgrade the plugin from the App Store, or with `git pull && npm install && npm r
 
 Enable `epochBoundAuth` only after both ends of a hop are upgraded; an older peer computes the tag without the epoch, so every packet is dropped.
 
-A 4.5.0 client sends a repeated `source` object as a reference ([§10](#10-topology-many-vessels-to-one-server)). A server before 4.5.0 still dispatches that data, but its source registry labels those updates `legacy:<$source>` until an update carries the object again, so upgrade the server before its clients.
+A 4.5.0 client sends a repeated `source` object as a reference ([§10](#10-topology-many-vessels-to-one-server)). An Advanced server before 4.5.0 still dispatches that data, but its source registry switches those records to a `legacy:<$source>` label on each update with a reference, so upgrade the server before its clients.
 
 **Switching a link from Basic to Advanced:**
 
