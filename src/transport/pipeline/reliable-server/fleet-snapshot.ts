@@ -154,7 +154,9 @@ function cachedSnapshot(cache: SnapshotCache): Delta[] {
 /**
  * The current values of the Signal K tree as deltas, shared by joins within
  * 3 s. Null when the tree could not be read: nothing is cached then, so the
- * caller can try again rather than take it for an empty tree.
+ * caller can try again rather than take it for an empty tree. A host with no
+ * tree API (`app.signalk` absent) has nothing to read: its snapshot is empty,
+ * not retried.
  */
 export function takeSnapshot(ctx: ServerContext): Delta[] | null {
   if (!ctx.app.signalk) {
