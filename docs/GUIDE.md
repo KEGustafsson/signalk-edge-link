@@ -58,7 +58,7 @@ Server, in order:
 2. Advanced (v3): a rate limit on DATA and METADATA per session (per source IP before the sender has one), and a cap on sessions per source IP ([limits](architecture-overview.md#server-inbound-v3)).
 3. AES-256-GCM decrypt; a failed tag is counted as an encryption error.
 4. Brotli decompress, stopping at the parse size limit ([`safe-decode.ts`](../src/codec/safe-decode.ts)). Basic (v1) drops a payload that goes past it here.
-5. Advanced (v3): sequence tracking, NAK for gaps, cumulative ACK every `ackInterval`. A payload that went past the parse size limit is dropped only after this step, so its sequence is acknowledged and the client does not resend it.
+5. Advanced (v3): sequence tracking, NAK for gaps, cumulative ACK every `ackInterval`. A payload that went past the parse size limit is dropped only after this step, so the server records its sequence as received and never NAKs it.
 6. Deserialize JSON or MessagePack, then decode the path dictionary. MessagePack input is walked first, so a declared length the payload does not hold, or nesting that is too deep, is rejected before the decoder allocates for it.
 7. Advanced (v3): restore `source` references and expand value-dedup. Then sanitize, normalize sources and `app.handleMessage` into the local tree.
 
