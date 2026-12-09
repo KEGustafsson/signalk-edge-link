@@ -20,6 +20,7 @@ import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { resetSourceElision } from "../../../codec/source-elision";
 import { countFirstTransmission, resumeFirstSends, retransmitAllowed } from "./local-send";
+import type { TransmitRecord } from "./local-send";
 
 /** Returns true when seq is strictly ahead of reference in uint32 sequence space. */
 export const isSeqAhead = serialAhead;
@@ -58,7 +59,13 @@ export function retransmitSpacingMs(ctx: ClientContext): number {
  * completed is left alone, so a retransmit never sends a later packet first
  * (see local-send); it spends no attempt.
  */
-function takeRetransmits(ctx: ClientContext, sequences: number[]): RetransmitPacket[] {
+/** A packet taken for retransmission, with its queue entry as it was when
+ *  the batch was selected: a later packet of the batch can be acknowledged
+ *  or abandoned while an earlier one is sending, and its send must still
+ *  count once. */
+type SelectedRetransmit = RetransmitPacket & { entry: TransmitRecord | undefined };
+
+function takeRetransmits(ctx: ClientContext, sequences: number[]): SelectedRetransmit[] {
   const { metricsApi, retransmitQueue } = ctx;
   const { metrics, recordError } = metricsApi;
   const inOrder = sequences.filter((seq) => retransmitAllowed(ctx, seq));
@@ -75,7 +82,7 @@ function takeRetransmits(ctx: ClientContext, sequences: number[]): RetransmitPac
       `Dropped ${abandoned} packet(s) after ${retransmitQueue.maxRetransmits} retransmit attempts (last seq=${retransmitQueue.lastAbandonedSeq})`
     );
   }
-  return toRetransmit;
+  return toRetransmit.map((rp) => ({ ...rp, entry: retransmitQueue.get(rp.sequence) }));
 }
 
 /**
@@ -172,14 +179,14 @@ export function stopRecoveryBurst(ctx: ClientContext, reason?: string): void {
  */
 async function sendRetransmit(
   ctx: ClientContext,
-  rp: Pick<RetransmitPacket, "sequence" | "packet">,
+  rp: Pick<SelectedRetransmit, "sequence" | "packet" | "entry">,
   target: { address: string; port: number }
 ): Promise<void> {
   const { metricsApi, mut } = ctx;
   const { metrics } = metricsApi;
-  // Taken before the send: it stays valid if an ACK or expiry removes the
-  // entry while the send is in flight.
-  const entry = ctx.retransmitQueue.get(rp.sequence);
+  // Taken when the batch was selected: it stays valid if an ACK, expiry or
+  // abandonment removes the entry before or during this send.
+  const { entry } = rp;
   const firstSend = entry !== undefined && !entry.transmitted;
   await udpSendAsync(ctx, rp.packet, target.address, target.port);
   countFirstTransmission(ctx, entry, rp.packet);
@@ -226,14 +233,14 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
     }
 
     const toRetransmit = takeRetransmits(ctx, pendingSeqs);
-    for (const { sequence, packet: retransmitPacket } of toRetransmit) {
+    for (const rp of toRetransmit) {
       // Check socket liveness before each async send. The socket may have been
       // closed between the previous await and this iteration.
       if (!state.socketUdp) {
         stopRecoveryBurst(ctx, "UDP socket unavailable");
         break;
       }
-      await sendRetransmit(ctx, { sequence, packet: retransmitPacket }, mut.lastAckRinfo);
+      await sendRetransmit(ctx, rp, mut.lastAckRinfo);
     }
     metrics.queueDepth = retransmitQueue.getSize();
     app.debug(

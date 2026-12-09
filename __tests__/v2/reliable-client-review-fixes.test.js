@@ -672,6 +672,33 @@ describe("first sends in sequence order", () => {
   });
 });
 
+describe("a retransmit batch whose later packet leaves the queue mid-batch", () => {
+  test("still counts that packet's first send once", async () => {
+    const { pipeline, state, sent, metrics } = makeClient({ reliability: { maxRetransmits: 1 } });
+    await sendDeltas(pipeline, 1); // 100 sent
+    failNextSend(state);
+    await sendDeltas(pipeline, 1); // 101's first send fails: never sent
+    expect(metrics.bandwidth.packetsOut).toBe(1);
+
+    // One NAK selects both; 100's retransmit is held in flight.
+    const retransmit = deferNextSend(state);
+    const batch = deliver(pipeline, nak([FIRST_SEQ, FIRST_SEQ + 1]));
+    await until(() => retransmit.finish !== null);
+
+    // Meanwhile a later NAK abandons 101 (its one attempt is spent).
+    mono += 500;
+    await deliver(pipeline, nak([FIRST_SEQ + 1]));
+    expect(pipeline.getRetransmitQueue().get(FIRST_SEQ + 1)).toBeUndefined();
+
+    retransmit.finish();
+    await batch;
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ, FIRST_SEQ + 1]);
+    expect(metrics.bandwidth.packetsOut).toBe(2);
+    expect(metrics.bandwidth.bytesOut).toBe(sent[0].length + sent[2].length);
+    pipeline.stop();
+  });
+});
+
 describe("recovery burst with packets still too recent to retransmit", () => {
   test("keeps its timer and retransmits the packet once it is old enough", async () => {
     const { pipeline, sent } = makeClient();
