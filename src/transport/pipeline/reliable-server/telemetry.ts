@@ -266,6 +266,11 @@ function consumeTelemetryUpdate(
   // The session record never touches the top-level metrics.
   const scratch = {} as Metrics;
   const sessionResult = processTelemetryUpdateValues(ctx, own, update.values, scratch);
+  if (!sessionResult.changed) {
+    // Nothing in it was accepted (e.g. rtt -1): it neither takes nor
+    // refreshes the single slot, which would otherwise read as fresh.
+    return { changed: false, sessionChanged: false, forward: null };
+  }
   const claim = claimTelemetrySlot(ctx, session!, Date.now());
   if (claim === "denied") {
     return { changed: false, sessionChanged: sessionResult.changed, forward: null };

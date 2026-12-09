@@ -15,7 +15,7 @@ const { createPipeline } = require("../../lib/pipeline-factory");
 const SECRET_KEY = "12345678901234567890123456789012";
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 
-async function report(pipeline, rinfo, name, rtt, extra = []) {
+async function report(pipeline, rinfo, name, rtt, extra = [], only = null) {
   const hello = new PacketBuilder({
     protocolVersion: 3,
     secretKey: SECRET_KEY,
@@ -29,7 +29,7 @@ async function report(pipeline, rinfo, name, rtt, extra = []) {
         {
           source: { label: "signalk-edge-link-client-telemetry", type: "plugin" },
           timestamp: new Date().toISOString(),
-          values: [
+          values: only ?? [
             { path: "networking.edgeLink.rtt", value: rtt },
             { path: "networking.edgeLink.packetLoss", value: 0.01 },
             ...extra
@@ -111,6 +111,37 @@ test("a new owner's report does not keep the previous owner's fields", async () 
     expect(metricsApi.metrics.jitter).toBeUndefined();
   } finally {
     clock.mockRestore();
+    pipeline.stop();
+  }
+});
+
+test("a report with no accepted value does not take or refresh the slot", async () => {
+  const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+  const state = {
+    options: {
+      secretKey: SECRET_KEY,
+      udpPort: 12345,
+      protocolVersion: 3,
+      authenticatedHeaders: false,
+      reliability: {}
+    },
+    socketUdp: { send: (b, p, a, cb) => cb && cb(null) },
+    instanceId: null
+  };
+  const metricsApi = createMetrics();
+  const pipeline = createPipeline(2, "server", app, state, metricsApi);
+  try {
+    await report(
+      pipeline,
+      { address: "10.0.0.1", port: 1000 },
+      "alpha",
+      0,
+      [],
+      [{ path: "networking.edgeLink.rtt", value: -1 }]
+    );
+    expect(pipeline.getMetrics().telemetryOwner).toBeNull();
+    expect(metricsApi.metrics.remoteNetworkQuality?.lastUpdate ?? 0).toBe(0);
+  } finally {
     pipeline.stop();
   }
 });
