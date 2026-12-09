@@ -359,6 +359,9 @@ export function startFleet(ctx: ServerContext): void {
   }
   // On a server `state` reads `active` while sharing runs.
   ensureFleetMetrics(ctx.metrics).state = "active";
+  // A snapshot cached before the stop missed every delta since: its tail
+  // stopped growing, so a join served from it would send pre-stop values.
+  fleet.snapshotCache = null;
   // Sessions that kept their stream across a stop (socket recovery) missed
   // every live delta while unsubscribed; resend current values.
   for (const session of acceptedSessions(ctx)) {

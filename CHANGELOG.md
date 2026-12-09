@@ -36,6 +36,9 @@ versions, which keep working without it.
   before sending, as documented.
 - **Fleet values in a dropped FLEET_DATA packet are re-sent** through a
   snapshot, also after socket recovery.
+- **A fleet join after a restart of fleet sharing gets current values.** A
+  join within 3 s of the restart reused the tree walk taken before the stop
+  and sent the values of paths that had changed while sharing was stopped.
 - **A hub restart no longer silences a member's AIS uplink.** A client drops,
   without learning the vessel, fleet updates carrying a vessel and `$source` it
   uplinked itself in the last 10 minutes (`fleet.ownUplinkDrops`).

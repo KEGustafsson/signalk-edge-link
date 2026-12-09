@@ -111,6 +111,26 @@ describe("F10: lost fleet values are resent", () => {
     expect(session.fleet.snapshotDue).toBe(true);
     stopFleet(ctx);
   });
+
+  test("a snapshot cached before a stop is not reused after a restart", () => {
+    const ctx = makeCtx();
+    const walk = jest
+      .spyOn(valuesSnapshot, "collectValuesSnapshot")
+      .mockReturnValue([sogDelta(OTHER, 1)]);
+    const a = addMember(ctx, 1000, MEMBER);
+    startFleet(ctx);
+    fleet.queueJoinSnapshots(ctx, a, MEMBER);
+    stopFleet(ctx);
+    // The value changes while sharing is stopped: no live delta is seen.
+    walk.mockReturnValue([sogDelta(OTHER, 2)]);
+    startFleet(ctx);
+    const b = addMember(ctx, 2000, "vessels.urn:mrn:imo:mmsi:230000003");
+    fleet.queueJoinSnapshots(ctx, b, b.fleet.self);
+    stopFleet(ctx);
+    expect(walk).toHaveBeenCalledTimes(2);
+    const values = [...b.fleet.pending.values()].filter((v) => v.context === OTHER);
+    expect(values.map((v) => v.value)).toEqual([2]);
+  });
 });
 
 describe("I9: bounded fleet sender work", () => {
