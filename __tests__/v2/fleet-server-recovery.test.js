@@ -406,6 +406,34 @@ describe("I7: selective FLEET_ACK", () => {
     expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
   });
 
+  test("a packet an ACK reports received while its NAK batch is sending is not resent", async () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    const queue = session.fleet.retransmitQueue;
+    for (let seq = 0; seq < 4; seq++) {
+      queue.add(seq, Buffer.from([seq]));
+    }
+    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+    const from = { address: "10.0.0.1", port: 1000 };
+    // The client receives 3 while the server resends 1 from the NAK [1, 3];
+    // its ACK (cumulative 0, 3 received) is handled during that send.
+    const ack = ctx.packetParser.parseHeader(
+      builder.buildFleetAckPacket(session.fleet.stream, 0, { received: 1 << 2 }),
+      { secretKey: SECRET }
+    );
+    const socket = ctx.state.socketUdp;
+    const send = socket.send.getMockImplementation();
+    socket.send.mockImplementation((pkt, port, address, cb) => {
+      handleFleetAck(ctx, ack, from);
+      send(pkt, port, address, cb);
+    });
+    session.fleet.tokens = 1e6;
+    ctx.sent.length = 0;
+    const nak = builder.buildFleetNakPacket(session.fleet.stream, [1, 3]);
+    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak, { secretKey: SECRET }), from);
+    expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
+  });
+
   test("a delayed NAK for a packet the latest ACK reports received is ignored", async () => {
     const ctx = makeCtx();
     const session = addMember(ctx, 1000, MEMBER);

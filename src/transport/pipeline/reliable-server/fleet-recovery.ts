@@ -53,7 +53,9 @@ export async function retransmit(
   for (const sequence of sequences) {
     refillTokens(fleetSession, Date.now());
     const entry = fleetSession.retransmitQueue.get(sequence);
-    if (!entry) {
+    // An ACK handled while an earlier send of this batch was awaited may
+    // report this packet received since the batch was chosen.
+    if (!entry || selectivelyAcked(fleetSession, sequence)) {
       continue;
     }
     if (!budgetCovers(fleetSession, entry.packet.length)) {
