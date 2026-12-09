@@ -110,6 +110,9 @@ function selectivelyAcked(fleetSession: FleetSessionState, seq: number): boolean
   return offset < 32 && ((sack.bits >>> offset) & 1) === 1;
 }
 
+/** Timed-out packets retransmitted per session per tick, oldest first. */
+const STALE_RETRANSMITS_PER_TICK = 16;
+
 /** Retransmit packets that stayed unacknowledged past the timeout. */
 export async function retransmitStale(
   ctx: ServerContext,
@@ -120,14 +123,20 @@ export async function retransmitStale(
   if (!fleetSession || fleetSession.retransmitQueue.getSize() === 0) {
     return;
   }
-  const stale = fleetSession.retransmitQueue.getOldestSequences(16).filter((seq) => {
-    const entry = fleetSession.retransmitQueue.get(seq);
-    return (
-      !!entry &&
-      now - entry.timestamp >= FLEET_RETRANSMIT_AFTER_MS &&
-      !selectivelyAcked(fleetSession, seq)
-    );
-  });
+  const queue = fleetSession.retransmitQueue;
+  // Filter before taking the 16 oldest: packets the client reported received
+  // would otherwise fill the window and hide a later gap behind them.
+  const stale = queue
+    .getOldestSequences(queue.getSize())
+    .filter((seq) => {
+      const entry = queue.get(seq);
+      return (
+        !!entry &&
+        now - entry.timestamp >= FLEET_RETRANSMIT_AFTER_MS &&
+        !selectivelyAcked(fleetSession, seq)
+      );
+    })
+    .slice(0, STALE_RETRANSMITS_PER_TICK);
   countLoss(ctx, fleetSession, stale, now);
   await retransmit(ctx, session, stale);
 }

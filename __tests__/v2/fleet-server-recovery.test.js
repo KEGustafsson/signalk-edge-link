@@ -181,6 +181,33 @@ describe("I7: selective FLEET_ACK", () => {
     expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
   });
 
+  test("a gap behind 16 selectively acknowledged packets is still retransmitted", async () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    const queue = session.fleet.retransmitQueue;
+    for (let seq = 0; seq <= 18; seq++) {
+      queue.add(seq, Buffer.from([seq]));
+    }
+    // Cumulative 0; 2..17 received (bits 1..16), 1 and 18 lost.
+    let received = 0;
+    for (let seq = 2; seq <= 17; seq++) {
+      received |= 1 << (seq - 1);
+    }
+    const ack = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET }).buildFleetAckPacket(
+      session.fleet.stream,
+      0,
+      { received: received >>> 0 }
+    );
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), {
+      address: "10.0.0.1",
+      port: 1000
+    });
+    session.fleet.tokens = 1e6;
+    ctx.sent.length = 0;
+    await retransmitStale(ctx, session, Date.now() + 5000);
+    expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1, 18]);
+  });
+
   test("the client's FLEET_ACK carries the received bitmap", async () => {
     const harness = require("../helpers/fleet-harness");
     const hub = harness.makeHub({ enabled: true, batchIntervalMs: 100 });
