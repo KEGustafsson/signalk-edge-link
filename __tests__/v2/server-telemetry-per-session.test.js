@@ -15,7 +15,7 @@ const { createPipeline } = require("../../lib/pipeline-factory");
 const SECRET_KEY = "12345678901234567890123456789012";
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 
-async function report(pipeline, rinfo, name, rtt) {
+async function report(pipeline, rinfo, name, rtt, extra = []) {
   const hello = new PacketBuilder({
     protocolVersion: 3,
     secretKey: SECRET_KEY,
@@ -31,7 +31,8 @@ async function report(pipeline, rinfo, name, rtt) {
           timestamp: new Date().toISOString(),
           values: [
             { path: "networking.edgeLink.rtt", value: rtt },
-            { path: "networking.edgeLink.packetLoss", value: 0.01 }
+            { path: "networking.edgeLink.packetLoss", value: 0.01 },
+            ...extra
           ]
         }
       ]
@@ -78,4 +79,38 @@ test("each session reports its own telemetry; the slot names its owner", async (
   // The client's RTT spaces that session's NAK retries (first session = alpha).
   expect(pipeline.getSequenceTracker().rttEstimate).toBe(40);
   pipeline.stop();
+});
+
+test("a new owner's report does not keep the previous owner's fields", async () => {
+  const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+  const state = {
+    options: {
+      secretKey: SECRET_KEY,
+      udpPort: 12345,
+      protocolVersion: 3,
+      authenticatedHeaders: false,
+      reliability: {}
+    },
+    socketUdp: { send: (b, p, a, cb) => cb && cb(null) },
+    instanceId: null
+  };
+  const metricsApi = createMetrics();
+  const pipeline = createPipeline(2, "server", app, state, metricsApi);
+  const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+  try {
+    await report(pipeline, { address: "10.0.0.1", port: 1000 }, "alpha", 40, [
+      { path: "networking.edgeLink.jitter", value: 7 }
+    ]);
+    // Alpha goes quiet past the slot's TTL; bravo has not timed jitter yet.
+    clock.mockReturnValue(1_060_000);
+    await report(pipeline, { address: "10.0.0.2", port: 2000 }, "bravo", 900);
+
+    expect(pipeline.getMetrics().telemetryOwner).toBe("10.0.0.2:2000");
+    expect(metricsApi.metrics.remoteNetworkQuality.rtt).toBe(900);
+    expect(metricsApi.metrics.remoteNetworkQuality.jitter).toBeUndefined();
+    expect(metricsApi.metrics.jitter).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+    pipeline.stop();
+  }
 });

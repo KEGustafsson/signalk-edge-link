@@ -187,17 +187,50 @@ function processTelemetryUpdateValues(
 
 type DeltaUpdate = Delta["updates"][number];
 
-/** True when `session` holds (or may take) the single-slot telemetry fields. */
-function claimTelemetrySlot(ctx: ServerContext, session: ClientSession, now: number): boolean {
+/**
+ * Whether `session` may write the single-slot telemetry fields: "denied" while
+ * another session holds a fresh claim, "kept" when it already holds the slot,
+ * "taken" when it takes a free or expired slot.
+ */
+function claimTelemetrySlot(
+  ctx: ServerContext,
+  session: ClientSession,
+  now: number
+): "denied" | "kept" | "taken" {
   const { mut, REMOTE_TELEMETRY_TTL_MS } = ctx;
   const ttl =
     mut.telemetryOwnerLastSeen > 0 && now - mut.telemetryOwnerLastSeen <= REMOTE_TELEMETRY_TTL_MS;
   if (mut.telemetryOwnerSessionKey && ttl && mut.telemetryOwnerSessionKey !== session.key) {
-    return false;
+    return "denied";
   }
+  const kept = ttl && mut.telemetryOwnerSessionKey === session.key;
   mut.telemetryOwnerSessionKey = session.key;
   mut.telemetryOwnerLastSeen = now;
-  return true;
+  return kept ? "kept" : "taken";
+}
+
+/** Top-level metrics fields the single telemetry slot writes. */
+const SLOT_TOP_LEVEL_FIELDS = ["rtt", "jitter", "retransmissions", "queueDepth"] as const;
+
+/**
+ * Make the single slot describe only its new owner: its fields come from that
+ * session's own record, and those it has not reported are cleared rather than
+ * left over from the previous owner.
+ */
+function adoptOwnerRecord(remote: RemoteQuality, metrics: Metrics, own: RemoteQuality): void {
+  const slot = remote as unknown as Record<string, unknown>;
+  for (const key of Object.keys(slot)) {
+    delete slot[key];
+  }
+  Object.assign(remote, own);
+  for (const key of SLOT_TOP_LEVEL_FIELDS) {
+    const value = own[key];
+    if (typeof value === "number") {
+      metrics[key] = value;
+    } else {
+      delete metrics[key];
+    }
+  }
 }
 
 /**
@@ -233,8 +266,14 @@ function consumeTelemetryUpdate(
   // The session record never touches the top-level metrics.
   const scratch = {} as Metrics;
   const sessionResult = processTelemetryUpdateValues(ctx, own, update.values, scratch);
-  if (!claimTelemetrySlot(ctx, session!, Date.now())) {
+  const claim = claimTelemetrySlot(ctx, session!, Date.now());
+  if (claim === "denied") {
     return { changed: false, sessionChanged: sessionResult.changed, forward: null };
+  }
+  if (claim === "taken") {
+    // The session's record already holds this update's values.
+    adoptOwnerRecord(remote, ctx.metrics, own);
+    return { changed: true, sessionChanged: sessionResult.changed, forward: null };
   }
 
   const result = processTelemetryUpdateValues(ctx, remote, update.values, ctx.metrics);
