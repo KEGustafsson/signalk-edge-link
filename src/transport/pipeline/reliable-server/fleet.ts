@@ -130,7 +130,13 @@ export interface FleetServerState {
   relays: Map<string, Map<string, number>>;
   /** Tree snapshot reused by joins within SNAPSHOT_REUSE_MS of each other,
    *  with the live deltas seen since it was taken (`tail`). */
-  snapshotCache: { at: number; deltas: Delta[]; tail: Delta[] } | null;
+  snapshotCache: {
+    at: number;
+    deltas: Delta[];
+    tail: Delta[];
+    /** Paths read from multi-source `values` maps (see readValuesSnapshot). */
+    valuesMapPaths: Set<string>;
+  } | null;
   unsubscribes: Array<() => void>;
   timer: ReturnType<typeof setInterval> | null;
   /** A tick is running; the next one is skipped rather than overlapping it. */
@@ -366,7 +372,12 @@ export function resumeSnapshot(ctx: ServerContext, session: ClientSession): void
   ) {
     return;
   }
-  queueSnapshotValues(ctx, session, takeSnapshot(ctx), fleetSession.snapshotCursor);
+  const snapshot = takeSnapshot(ctx);
+  if (snapshot) {
+    queueSnapshotValues(ctx, session, snapshot, fleetSession.snapshotCursor);
+  }
+  // Otherwise the tree could not be read: the cursor stays, and a later tick
+  // resumes from it.
 }
 
 /** Live delta from the server's Signal K tree: fan out to accepted sessions. */
@@ -482,10 +493,17 @@ export function queueJoinSnapshots(
     fleetSession.fanOutDue ||= fanOut;
     return;
   }
-  fleetSession.snapshotDue = false;
-  fleetSession.fanOutDue = false;
   fleetSession.lastSnapshotAt = now;
   const snapshot = takeSnapshot(ctx);
+  if (!snapshot) {
+    // The tree could not be read: keep the snapshot owed and try again after
+    // the interval, instead of taking it as an empty tree.
+    fleetSession.snapshotDue = true;
+    fleetSession.fanOutDue ||= fanOut;
+    return;
+  }
+  fleetSession.snapshotDue = false;
+  fleetSession.fanOutDue = false;
   queueSnapshotValues(ctx, session, snapshot, null);
   if (!fanOut) {
     ensureFleetMetrics(ctx.metrics).snapshotsSent++;

@@ -11,7 +11,7 @@
  * @module transport/pipeline/reliable-server/fleet-snapshot
  */
 
-import { collectValuesSnapshot } from "../../../codec/values-snapshot";
+import { readValuesSnapshot } from "../../../codec/values-snapshot";
 import type { Delta } from "../../../foundation/types";
 import type { ServerContext } from "./context";
 import type { FleetSessionState, PendingValue } from "./fleet";
@@ -46,18 +46,42 @@ export function noteLiveDelta(ctx: ServerContext, delta: Delta): void {
   }
 }
 
-/** Key of a value entry: its context and path, whatever its $source. */
-function pathKey(context: unknown, path: string): string {
-  return `${String(context)}\u0000${path}`;
+/** A cached tree walk, as `FleetServerState.snapshotCache` holds it. */
+interface SnapshotCache {
+  deltas: Delta[];
+  tail: Delta[];
+  valuesMapPaths: Set<string>;
 }
 
-/** `delta` with only the value entries `keep` accepts; null if none is left. */
-function filterValues(delta: Delta, keep: (path: string) => boolean): Delta | null {
+/**
+ * Which entries supersede each other: the same (context, path), whatever its
+ * $source, where the walk returns only a path's current writer; the same
+ * (context, path, $source) on a path it read from a multi-source `values`
+ * map, where a fresh walk returns every source.
+ */
+function entryKey(
+  valuesMapPaths: Set<string>,
+  context: unknown,
+  path: string,
+  source: string | undefined
+): string {
+  const key = `${String(context)}\u0000${path}`;
+  return valuesMapPaths.has(key) ? `${key}\u0000${source ?? ""}` : key;
+}
+
+/**
+ * `delta` with only the entries `keep` accepts, given each entry's update;
+ * null if none is left.
+ */
+function filterEntries(
+  delta: Delta,
+  keep: (path: string, source: string | undefined) => boolean
+): Delta | null {
   const updates = (Array.isArray(delta.updates) ? delta.updates : [])
     .map((update) => ({
       ...update,
       values: (Array.isArray(update?.values) ? update.values : []).filter(
-        (entry) => entry && typeof entry.path === "string" && keep(entry.path)
+        (entry) => entry && typeof entry.path === "string" && keep(entry.path, update.$source)
       )
     }))
     .filter((update) => update.values.length > 0);
@@ -65,48 +89,39 @@ function filterValues(delta: Delta, keep: (path: string) => boolean): Delta | nu
 }
 
 /**
- * A cached walk followed by the live deltas seen since (`tail`), holding only
- * the newest value per (context, path), as a fresh walk returns only each
- * path's current writer. A path can change $source several times in the
- * tail, so the tail is filtered too, keeping each path's last entry; the walk
- * keeps only paths the tail does not carry.
+ * A cached walk followed by the live deltas seen since (`tail`), holding what
+ * a fresh walk would: the newest value per entry key (see entryKey). A path
+ * can change $source several times in the tail, so the tail is filtered too,
+ * keeping each key's last entry; the walk keeps only keys the tail does not
+ * carry.
  */
-function cachedSnapshot(deltas: Delta[], tail: Delta[]): Delta[] {
+function cachedSnapshot(cache: SnapshotCache): Delta[] {
+  const { deltas, tail, valuesMapPaths } = cache;
   if (tail.length === 0) {
     return deltas;
   }
-  // Walk the tail newest first, so the first entry seen for a path is its last.
+  // Walk the tail newest first, so the first entry seen for a key is its last.
   const seen = new Set<string>();
   const latestTail: Delta[] = [];
   for (let i = tail.length - 1; i >= 0; i--) {
-    const delta = tail[i];
-    const updates = Array.isArray(delta.updates) ? delta.updates : [];
-    const keepUpdates: Delta["updates"] = [];
-    for (let u = updates.length - 1; u >= 0; u--) {
-      const values = Array.isArray(updates[u]?.values) ? updates[u].values : [];
-      const keepValues: typeof values = [];
-      for (let v = values.length - 1; v >= 0; v--) {
-        const entry = values[v];
-        if (!entry || typeof entry.path !== "string") {
-          continue;
-        }
-        const key = pathKey(delta.context, entry.path);
-        if (!seen.has(key)) {
-          seen.add(key);
-          keepValues.unshift(entry);
-        }
+    const kept = filterEntries(tail[i], (path, source) => {
+      const key = entryKey(valuesMapPaths, tail[i].context, path, source);
+      if (seen.has(key)) {
+        return false;
       }
-      if (keepValues.length > 0) {
-        keepUpdates.unshift({ ...updates[u], values: keepValues });
-      }
-    }
-    if (keepUpdates.length > 0) {
-      latestTail.unshift({ ...delta, updates: keepUpdates });
+      seen.add(key);
+      return true;
+    });
+    if (kept) {
+      latestTail.unshift(kept);
     }
   }
   const walk: Delta[] = [];
   for (const delta of deltas) {
-    const kept = filterValues(delta, (path) => !seen.has(pathKey(delta.context, path)));
+    const kept = filterEntries(
+      delta,
+      (path, source) => !seen.has(entryKey(valuesMapPaths, delta.context, path, source))
+    );
     if (kept) {
       walk.push(kept);
     }
@@ -114,8 +129,12 @@ function cachedSnapshot(deltas: Delta[], tail: Delta[]): Delta[] {
   return [...walk, ...latestTail];
 }
 
-/** The current values of the Signal K tree as deltas, shared by joins within 3 s. */
-export function takeSnapshot(ctx: ServerContext): Delta[] {
+/**
+ * The current values of the Signal K tree as deltas, shared by joins within
+ * 3 s. Null when the tree could not be read: nothing is cached then, so the
+ * caller can try again rather than take it for an empty tree.
+ */
+export function takeSnapshot(ctx: ServerContext): Delta[] | null {
   if (!ctx.app.signalk) {
     return [];
   }
@@ -123,16 +142,15 @@ export function takeSnapshot(ctx: ServerContext): Delta[] {
   const now = Date.now();
   const cache = fleet.snapshotCache;
   if (cache && now - cache.at < SNAPSHOT_REUSE_MS) {
-    return cachedSnapshot(cache.deltas, cache.tail);
+    return cachedSnapshot(cache);
   }
-  try {
-    const deltas = collectValuesSnapshot(ctx.app);
-    fleet.snapshotCache = { at: now, deltas, tail: [] };
-    return deltas;
-  } catch (err: unknown) {
-    ctx.app.debug(`[fleet] snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
-    return [];
+  const read = readValuesSnapshot(ctx.app);
+  if (!read) {
+    ctx.app.debug("[fleet] snapshot skipped: the Signal K tree could not be read");
+    return null;
   }
+  fleet.snapshotCache = { at: now, tail: [], ...read };
+  return read.deltas;
 }
 
 /**

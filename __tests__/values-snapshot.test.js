@@ -1,6 +1,6 @@
 "use strict";
 
-const { collectValuesSnapshot } = require("../lib/values-snapshot");
+const { collectValuesSnapshot, readValuesSnapshot } = require("../lib/values-snapshot");
 
 function makeApp(tree) {
   return {
@@ -239,5 +239,49 @@ describe("collectValuesSnapshot", () => {
     const deltas = collectValuesSnapshot(app);
     const sources = deltas.map((d) => d.updates[0].$source).sort();
     expect(sources).toEqual(["n2k-gateway.3", "pypilot.compass"]);
+    // readValuesSnapshot names the paths that came from such a map.
+    expect([...readValuesSnapshot(app).valuesMapPaths]).toEqual([
+      "vessels.self\u0000navigation.speedOverGround"
+    ]);
+  });
+});
+
+describe("readValuesSnapshot", () => {
+  test("is null when the tree cannot be read, unlike an empty tree", () => {
+    const throwing = {
+      debug: () => {},
+      signalk: {
+        retrieve: () => {
+          throw new Error("busy");
+        }
+      }
+    };
+    expect(readValuesSnapshot(throwing)).toBeNull();
+    expect(collectValuesSnapshot(throwing)).toEqual([]);
+    const empty = { debug: () => {}, signalk: { retrieve: () => ({ sources: {} }) } };
+    expect(readValuesSnapshot(empty)).toEqual({ deltas: [], valuesMapPaths: new Set() });
+  });
+
+  test("lists no values-map paths for top-level leaves", () => {
+    const app = {
+      debug: () => {},
+      signalk: {
+        retrieve: () => ({
+          vessels: {
+            self: {
+              navigation: {
+                speedOverGround: {
+                  value: 3.5,
+                  $source: "n2k.115",
+                  timestamp: "2024-01-01T00:00:00.000Z"
+                }
+              }
+            }
+          },
+          sources: {}
+        })
+      }
+    };
+    expect(readValuesSnapshot(app).valuesMapPaths.size).toBe(0);
   });
 });

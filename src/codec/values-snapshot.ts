@@ -39,6 +39,8 @@ interface ValueLeaf {
   value: unknown;
   timestamp: string;
   source: string | undefined;
+  /** Read from the multi-source `values` map (no top-level leaf). */
+  fromValuesMap?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -102,7 +104,8 @@ function walkValues(node: unknown, pathParts: string[], onLeaf: (leaf: ValueLeaf
           path: pathParts.join("."),
           value: sourceData.value,
           timestamp: sourceData.timestamp,
-          source: sourceLabel
+          source: sourceLabel,
+          fromValuesMap: true
         });
       }
     }
@@ -234,7 +237,8 @@ function shouldSkipOwnInjectedLeaf(
  */
 function groupLeavesByMeasurement(
   tree: Record<string, unknown>,
-  sourceLookup: Map<string, Record<string, unknown>>
+  sourceLookup: Map<string, Record<string, unknown>>,
+  valuesMapPaths: Set<string>
 ): Map<string, SnapshotGroup> {
   const grouped = new Map<string, SnapshotGroup>();
 
@@ -256,6 +260,9 @@ function groupLeavesByMeasurement(
       walkValues(contextNode, [], (leaf) => {
         if (shouldSkipOwnInjectedLeaf(leaf.source, sourceLookup)) {
           return;
+        }
+        if (leaf.fromValuesMap) {
+          valuesMapPaths.add(`${context}\u0000${leaf.path}`);
         }
         const key = `${context}|${leaf.source ?? ""}|${leaf.timestamp}`;
         const existing = grouped.get(key);
@@ -302,25 +309,49 @@ function buildSnapshotDeltas(
   return deltas;
 }
 
-export function collectValuesSnapshot(app: Pick<SignalKApp, "signalk" | "debug">): Delta[] {
+/** A values snapshot and the paths it read from multi-source `values` maps. */
+export interface ValuesSnapshot {
+  deltas: Delta[];
+  /**
+   * `context\u0000path` of every leaf taken from a `values` map. Such a path
+   * can carry several sources at once, where a top-level leaf carries only
+   * its current writer.
+   */
+  valuesMapPaths: Set<string>;
+}
+
+/**
+ * Read the Signal K tree as a values snapshot. Null when the tree could not
+ * be read (no `retrieve`, a throw, or a non-object result), as distinct from
+ * a tree that holds no values.
+ */
+export function readValuesSnapshot(
+  app: Pick<SignalKApp, "signalk" | "debug">
+): ValuesSnapshot | null {
   if (!app.signalk || typeof app.signalk.retrieve !== "function") {
-    return [];
+    return null;
   }
 
   let tree: Record<string, unknown>;
   try {
     const retrieved = app.signalk.retrieve();
     if (!isRecord(retrieved)) {
-      return [];
+      return null;
     }
     tree = retrieved;
   } catch {
-    return [];
+    return null;
   }
 
   // Build $source → source object lookup from the top-level sources tree so
   // each synthetic update can carry the correct source.label for attribution.
   const sourceLookup = buildSourceLookup(tree);
-  const grouped = groupLeavesByMeasurement(tree, sourceLookup);
-  return buildSnapshotDeltas(grouped, sourceLookup);
+  const valuesMapPaths = new Set<string>();
+  const grouped = groupLeavesByMeasurement(tree, sourceLookup, valuesMapPaths);
+  return { deltas: buildSnapshotDeltas(grouped, sourceLookup), valuesMapPaths };
+}
+
+/** The Signal K tree as snapshot deltas; empty when it cannot be read. */
+export function collectValuesSnapshot(app: Pick<SignalKApp, "signalk" | "debug">): Delta[] {
+  return readValuesSnapshot(app)?.deltas ?? [];
 }

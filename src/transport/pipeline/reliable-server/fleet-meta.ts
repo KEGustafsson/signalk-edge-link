@@ -28,13 +28,19 @@ import type { FleetSessionState, PendingValue } from "./fleet";
  */
 export const FLEET_MAX_PENDING_VALUES = 20000;
 
+/** Prefix of a metadata entry's key in `pending`; the rest is its `metaSent` key. */
+const META_KEY_PREFIX = "m\u0000";
+
 /** Adds one entry to a session's queue, or to a list being collected. */
 export type PutPending = (key: string, value: PendingValue) => void;
 
 /**
  * Before adding `key`, drop the longest-waiting entry if the queue is full.
  * The dropped value never reached a packet and may not change again, so a
- * snapshot (at most one per 10 s) is owed to resend current values.
+ * snapshot (at most one per 10 s) is owed to resend current values. A
+ * snapshot carries values only, so a dropped metadata change is forgotten
+ * as sent instead: the next value of that path carries the current metadata
+ * again (withFirstSightMeta).
  */
 export function makeRoomInPending(
   ctx: ServerContext,
@@ -42,7 +48,11 @@ export function makeRoomInPending(
   key: string
 ): void {
   if (fleetSession.pending.size >= FLEET_MAX_PENDING_VALUES && !fleetSession.pending.has(key)) {
-    fleetSession.pending.delete(fleetSession.pending.keys().next().value as string);
+    const evicted = fleetSession.pending.keys().next().value as string;
+    fleetSession.pending.delete(evicted);
+    if (evicted.startsWith(META_KEY_PREFIX)) {
+      fleetSession.metaSent.delete(evicted.slice(META_KEY_PREFIX.length));
+    }
     fleetSession.snapshotDue = true;
     ensureFleetMetrics(ctx.metrics).pendingEvictions++;
   }
@@ -56,7 +66,7 @@ export function pendingKey(
   path: string
 ): string {
   return kind === "meta"
-    ? `m\u0000${context}\u0000${path}`
+    ? `${META_KEY_PREFIX}${context}\u0000${path}`
     : `${context}\u0000${$source ?? ""}\u0000${path}`;
 }
 
