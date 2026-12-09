@@ -2,7 +2,7 @@
 
 All notable changes to signalk-edge-link are documented here.
 
-## [Unreleased]
+## [4.5.0] - 2026-12-09
 
 Fixes from a full code review of 4.4.0. The wire format stays compatible with
 4.4.0 and 4.3.0 peers: every new packet field is optional and ignored by older
@@ -122,9 +122,14 @@ versions, which keep working without it.
 - **Packet capture** records direction and peer in a 20-byte pseudo-header,
   plus retransmits and inbound control packets. `POST /capture/clear` empties
   the buffer.
-- **The structured `source` is sent once per vessel and `$source`**, then again
-  on change, every 60 s and after a reset. With the path dictionary on, an
-  NMEA 2000 delta goes from 199 to 144 bytes in MessagePack.
+- **A repeated structured `source` is sent as a reference.** Per vessel and
+  `$source`, the client sends the `source` object when it is new or changed,
+  at least every 60 s, and after a replay, link switch or send failure; other
+  updates carry `"source": "#<digest>"` (12 characters of the object's
+  SHA-256), which the server resolves to the exact object it received. An
+  unknown reference is counted in `unknownSourceRefs` and makes the server ask
+  for the objects again. With the path dictionary on, an NMEA 2000 delta goes
+  from 199 to 144 bytes in MessagePack.
 - **New optional protocol fields**, all documented in `docs/protocol-v3-spec.md`:
   - HELLO `resync` and `pathDictionary`;
   - ACK `ackDelayMs`;

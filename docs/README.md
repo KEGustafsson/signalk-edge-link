@@ -1,6 +1,6 @@
 # Documentation Index
 
-Documentation for Signal K Edge Link (current: 4.4.0).
+Documentation for Signal K Edge Link (current: 4.5.0).
 
 Start with [GUIDE.md](GUIDE.md), the setup and operations guide. It links to the reference docs below, which own the settings, API, metrics and wire format.
 

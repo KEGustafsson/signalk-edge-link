@@ -1,6 +1,6 @@
 # Signal K Edge Link — Setup and Operations Guide
 
-How to install the plugin, set up each topology, and run it day to day. This guide matches release 4.4.0 (current: 4.4.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
+How to install the plugin, set up each topology, and run it day to day. This guide matches release 4.5.0 (current: 4.5.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
 
 ![Data Connector Concept](assets/dataconnectorconcept.jpg)
 
@@ -57,7 +57,7 @@ Server, in order:
 1. Advanced (v3): rate limit of 200 DATA packets per second per client, at most 5 sessions per source IP.
 2. Advanced (v3): header check (magic `SK`, version, CRC16, HMAC tag); mismatches are dropped.
 3. AES-256-GCM decrypt; a failed tag is counted as an encryption error.
-4. Brotli decompress, capped at 10 MB of output.
+4. Brotli decompress, capped at 512 KB of output; MessagePack input is checked against its own length before it is decoded.
 5. Path dictionary decode, deserialize.
 6. Advanced (v3): sequence tracking, NAK for gaps, cumulative ACK every `ackInterval` (default 100 ms).
 7. Source normalization, then `app.handleMessage` into the local tree.
@@ -217,7 +217,7 @@ The server keeps a registry of every data source seen across its clients, from n
 
 - Key: `source-ref:<$source>` when `$source` is present, otherwise `source-identity:<sha256>` of the canonical identity (`identity.type`, `label`, `src`, `instance`, `pgn`, `deviceId`). Source fields are kept as the client sent them, including legacy `$source` values.
 - Merge: field by field; an empty or undefined incoming field never clears a stored value; conflicts go to the latest update timestamp (current time when there is none). A merge that changes nothing has an unchanged `mergeHash` and is counted in `noops`.
-- Clients send an update's `source` object only when it is new or changed, about once a minute, and after a replay or a send failure; other updates carry a short reference to it, and the server restores the exact object the reference names. When the server does not hold it (the packet that carried it was lost, the server restarted, or it was evicted), the update is left out of the registry, counted in `unknownSourceRefs`, and the server asks the client to send its `source` objects again; the record is never updated from a `source` other than the one the client sent. A client older than this release sends `source` on every update; a server older than this release switches the record's label to `legacy:<$source>` on an update with a reference, counting a conflict, until the next update that carries the object. Dispatch into the Signal K tree uses `$source` on every version and is not affected. Limits and the exact rules: [Source elision](architecture-overview.md#source-elision).
+- Clients send an update's `source` object only when it is new or changed, about once a minute, and after a replay or a send failure; other updates carry a short reference to it, and the server restores the exact object the reference names. When the server does not hold it (the packet that carried it was lost, the server restarted, or it was evicted), the update is left out of the registry, counted in `unknownSourceRefs`, and the server asks the client to send its `source` objects again; the record is never updated from a `source` other than the one the client sent. A client before 4.5.0 sends `source` on every update; a server before 4.5.0 switches the record's label to `legacy:<$source>` on an update with a reference, counting a conflict, until the next update that carries the object. Dispatch into the Signal K tree uses `$source` on every version and is not affected. Limits and the exact rules: [Source elision](architecture-overview.md#source-elision).
 - Each record keeps `raw.source` and `raw.$source`. Responses also carry legacy lookups `legacy.byLabel[label]` and `legacy.bySourceRef[$source]`, each mapping to the canonical key.
 
 **Check:** `GET /status` lists the server instance as healthy; `GET /sources` grows as vessels report. To have the vessels see each other, see [Fleet Sharing](#13-topology-fleet-sharing).
