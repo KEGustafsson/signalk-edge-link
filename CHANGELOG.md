@@ -6,7 +6,10 @@ All notable changes to signalk-edge-link are documented here.
 
 Fixes from a full code review of 4.4.0. The wire format stays compatible with
 4.4.0 and 4.3.0 peers: every new packet field is optional and ignored by older
-versions, which keep working without it.
+versions, which keep working without it. One difference is visible on an older
+server: it still dispatches updates whose `source` is a reference by
+`$source`, but its source registry labels them `legacy:<$source>` until an
+update carries the object (see `docs/GUIDE.md`).
 
 ### Fixed — data delivery
 
@@ -122,16 +125,18 @@ versions, which keep working without it.
 - **Packet capture** records direction and peer in a 20-byte pseudo-header,
   plus retransmits and inbound control packets. `POST /capture/clear` empties
   the buffer.
-- **A repeated structured `source` is sent as a reference.** Per vessel and
+- **A repeated structured `source` is sent as a reference.** Per context and
   `$source`, the client sends the `source` object when it is new or changed,
-  on the first update more than 60 s after it last sent it, and after a
-  replay, link switch or send failure; other updates carry
-  `"source": "#<digest>"` (12 characters of the object's SHA-256). An Advanced
-  (v3) server resolves the reference to the exact object it received; an
-  unknown reference is counted in `unknownSourceRefs` and makes the server ask
-  for the objects again. A Basic (v1) server dispatches by `$source` and drops
-  the reference, as it drops the object. With the path dictionary on, an
-  NMEA 2000 delta goes from 199 to 144 bytes in MessagePack.
+  on the first update at least 60 s after it last sent it, and after a replay,
+  a link switch, a send failure, a packet the server never acknowledged or a
+  server request. Other updates carry `"source": "#<digest>"`: the first 12
+  characters of the base64url SHA-256 of the object's canonical JSON. An
+  Advanced (v3) server resolves the reference to the exact object it received;
+  an unknown reference is counted in `unknownSourceRefs` and makes the server
+  ask for the objects again. A Basic (v1) server dispatches by `$source` and
+  drops the reference, as it drops the object. A reference takes 21 bytes in
+  MessagePack: with the path dictionary on, an NMEA 2000 speed-over-ground
+  delta goes from 221 to 176 bytes.
 - **New optional protocol fields**, all documented in `docs/protocol-v3-spec.md`:
   - HELLO `resync` and `pathDictionary`;
   - ACK `ackDelayMs`;

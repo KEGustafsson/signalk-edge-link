@@ -155,7 +155,7 @@ Payload, followed by a 16-byte HMAC-SHA256 authentication tag (see §5):
 | 4-7   | receiveWindow | Optional uint32. The server sends `maxGapTracking` (1024): how many sequences ahead of `ackedSeq` it tracks before it resynchronises. Advisory; no client acts on it.                |
 | 8-9   | ackDelayMs    | Optional uint16, present only with `receiveWindow`. Milliseconds from receipt of DATA `ackedSeq` to sending this ACK, clamped to 65535. Omitted when that receipt time is not known. |
 
-A 4.5.0 or later server sends the 10-byte form when it knows when DATA `ackedSeq` arrived, and the 4-byte form otherwise. Clients read bytes 0-3 and ignore the rest; a client that reads `ackDelayMs` subtracts it from its RTT sample, because in-order data is acknowledged from the `ackInterval` timer and the sample would otherwise include up to that interval of hold time.
+A 4.5.0 or later server sends the 10-byte form when it knows when DATA `ackedSeq` arrived, and the 4-byte form otherwise. A client acts on bytes 0-3. A 4.5.0 or later client also subtracts `ackDelayMs` from its RTT sample, because in-order data is acknowledged from the `ackInterval` timer and the sample would otherwise include up to that interval of hold time; an earlier client ignores the bytes after `ackedSeq`.
 
 ACKs are sent periodically by the server to confirm receipt. The client uses cumulative ACKs to clear its retransmission queue. The server stops the periodic ACK to a session while it refuses that session's DATA (an unhandshaked port of an address that has handshaked), so the client's ACK-silence rehandshake can run.
 
