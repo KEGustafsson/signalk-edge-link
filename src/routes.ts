@@ -1028,6 +1028,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
         droppedDeltaBatches: metrics.droppedDeltaBatches || 0,
         droppedDeltaCount: metrics.droppedDeltaCount || 0,
         abandonedSequences: metrics.abandonedSequences || 0,
+        unknownSourceRefs: metrics.unknownSourceRefs || 0,
         packetsAbandoned: metrics.packetsAbandoned || 0,
         rejectedControlPackets: metrics.rejectedControlPackets || 0,
         // Counted since the beginning and read by nothing until now. Each is

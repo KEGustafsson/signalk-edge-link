@@ -257,8 +257,9 @@ export async function handleControlPacket(
       // the server cannot expand (it drops them), and pathThrottle would
       // discard values it had already let through this interval. Both turn the
       // replay into a no-op for exactly the stable paths it exists to restore.
-      // The server also sends this when it gives up on a missing packet, which
-      // may have carried a structured source, so every source is sent again.
+      // The server also sends this when it gives up on a missing packet, or
+      // receives a source reference it cannot resolve, so the next update
+      // carries each structured source object again.
       resetValueDedupState(ctx.dedupState);
       resetPathThrottleState(ctx.throttleState);
       resetSourceElision(ctx.state);

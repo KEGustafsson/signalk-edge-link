@@ -28,6 +28,12 @@ import {
 } from "./sessions";
 import { ingestRemoteTelemetry } from "./telemetry";
 import { fleetOriginRejected } from "./fleet";
+import {
+  makeUnknownSourceRefHandler,
+  restoreSessionSources,
+  upsertSourceRegistry,
+  type DeltaReceiveHooks
+} from "./source-refs";
 import { noteUplink } from "./fleet-relay";
 import type { ServerContext, ClientSession } from "./context";
 import type { Delta } from "../../../foundation/types";
@@ -107,29 +113,27 @@ function decodeDeltas(ctx: ServerContext, jsonContent: unknown): Delta[] {
   return Object.values(jsonContent as Record<string, Delta>);
 }
 
-/** Upsert a delta into the source registry under a stable source-client id. */
-function upsertSourceRegistry(
-  ctx: ServerContext,
-  deltaMessage: Delta,
-  session: ClientSession | null
-): void {
-  const { state } = ctx;
-  if (!state.sourceRegistry || typeof state.sourceRegistry.upsertFromDelta !== "function") {
-    return;
+/** Expand same-as-last sentinels using the per-session cache. */
+function expandDedupSentinels(
+  delta: Delta,
+  session: ClientSession | null,
+  dataSeq: number,
+  onMissingBaseline: (() => void) | undefined
+): Delta {
+  if (!session) {
+    return delta;
   }
-  const deltaRecord = deltaMessage as unknown as Record<string, unknown>;
-  const deltaSourceInstanceId =
-    typeof deltaRecord.sourceClientInstanceId === "string"
-      ? (deltaRecord.sourceClientInstanceId as string) || null
-      : null;
-  const stableSourceClientId =
-    (session && (session.sourceClientInstanceId || session.clientId)) ||
-    deltaSourceInstanceId ||
-    "unknown";
-  state.sourceRegistry.upsertFromDelta(deltaMessage, stableSourceClientId);
+  if (!session.valueDedupState) {
+    session.valueDedupState = createValueDedupState();
+  }
+  // Pass the DATA sequence so a reordered older packet cannot roll the
+  // receive cache backwards: payloads are dispatched in arrival order, and a
+  // cache left holding a superseded value expands every later sentinel to it.
+  return undedupDelta(delta, session.valueDedupState, dataSeq, onMissingBaseline);
 }
 
-/** Process a single decoded delta: dedup-expand, sanitize, ingest, dispatch. */
+/** Process a single decoded delta: restore sources, dedup-expand, sanitize,
+ *  ingest, dispatch. */
 function processDelta(
   ctx: ServerContext,
   rawDelta: Delta,
@@ -138,7 +142,7 @@ function processDelta(
   decompressedLength: number,
   totalDeltas: number,
   dataSeq: number,
-  onMissingBaseline?: () => void
+  hooks: DeltaReceiveHooks = {}
 ): void {
   const { app, trackPathStats, metrics } = ctx;
   let deltaMessage: Delta | null | undefined = rawDelta;
@@ -155,16 +159,15 @@ function processDelta(
     return;
   }
 
-  // Expand same-as-last sentinels using the per-session cache.
-  if (session) {
-    if (!session.valueDedupState) {
-      session.valueDedupState = createValueDedupState();
-    }
-    // Pass the DATA sequence so a reordered older packet cannot roll the
-    // receive cache backwards: payloads are dispatched in arrival order, and a
-    // cache left holding a superseded value expands every later sentinel to it.
-    deltaMessage = undedupDelta(deltaMessage, session.valueDedupState, dataSeq, onMissingBaseline);
-  }
+  // Replace source references with the source objects they name, before
+  // anything reads the sources.
+  const { delta: restoredDelta, unresolved } = restoreSessionSources(
+    ctx,
+    deltaMessage,
+    session,
+    hooks.onUnknownSourceRef
+  );
+  deltaMessage = expandDedupSentinels(restoredDelta, session, dataSeq, hooks.onMissingBaseline);
 
   const sanitizedDelta = sanitizeDeltaForSignalK(deltaMessage);
   if (sanitizedDelta === null) {
@@ -185,7 +188,7 @@ function processDelta(
   if (!Array.isArray(deltaMessage.updates) || deltaMessage.updates.length === 0) {
     return;
   }
-  upsertSourceRegistry(ctx, deltaMessage, session);
+  upsertSourceRegistry(ctx, deltaMessage, session, unresolved);
 
   trackPathStats(deltaMessage, decompressedLength / totalDeltas);
 
@@ -438,7 +441,10 @@ function decodeAndDispatchPayload(
     );
   }
 
-  const onMissingBaseline = makeMissingBaselineHandler(ctx, session, secretKey);
+  const hooks: DeltaReceiveHooks = {
+    onMissingBaseline: makeMissingBaselineHandler(ctx, session, secretKey),
+    onUnknownSourceRef: makeUnknownSourceRefHandler(ctx, session, secretKey)
+  };
   for (let i = 0; i < deltaCount; i++) {
     processDelta(
       ctx,
@@ -448,7 +454,7 @@ function decodeAndDispatchPayload(
       decompressed.length,
       deltas.length,
       parsed.sequence >>> 0,
-      onMissingBaseline
+      hooks
     );
   }
 

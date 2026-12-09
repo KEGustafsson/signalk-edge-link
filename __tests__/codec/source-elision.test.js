@@ -1,12 +1,16 @@
 "use strict";
 
+const msgpack = require("@msgpack/msgpack");
 const {
+  canonicalSourceJson,
   createSourceElisionState,
+  createSourceRefCache,
   elideRepeatedSources,
+  isSourceRef,
   resetSourceElision,
+  restoreElidedSources,
+  sourceDigest,
   sourceElisionStateFor,
-  assignCarrierSequence,
-  resendSourcesCarriedBy,
   SOURCE_RESEND_INTERVAL_MS
 } = require("../../src/codec/source-elision");
 const { SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH } = require("../../src/foundation/constants");
@@ -24,13 +28,8 @@ const N2K_SOURCE = {
   src: "3",
   deviceInstance: 0
 };
-
-/** A delta whose update is timestamped `second` seconds into 2026. */
-function at(source, second) {
-  const d = delta(source);
-  d.updates[0].timestamp = `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
-  return d;
-}
+const A = { ...N2K_SOURCE, pgn: 129025 };
+const B = { ...N2K_SOURCE, pgn: 129026 };
 
 function delta(source = N2K_SOURCE, $source = "n2k-gateway.3", context = "vessels.self") {
   const update = {
@@ -42,14 +41,22 @@ function delta(source = N2K_SOURCE, $source = "n2k-gateway.3", context = "vessel
   return { context, updates: [update] };
 }
 
+/** The reference a sender puts in place of `source`. */
+const refOf = (source) => `#${sourceDigest(canonicalSourceJson(source))}`;
+
+/** The source a sender puts on the wire for `source` at `nowMs`. */
+const sent = (state, source, nowMs) =>
+  elideRepeatedSources(delta(source), state, nowMs).updates[0].source;
+
 describe("elideRepeatedSources", () => {
-  test("sends source once per (context, $source) and omits it while unchanged", () => {
+  test("sends a source object once per (context, $source), then a reference to it", () => {
     const state = createSourceElisionState();
     const first = delta();
     expect(elideRepeatedSources(first, state, 1000)).toBe(first);
 
     const second = elideRepeatedSources(delta(), state, 2000);
-    expect(second.updates[0].source).toBeUndefined();
+    expect(second.updates[0].source).toBe(refOf(N2K_SOURCE));
+    expect(isSourceRef(second.updates[0].source)).toBe(true);
     expect(second.updates[0].$source).toBe("n2k-gateway.3");
     expect(second.updates[0].values).toHaveLength(1);
 
@@ -66,159 +73,52 @@ describe("elideRepeatedSources", () => {
   test("resends a changed source, after the resend interval, and after a reset", () => {
     const owner = {};
     const state = sourceElisionStateFor(owner);
-    elideRepeatedSources(delta(), state, 0);
+    expect(sent(state, A, 0)).toEqual(A);
 
-    const changed = { ...N2K_SOURCE, deviceInstance: 1 };
-    expect(elideRepeatedSources(at(changed, 1), state, 10).updates[0].source).toEqual(changed);
-    expect(elideRepeatedSources(at(changed, 2), state, 20).updates[0].source).toBeUndefined();
+    expect(sent(state, B, 10)).toEqual(B);
+    expect(sent(state, B, 20)).toBe(refOf(B));
+    // Changing back sends the object again: the reference names content, not
+    // the latest change.
+    expect(sent(state, A, 30)).toEqual(A);
+    expect(sent(state, A, 40)).toBe(refOf(A));
 
-    const later = 20 + SOURCE_RESEND_INTERVAL_MS;
-    expect(elideRepeatedSources(at(changed, 3), state, later).updates[0].source).toEqual(changed);
-    expect(
-      elideRepeatedSources(at(changed, 4), state, later + 1).updates[0].source
-    ).toBeUndefined();
+    const later = 40 + SOURCE_RESEND_INTERVAL_MS;
+    expect(sent(state, A, later)).toEqual(A);
+    expect(sent(state, A, later + 1)).toBe(refOf(A));
 
     resetSourceElision(owner);
-    expect(elideRepeatedSources(at(changed, 5), state, later + 2).updates[0].source).toEqual(
-      changed
-    );
+    expect(sent(state, A, later + 2)).toEqual(A);
   });
 
-  test("keeps sending a source the receiver rejects as older until it can retain it", () => {
-    const state = createSourceElisionState();
-    const a = { ...N2K_SOURCE, pgn: 129025 };
-    const b = { ...N2K_SOURCE, pgn: 129026 };
-
-    expect(elideRepeatedSources(at(a, 10), state, 0).updates[0].source).toEqual(a);
-    // B is older than the retained A, so the receiver keeps A.
-    expect(elideRepeatedSources(at(b, 5), state, 1).updates[0].source).toEqual(b);
-    expect(elideRepeatedSources(at(b, 11), state, 2).updates[0].source).toEqual(b);
-    // The receiver now retains B.
-    expect(elideRepeatedSources(at(b, 12), state, 3).updates[0].source).toBeUndefined();
-    expect(elideRepeatedSources(at(a, 13), state, 4).updates[0].source).toEqual(a);
-  });
-
-  test("after a reset, an older source is not taken as the retained one", () => {
-    const owner = {};
-    const state = sourceElisionStateFor(owner);
-    const a = { ...N2K_SOURCE, pgn: 129025 };
-    const b = { ...N2K_SOURCE, pgn: 129026 };
-
-    expect(elideRepeatedSources(at(b, 20), state, 0).updates[0].source).toEqual(b);
-    resetSourceElision(owner);
-    // The receiver may still retain B at 20, so it rejects A at 10 and A at 30
-    // must carry its source.
-    expect(elideRepeatedSources(at(a, 10), state, 1).updates[0].source).toEqual(a);
-    expect(elideRepeatedSources(at(a, 30), state, 2).updates[0].source).toEqual(a);
-    expect(elideRepeatedSources(at(a, 31), state, 3).updates[0].source).toBeUndefined();
-  });
-
-  test("a source on an update without a timestamp becomes the retained one", () => {
-    const state = createSourceElisionState();
-    const a = { ...N2K_SOURCE, pgn: 129025 };
-    const b = { ...N2K_SOURCE, pgn: 129026 };
-    const untimed = (source) => {
-      const d = delta(source);
-      delete d.updates[0].timestamp;
-      return d;
+  test("a reference names the source's content, whatever its key order", () => {
+    const reordered = {
+      deviceInstance: 0,
+      src: "3",
+      pgn: 129026,
+      type: "NMEA2000",
+      label: "n2k-gateway"
     };
-
-    expect(elideRepeatedSources(untimed(b), state, 0).updates[0].source).toEqual(b);
-    expect(elideRepeatedSources(untimed(b), state, 1).updates[0].source).toBeUndefined();
-    // A timestamped source replaces it, but a delayed untimed B would replace
-    // A again, so A is always sent from now on.
-    expect(elideRepeatedSources(at(a, 3), state, 2).updates[0].source).toEqual(a);
-    expect(elideRepeatedSources(at(a, 4), state, 3).updates[0].source).toEqual(a);
-    expect(elideRepeatedSources(untimed(b), state, 4).updates[0].source).toEqual(b);
-    expect(elideRepeatedSources(untimed(b), state, 5).updates[0].source).toEqual(b);
+    expect(refOf(reordered)).toBe(refOf(N2K_SOURCE));
+    expect(refOf(A)).not.toBe(refOf(B));
+    expect(refOf({ ...N2K_SOURCE, extra: undefined })).toBe(refOf(N2K_SOURCE));
   });
 
-  test("after a change at an equal timestamp, sends the source until a later one carries it", () => {
+  test("a source that is not an object is dropped, so a string on the wire is a reference", () => {
     const state = createSourceElisionState();
-    const a = { ...N2K_SOURCE, pgn: 129025 };
-    const b = { ...N2K_SOURCE, pgn: 129026 };
-
-    expect(elideRepeatedSources(at(a, 10), state, 0).updates[0].source).toEqual(a);
-    expect(elideRepeatedSources(at(b, 10), state, 1).updates[0].source).toEqual(b);
-    // The receiver retains A or B depending on which packet it took first.
-    expect(elideRepeatedSources(at(b, 10), state, 2).updates[0].source).toEqual(b);
-    expect(elideRepeatedSources(at(b, 11), state, 3).updates[0].source).toEqual(b);
-    // B at 11 is retained whatever the order.
-    expect(elideRepeatedSources(at(b, 12), state, 4).updates[0].source).toBeUndefined();
-  });
-
-  test("a reordered equal-timestamp change does not leave the receiver on the old source", () => {
-    const { createSourceRegistry } = require("../../lib/source-replication");
-    const state = createSourceElisionState();
-    const a = { ...N2K_SOURCE, pgn: 129025 };
-    const b = { ...N2K_SOURCE, pgn: 129026 };
-    const sent = [at(a, 10), at(b, 10), at(b, 10)].map((d, i) => elideRepeatedSources(d, state, i));
-
-    // The reliable receiver accepts packets out of order while filling a gap.
-    const registry = createSourceRegistry({ debug: jest.fn() });
-    for (const i of [1, 0, 2]) {
-      registry.upsertFromDelta(sent[i], "client-a");
+    for (const bogus of [refOf(N2K_SOURCE), "gps", 7, ["a"], null]) {
+      const out = elideRepeatedSources(delta(bogus), state, 0);
+      expect(out.updates[0]).not.toHaveProperty("source");
     }
-
-    const record = registry.snapshot().sources.find((r) => r.raw.$source === "n2k-gateway.3");
-    expect(record.raw.source).toEqual(b);
   });
 
-  test("with delivery tracking, a source is omitted only once its packet is acknowledged", () => {
-    const state = createSourceElisionState();
-    const delivered = new Set();
-    state.isDelivered = (seq) => delivered.has(seq);
-    const a = { ...N2K_SOURCE, pgn: 129025 };
-    const b = { ...N2K_SOURCE, pgn: 129026 };
-    const send = (d, seq) => {
-      const carried = [];
-      const out = elideRepeatedSources(d, state, seq, carried);
-      assignCarrierSequence(carried, seq);
-      return out.updates[0].source;
-    };
-
-    expect(send(at(a, 10), 10)).toEqual(a);
-    expect(send(at(b, 10), 11)).toEqual(b);
-    expect(send(at(b, 11), 12)).toEqual(b);
-    // Packet 12 is not acknowledged yet: if packet 13 reached the receiver
-    // first, it would restore A, so B is still sent.
-    expect(send(at(b, 12), 13)).toEqual(b);
-    delivered.add(12);
-    expect(send(at(b, 13), 14)).toBeUndefined();
-  });
-
-  test("a NAK for the packet that carried a source makes the next update carry it", () => {
-    const owner = {};
-    const state = sourceElisionStateFor(owner);
-    const delivered = new Set();
-    state.isDelivered = (seq) => delivered.has(seq);
-    const a = { ...N2K_SOURCE, pgn: 129025 };
-    const b = { ...N2K_SOURCE, pgn: 129026 };
-    const send = (d, seq) => {
-      const carried = [];
-      const out = elideRepeatedSources(d, state, seq, carried);
-      assignCarrierSequence(carried, seq);
-      return out.updates[0].source;
-    };
-
-    expect(send(at(a, 10), 10)).toEqual(a);
-    expect(send(at(b, 11), 11)).toEqual(b);
-    // Packet 11 is lost; the receiver NAKs it, then abandons the gap and
-    // acknowledges packet 12 cumulatively, so 11 leaves the queue undelivered.
-    resendSourcesCarriedBy(owner, [11]);
-    delivered.add(11);
-    delivered.add(12);
-    expect(send(at(b, 13), 13)).toEqual(b);
-    expect(send(at(b, 14), 14)).toEqual(b);
-    delivered.add(13);
-    expect(send(at(b, 15), 15)).toBeUndefined();
-  });
-
-  test("a source too long to be remembered is always sent", () => {
+  test("a source that cannot be referenced is always sent as an object", () => {
     const state = createSourceElisionState();
     const long = { ...N2K_SOURCE, description: "x".repeat(SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH) };
-    expect(elideRepeatedSources(delta(long), state, 0).updates[0].source).toEqual(long);
-    expect(elideRepeatedSources(delta(long), state, 1).updates[0].source).toEqual(long);
+    const loneSurrogate = { ...N2K_SOURCE, label: `gw${String.fromCharCode(0xd800)}` };
+    for (const source of [long, loneSurrogate]) {
+      expect(sent(state, source, 0)).toEqual(source);
+      expect(sent(state, source, 1)).toEqual(source);
+    }
     expect(state.sent.size).toBe(0);
   });
 
@@ -232,20 +132,125 @@ describe("elideRepeatedSources", () => {
     }
   });
 
-  test("an update without source still dispatches under its $source", () => {
+  test("an update with a reference still dispatches under its $source", () => {
     const app = { handleMessage: jest.fn() };
-    const withoutSource = delta();
-    delete withoutSource.updates[0].source;
-    expect(withoutSource.updates[0]).not.toHaveProperty("source");
-    handleMessageBySource(app, withoutSource);
-    expect(app.handleMessage.mock.calls[0][1].updates[0].$source).toBe("n2k-gateway.3");
+    const referenced = delta(refOf(N2K_SOURCE));
+    handleMessageBySource(app, referenced);
+    const dispatched = app.handleMessage.mock.calls[0][1].updates[0];
+    expect(dispatched.$source).toBe("n2k-gateway.3");
+    expect(dispatched).not.toHaveProperty("source");
   });
 
-  test("omitting the repeated source shrinks the encoded delta", () => {
+  test("a reference shrinks the encoded delta", () => {
     const state = createSourceElisionState();
     const withSource = deltaBuffer(elideRepeatedSources(delta(), state, 0), true).length;
-    const without = deltaBuffer(elideRepeatedSources(delta(), state, 1), true).length;
-    expect(without).toBeLessThan(withSource - 50);
+    const referenced = deltaBuffer(elideRepeatedSources(delta(), state, 1), true).length;
+    expect(referenced).toBeLessThanOrEqual(withSource - 50);
+  });
+});
+
+describe("restoreElidedSources", () => {
+  /** Run deltas through a sender and return what it put on the wire. */
+  function sendAll(sources) {
+    const state = createSourceElisionState();
+    return sources.map((source, i) => elideRepeatedSources(delta(source), state, i));
+  }
+
+  const restore = (cache, d, client = "client-a") => restoreElidedSources(d, cache, client);
+
+  test("a reference resolves to exactly the source it names, in any arrival order", () => {
+    // A, A (ref), B, B (ref), A, A (ref)
+    const wire = sendAll([A, A, B, B, A, A]);
+    expect(isSourceRef(wire[1].updates[0].source)).toBe(true);
+    expect(isSourceRef(wire[3].updates[0].source)).toBe(true);
+
+    const cache = createSourceRefCache();
+    // Reordered as a reliable receiver may accept them while filling a gap.
+    for (const i of [2, 0, 5, 3, 1, 4]) {
+      const { delta: out, unresolved } = restore(cache, wire[i]);
+      expect(unresolved).toBeNull();
+      expect(out.updates[0].source).toEqual([A, A, B, B, A, A][i]);
+    }
+  });
+
+  test("a reference to a source that never arrived is reported, never resolved to another", () => {
+    const wire = sendAll([A, B, B]);
+    const cache = createSourceRefCache();
+    restore(cache, wire[0]);
+    // The packet carrying B is lost, whatever happens to its NAKs or its ACK.
+    const { delta: out, unresolved } = restore(cache, wire[2]);
+    expect(out.updates[0]).not.toHaveProperty("source");
+    expect(out.updates[0].$source).toBe("n2k-gateway.3");
+    expect(out.updates[0].values).toHaveLength(1);
+    expect([...unresolved]).toEqual(["n2k-gateway.3"]);
+
+    // Once B arrives, the same reference resolves.
+    restore(cache, delta(B));
+    expect(restore(cache, wire[2]).delta.updates[0].source).toEqual(B);
+  });
+
+  test("a reference resolves only to a source from the same client", () => {
+    const wire = sendAll([A, A]);
+    const cache = createSourceRefCache();
+    restore(cache, wire[0], "client-a");
+    expect(restore(cache, wire[1], "client-b").unresolved).not.toBeNull();
+    expect(restore(cache, wire[1], "client-a").delta.updates[0].source).toEqual(A);
+  });
+
+  test.each([
+    ["JSON", (d) => JSON.parse(JSON.stringify(d))],
+    ["MessagePack", (d) => msgpack.decode(compression.encodeMsgpack(d))]
+  ])("a reference resolves after the source crossed the wire as %s", (_name, wire) => {
+    const odd = {
+      type: "NMEA2000",
+      label: "gw",
+      note: undefined,
+      pgn: 129026,
+      nested: { b: 1, a: 2 }
+    };
+    const state = createSourceElisionState();
+    const first = elideRepeatedSources(delta(odd), state, 0);
+    const second = elideRepeatedSources(delta(odd), state, 1);
+    const cache = createSourceRefCache();
+    restore(cache, wire(first));
+    const { delta: out, unresolved } = restore(cache, wire(second));
+    expect(unresolved).toBeNull();
+    expect(out.updates[0].source).toEqual(JSON.parse(JSON.stringify(odd)));
+  });
+
+  test("a string source that is not a reference is left alone", () => {
+    const cache = createSourceRefCache();
+    const d = delta("gps");
+    const { delta: out, unresolved } = restore(cache, d);
+    expect(out).toBe(d);
+    expect(unresolved).toBeNull();
+  });
+
+  test("each hit returns a fresh copy of the stored source", () => {
+    const wire = sendAll([A, A, A]);
+    const cache = createSourceRefCache();
+    restore(cache, wire[0]);
+    const first = restore(cache, wire[1]).delta.updates[0].source;
+    first.label = "mutated";
+    expect(restore(cache, wire[2]).delta.updates[0].source).toEqual(A);
+  });
+
+  test("the cache is bounded in entries and length, and a hit keeps an entry", () => {
+    const cache = createSourceRefCache(2, 10_000);
+    const sources = [0, 1, 2].map((i) => ({ ...N2K_SOURCE, deviceInstance: i }));
+    restore(cache, delta(sources[0]));
+    restore(cache, delta(sources[1]));
+    // A hit makes sources[0] the most recently used.
+    restore(cache, delta(refOf(sources[0])));
+    restore(cache, delta(sources[2]));
+    expect(restore(cache, delta(refOf(sources[0]))).unresolved).toBeNull();
+    expect(restore(cache, delta(refOf(sources[1]))).unresolved).not.toBeNull();
+
+    const tiny = createSourceRefCache(100, 150);
+    restore(tiny, delta(sources[0]));
+    restore(tiny, delta(sources[1]));
+    expect(tiny.totalLength).toBeLessThanOrEqual(150);
+    expect(tiny.entries.size).toBe(1);
   });
 });
 
@@ -294,22 +299,9 @@ describe("source elision in the send pipelines", () => {
     },
     v2: (state) => {
       const pipe = createPipeline(2, "client", makeApp(), state, createMetrics());
-      // The receiver acknowledges each packet before the next send.
-      return async (d) => {
-        await pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
-        ackAll(pipe);
-      };
+      return (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
     }
   };
-
-  /** Acknowledge every outstanding DATA packet. */
-  function ackAll(pipe) {
-    const queue = pipe.getRetransmitQueue();
-    const seqs = queue.getOldestSequences(1000, 0);
-    if (seqs.length > 0) {
-      queue.acknowledge(Math.max(...seqs));
-    }
-  }
 
   function withPath(path) {
     const d = delta();
@@ -340,7 +332,7 @@ describe("source elision in the send pipelines", () => {
       expect(sentUpdate(0).source).toEqual(N2K_SOURCE);
 
       await send(withPath("navigation.speedOverGround"));
-      expect(sentUpdate(1)).not.toHaveProperty("source");
+      expect(sentUpdate(1).source).toBe(refOf(N2K_SOURCE));
       expect(sentUpdate(1).$source).toBe("n2k-gateway.3");
     }
   );
@@ -376,44 +368,12 @@ describe("source elision in the send pipelines", () => {
 
     await send(withPath("navigation.speedOverGround"));
     expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
-
-    ackAll(pipe);
     await send(withPath("navigation.speedOverGround"));
-    expect(sentUpdate(2)).not.toHaveProperty("source");
+    expect(sentUpdate(2).source).toBe(refOf(N2K_SOURCE));
   });
 
-  test("v2: a source is omitted only once the packet that carried it is acknowledged", async () => {
-    const pipe = createPipeline(2, "client", makeApp(), makeState(), createMetrics());
-    const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
-
-    await send(withPath("navigation.speedOverGround"));
-    await send(withPath("navigation.speedOverGround"));
-    expect(sentUpdate(0).source).toEqual(N2K_SOURCE);
-    expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
-
-    ackAll(pipe);
-    await send(withPath("navigation.speedOverGround"));
-    expect(sentUpdate(2)).not.toHaveProperty("source");
-  });
-
-  test("v2: a NAKed packet's source is sent again even if the gap is acknowledged past", async () => {
-    const pipe = createPipeline(2, "client", makeApp(), makeState(), createMetrics());
-    const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
-    const { PacketBuilder, PacketParser } = require("../../lib/packet");
-    const nak = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET }).buildNAKPacket([0]);
-
-    await send(withPath("navigation.speedOverGround")); // seq 0 carries the source
-    await pipe.receiveNAK(new PacketParser({ secretKey: SECRET }).parseHeader(nak), "127.0.0.1", 1);
-    // The receiver abandons the gap and acknowledges past seq 0.
-    ackAll(pipe);
-    await send(withPath("navigation.speedOverGround"));
-    expect(sentUpdate(1).source).toEqual(N2K_SOURCE);
-  });
-
-  test("v2: a full-status request after a lost NAK makes the next update carry the source", async () => {
-    // Every NAK for the carrying packet is lost: the receiver abandons the gap
-    // and acknowledges past it, so the source is omitted until the receiver's
-    // FULL_STATUS_REQUEST for the abandoned gap arrives.
+  test("v2: a FULL_STATUS_REQUEST makes the next update carry the source object", async () => {
+    // The receiver sends one when a reference it received is unknown.
     const pipe = createPipeline(2, "client", makeApp(), makeState(), createMetrics());
     const send = (d) => pipe.sendDelta([d], SECRET, "127.0.0.1", 12345);
     const { PacketBuilder } = require("../../lib/packet");
@@ -422,10 +382,9 @@ describe("source elision in the send pipelines", () => {
       secretKey: SECRET
     }).buildFullStatusRequestPacket({ secretKey: SECRET });
 
-    await send(withPath("navigation.speedOverGround")); // seq 0 carries the source
-    ackAll(pipe);
     await send(withPath("navigation.speedOverGround"));
-    expect(sentUpdate(1)).not.toHaveProperty("source");
+    await send(withPath("navigation.speedOverGround"));
+    expect(sentUpdate(1).source).toBe(refOf(N2K_SOURCE));
 
     await pipe.handleControlPacket(request, { address: "127.0.0.1", port: 12345 });
     await send(withPath("navigation.speedOverGround"));

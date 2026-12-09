@@ -24,7 +24,7 @@ import { PacketBuilder, PacketParser } from "../../codec/packet-codec";
 import { RetransmitQueue } from "../reliability/retransmit-queue";
 import { resetValueDedupState } from "../../codec/value-dedup";
 import { resetPathThrottleState } from "../../codec/delta-sanitizer";
-import { resetSourceElision, sourceElisionStateFor } from "../../codec/source-elision";
+import { resetSourceElision } from "../../codec/source-elision";
 import { MetricsPublisher } from "../metrics/publisher";
 import { CongestionControl } from "../congestion";
 import { BondingManager } from "../bonding";
@@ -178,7 +178,8 @@ function buildClientContext(
   // throttle deadband state has the same failure mode — a value recorded as
   // "sent" that never arrived would suppress every later value within the
   // deadband of it — so it resets alongside. A structured source the packet
-  // carried may not have arrived either, so source elision resets too.
+  // carried may not have arrived either, so the next update carries each one
+  // again instead of a reference the receiver may be unable to resolve.
   const dedupState = createDedupState();
   const throttleState = createThrottleState();
 
@@ -194,9 +195,6 @@ function buildClientContext(
       app.debug(`v2 dedup/throttle baseline reset: seq=${sequence} ${reason} without delivery`);
     }
   });
-  // A packet leaves the queue when it is ACKed (cumulatively, so the receiver
-  // has every earlier packet too) or dropped; a drop resets source elision.
-  sourceElisionStateFor(state).isDelivered = (seq) => retransmitQueue.get(seq) === undefined;
 
   // Reliability metrics
   metrics.retransmissions = metrics.retransmissions || 0;

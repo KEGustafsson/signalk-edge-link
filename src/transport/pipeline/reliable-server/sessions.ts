@@ -188,6 +188,7 @@ export function getOrCreateSession(
     sourceChunkWindow: new Map<number, Set<number>>(),
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
+    lastSourceRefRequestAt: 0,
     // Fleet sharing: set when a fleet HELLO is accepted
     fleet: null
   };
@@ -357,11 +358,12 @@ export async function sendFullStatusRequest(
  * Ask the client to resend its state after a packet was given up on.
  *
  * The cumulative ACK moves past the lost packet, so the client cannot tell it
- * from a delivered one when every NAK for it was lost. Whatever it carried (a
- * structured source, a dedup baseline, a value) is missing here. A
- * FULL_STATUS_REQUEST makes the client send every source again and replay its
- * values (rate-limited on the client). Sent for every abandoned sequence, so a
- * lost request is repeated by the next one.
+ * from a delivered one when every NAK for it was lost. The values it carried
+ * are missing here, and a later value-dedup sentinel would expand to the
+ * value before them. A FULL_STATUS_REQUEST makes the client clear its dedup
+ * baseline and replay its values (rate-limited on the client). Structured
+ * sources need no help here: a reference to one this server does not hold is
+ * detected and requested on its own (data-handler.ts).
  */
 function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
   const secretKey = ctx.state.options?.secretKey;

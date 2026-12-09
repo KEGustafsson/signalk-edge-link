@@ -67,6 +67,7 @@ export interface MetricsData {
     droppedDeltaCount?: number;
     duplicatePackets?: number;
     abandonedSequences?: number;
+    unknownSourceRefs?: number;
     packetsAbandoned?: number;
     rejectedControlPackets?: number;
   };

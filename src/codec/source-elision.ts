@@ -1,74 +1,150 @@
 "use strict";
 
 /**
- * L1 codec — sender-side omission of repeated structured `source` objects.
+ * L1 codec — content-addressed references for repeated structured `source`
+ * objects.
  *
  * The receiver dispatches by `$source` and drops the structured `source`
- * whenever a fresh `$source` is present (source-dispatch.ts
- * prepareUpdateForDispatch), so repeating it on every update only costs bytes
- * (61 of 155 for a typical NMEA 2000 delta). It is sent once per
- * (context, `$source`), again whenever it changes, every
- * SOURCE_RESEND_INTERVAL_MS, and after a reset, and omitted otherwise. The
- * receiver's source registry remembers one per (client, context, `$source`)
- * and replaces it only with a source whose update timestamp is not older
- * (an update without a timestamp always replaces it), so the sender tracks
- * the source the receiver retains under that rule, not the last one it sent.
- * The receiver applies the rule in arrival order, and the reliable receiver
- * accepts packets out of order while it fills a gap. When the source changes
- * between two updates whose order decides the outcome (equal timestamps, or
- * either without one), the sender does not know which one the receiver
- * retains, so it keeps sending the source until an update with a later
- * timestamp than both carries it; after a change involving an update without
- * a timestamp, it always sends it. On the reliable pipeline the sender also
- * omits a source only once the DATA packet that carried it has been
- * acknowledged: until then a later packet could reach the receiver first and
- * restore the source the receiver held before. A NAK for that packet makes
- * the next update carry the source again, because the receiver may abandon
- * the gap and acknowledge past a packet it never received.
+ * before Signal K sees it (source-dispatch.ts prepareUpdateForDispatch); only
+ * its source registry reads it. Repeating it on every update therefore only
+ * costs bytes (61 of 155 for a typical NMEA 2000 delta).
  *
+ * Sender: per (context, `$source`), the first update, an update whose source
+ * changed, the first one after SOURCE_RESEND_INTERVAL_MS and the first one
+ * after a reset carry the source object. Every other update carries a
+ * reference instead: `source: "#<digest>"`, where the digest is a hash of the
+ * source's canonical JSON ({@link sourceDigest}).
+ *
+ * Receiver ({@link restoreElidedSources}): every source object that arrives
+ * is stored under the digest the receiver computes itself, and a reference is
+ * replaced with the object stored under that digest. A reference therefore
+ * names one exact source and is never resolved to another, whatever the
+ * receiver missed: lost or reordered packets, gaps acknowledged past, a
+ * restart or an evicted entry. When the digest is unknown, the update is
+ * passed on without a source and reported, so the caller can keep it out of
+ * the source registry and ask the sender to send its sources again.
+ *
+ * A string `source` is not a Signal K source object. The sender drops one
+ * before sending, so on the wire a string `source` is always a reference.
  * Updates without a `$source`, or with a stale `signalk-edge-link*` one, keep
- * their `source`: the receiver derives the dispatch key from it in that case.
- *
- * The send pipelines (v1 packCrypt, v2/v3 sendDelta) apply it after the path
- * filter and throttle, so only updates that are put on the wire mark their
- * source as sent; a failed send resets the state.
+ * their source object: the receiver derives the dispatch key from it.
  *
  * @module codec/source-elision
  */
 
+import { createHash } from "crypto";
 import type { Delta, DeltaUpdate } from "../foundation/types";
 import type { DeltaPayload } from "./delta-sanitizer";
 import { mapDeltaPayload } from "./delta-sanitizer/internal";
-import { SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH } from "../foundation/constants";
+import {
+  SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH,
+  SOURCE_REF_CACHE_MAX_ENTRIES,
+  SOURCE_REF_CACHE_MAX_JSON_LENGTH
+} from "../foundation/constants";
 
-/** Resend interval so a receiver that lost its state relearns each source. */
+/** Resend interval so a receiver that lost its state relearns each source
+ *  even when it cannot ask for it (v1 has no return channel). */
 export const SOURCE_RESEND_INTERVAL_MS = 60_000;
 /** Bound on remembered (context, `$source`) pairs per connection. */
 export const SOURCE_ELISION_MAX_ENTRIES = 4096;
+/** Characters of the base64url SHA-256 digest a reference carries (72 bits). */
+export const SOURCE_DIGEST_LENGTH = 12;
+
+const SOURCE_REF_PATTERN = new RegExp(`^#[A-Za-z0-9_-]{${SOURCE_DIGEST_LENGTH}}$`);
+/** JSON.stringify escapes a lone surrogate; a UTF-8 encoder replaces it, so
+ *  the two ends would hash different text. Such a source is always sent. */
+const ESCAPED_SURROGATE = /\\ud[89a-f][0-9a-f]{2}/i;
+
+/** The canonical JSON both ends hash: JSON.stringify with object keys sorted
+ *  at every level. Null when the source cannot be referenced: not JSON
+ *  (BigInt, cycles), longer than SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH, or
+ *  containing a lone surrogate. */
+export function canonicalSourceJson(source: unknown): string | null {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(source, (_key, value: unknown) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return value;
+      }
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(value).sort()) {
+        sorted[key] = (value as Record<string, unknown>)[key];
+      }
+      return sorted;
+    });
+  } catch {
+    return null;
+  }
+  if (
+    typeof json !== "string" ||
+    json.length > SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH ||
+    ESCAPED_SURROGATE.test(json)
+  ) {
+    return null;
+  }
+  return json;
+}
+
+/** Digest of a canonical source JSON: base64url SHA-256, truncated. */
+export function sourceDigest(canonicalJson: string): string {
+  return createHash("sha256")
+    .update(canonicalJson)
+    .digest("base64url")
+    .slice(0, SOURCE_DIGEST_LENGTH);
+}
+
+/** Whether `value` is a source reference as it appears on the wire. */
+export function isSourceRef(value: unknown): value is string {
+  return typeof value === "string" && SOURCE_REF_PATTERN.test(value);
+}
+
+function isSourceObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStaleEdgeLinkRef(sourceRef: string): boolean {
+  return (
+    sourceRef === "signalk-edge-link" ||
+    sourceRef.startsWith("signalk-edge-link.") ||
+    sourceRef.startsWith("signalk-edge-link:")
+  );
+}
+
+function withoutSource(update: DeltaUpdate): DeltaUpdate {
+  const { source: _dropped, ...rest } = update;
+  return rest as DeltaUpdate;
+}
+
+/** Apply `fn` to each update, copying the delta only when one changes. */
+function mapUpdates(delta: Delta, fn: (update: DeltaUpdate) => DeltaUpdate): Delta {
+  let updates: DeltaUpdate[] | null = null;
+  for (let i = 0; i < delta.updates.length; i++) {
+    const update = delta.updates[i];
+    const next = fn(update);
+    if (next !== update && updates === null) {
+      updates = delta.updates.slice(0, i);
+    }
+    if (updates !== null) {
+      updates.push(next);
+    }
+  }
+  return updates === null ? delta : { ...delta, updates };
+}
+
+// ── Sender ──────────────────────────────────────────────────────────────────
 
 export interface SourceElisionEntry {
-  /** The source the receiver retains, as JSON. */
-  repr: string;
-  /** The timestamp it retains it with (-Infinity: none). */
-  tsMs: number;
-  /** When it was last sent (-Infinity: send it again). */
+  /** Canonical JSON of the source last sent as an object. */
+  json: string;
+  /** The reference that names it. */
+  ref: string;
+  /** When it was last sent as an object (-Infinity: send it again). */
   atMs: number;
-  /** When set, the source is omitted only once it is retained with a later
-   *  timestamp than this: up to this timestamp the receiver may retain a
-   *  different source, depending on arrival order. */
-  ambiguousUpToMs?: number;
-  /** DATA sequence of the packet that carried the source, when the state
-   *  tracks delivery; NaN until the packet is built. */
-  carrierSeq?: number;
 }
 
 export interface SourceElisionState {
   /** Per (context, `$source`). */
   sent: Map<string, SourceElisionEntry>;
-  /** Set by the reliable pipeline: whether the receiver has acknowledged the
-   *  DATA packet with this sequence. Without it, a sent source counts as
-   *  delivered (v1 has no acknowledgements). */
-  isDelivered?: (seq: number) => boolean;
 }
 
 export function createSourceElisionState(): SourceElisionState {
@@ -88,11 +164,8 @@ export function sourceElisionStateFor(owner: object): SourceElisionState {
   return state;
 }
 
-/** Make the next update per (context, `$source`) carry its `source` again.
- *  Called where the receiver may have lost state. Each entry keeps its
- *  retained source and timestamp: the receiver may still hold a newer source,
- *  so an older update sent after the reset must not become the baseline that
- *  later updates are omitted against. */
+/** Make the next update per (context, `$source`) carry its source object
+ *  again. Called where the receiver may have lost state, or asked for it. */
 export function resetSourceElision(owner: object): void {
   const state = STATES.get(owner);
   if (!state) return;
@@ -101,203 +174,179 @@ export function resetSourceElision(owner: object): void {
   }
 }
 
-/** The receiver reported these DATA packets missing (NAK). It may abandon a
- *  gap and acknowledge past it, so a source one of them carried is sent again
- *  with the next update, and that packet's acknowledgement is awaited. */
-export function resendSourcesCarriedBy(owner: object, sequences: readonly number[]): void {
-  const state = STATES.get(owner);
-  if (!state || sequences.length === 0) return;
-  const missing = new Set(sequences);
-  for (const entry of state.sent.values()) {
-    if (entry.carrierSeq !== undefined && missing.has(entry.carrierSeq)) {
-      entry.atMs = -Infinity;
-      entry.carrierSeq = NaN;
-    }
-  }
-}
-
-function isStaleEdgeLinkRef(sourceRef: string): boolean {
-  return (
-    sourceRef === "signalk-edge-link" ||
-    sourceRef.startsWith("signalk-edge-link.") ||
-    sourceRef.startsWith("signalk-edge-link:")
-  );
-}
-
-/** The update timestamp under the receiver's rule (source-registry.ts
- *  withRememberedSource): an update without a parseable timestamp gives
- *  -Infinity, and its source replaces the retained one regardless of age. The
- *  receiver does not compare it against its own clock, which the sender
- *  cannot see. */
-function updateTimestampMs(update: DeltaUpdate): number {
-  const text = typeof update.timestamp === "string" ? update.timestamp.trim() : "";
-  const parsed = text ? Date.parse(text) : NaN;
-  return Number.isFinite(parsed) ? parsed : -Infinity;
-}
-
-/** The timestamp up to which the receiver's retained source depends on
- *  arrival order once `repr` at `tsMs` replaces `last`. A change between
- *  updates with equal timestamps makes it ambiguous up to that timestamp; a
- *  change involving an update without one makes it ambiguous for good, since
- *  a delayed untimed update replaces any source. */
-function nextAmbiguity(
-  last: SourceElisionEntry | undefined,
-  repr: string,
-  tsMs: number
-): number | undefined {
-  if (!last) return undefined;
-  const previous = last.ambiguousUpToMs;
-  if (last.repr === repr) return previous;
-  if (tsMs === -Infinity || last.tsMs === -Infinity) return Infinity;
-  if (tsMs === last.tsMs) return Math.max(previous ?? -Infinity, tsMs);
-  return previous;
-}
-
-/** The entry once the receiver retains `repr` at `tsMs`, sent at `nowMs`. */
-function retainedEntry(
-  last: SourceElisionEntry | undefined,
-  repr: string,
-  tsMs: number,
-  nowMs: number
-): SourceElisionEntry {
-  const entry: SourceElisionEntry = { repr, tsMs, atMs: nowMs };
-  const ambiguousUpToMs = nextAmbiguity(last, repr, tsMs);
-  if (ambiguousUpToMs !== undefined) entry.ambiguousUpToMs = ambiguousUpToMs;
-  return entry;
-}
-
-function carrierDelivered(state: SourceElisionState, entry: SourceElisionEntry): boolean {
-  const seq = entry.carrierSeq;
-  if (seq === undefined || !state.isDelivered) return true;
-  return !Number.isNaN(seq) && state.isDelivered(seq);
-}
-
-function unambiguous(entry: SourceElisionEntry): boolean {
-  return entry.ambiguousUpToMs === undefined || entry.tsMs > entry.ambiguousUpToMs;
-}
-
-/** Which packet must be acknowledged before `entry`'s source is omitted.
- *  Resending a source the receiver already retains unambiguously keeps the
- *  earlier packet: its delivery is enough. After a reset (the receiver may
- *  have lost its state), a change, or while it is ambiguous, the packet
- *  carrying this update is needed. */
-function trackCarrier(
-  entry: SourceElisionEntry,
-  last: SourceElisionEntry | undefined,
-  carried: SourceElisionEntry[] | undefined
-): void {
-  if (last && last.repr === entry.repr && last.atMs !== -Infinity && unambiguous(last)) {
-    entry.carrierSeq = last.carrierSeq;
-    return;
-  }
-  entry.carrierSeq = NaN;
-  carried?.push(entry);
-}
-
-/** Whether the receiver is known to retain `repr` and was sent it recently. */
-function mayOmit(
-  state: SourceElisionState,
-  last: SourceElisionEntry,
-  repr: string,
-  nowMs: number
-): boolean {
-  return (
-    last.repr === repr &&
-    nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS &&
-    unambiguous(last) &&
-    carrierDelivered(state, last)
-  );
-}
-
-/** Returns the update with `source` removed when it may be omitted. */
-function elideUpdate(
-  context: string,
-  update: DeltaUpdate,
-  state: SourceElisionState,
-  nowMs: number,
-  carried: SourceElisionEntry[] | undefined
-): DeltaUpdate {
-  const source = update?.source;
-  const sourceRef = typeof update?.$source === "string" ? update.$source.trim() : "";
-  if (!source || typeof source !== "object" || !sourceRef || isStaleEdgeLinkRef(sourceRef)) {
-    return update;
-  }
-  const key = `${context}\u0000${sourceRef}`;
-  const repr = JSON.stringify(source);
-  if (repr.length > SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH) {
-    // The receiver does not remember a source this long, so it always goes
-    // out and leaves the baseline unchanged.
-    return update;
-  }
-  const last = state.sent.get(key);
-  if (last && mayOmit(state, last, repr, nowMs)) {
-    const { source: _omitted, ...rest } = update;
-    return rest as DeltaUpdate;
-  }
-  const tsMs = updateTimestampMs(update);
-  if (last && tsMs !== -Infinity && tsMs < last.tsMs) {
-    // The receiver keeps the newer retained source, so this one goes out
-    // explicitly until an update not older than the retained one carries it.
-    return update;
-  }
-  const entry = retainedEntry(last, repr, tsMs, nowMs);
-  if (state.isDelivered) {
-    trackCarrier(entry, last, carried);
-  }
+function remember(state: SourceElisionState, key: string, entry: SourceElisionEntry): void {
   state.sent.delete(key);
   state.sent.set(key, entry);
   if (state.sent.size > SOURCE_ELISION_MAX_ENTRIES) {
     const oldest = state.sent.keys().next();
     if (!oldest.done) state.sent.delete(oldest.value);
   }
+}
+
+/** Returns the update with its source replaced by a reference when the
+ *  receiver was sent that source recently. */
+function elideUpdate(
+  context: string,
+  update: DeltaUpdate,
+  state: SourceElisionState,
+  nowMs: number
+): DeltaUpdate {
+  const source: unknown = update?.source;
+  if (source === undefined) {
+    return update;
+  }
+  if (!isSourceObject(source)) {
+    // Not a source object, so the receiver ignores it; dropping it keeps a
+    // string `source` on the wire reserved for references.
+    return withoutSource(update);
+  }
+  const sourceRef = typeof update.$source === "string" ? update.$source.trim() : "";
+  if (!sourceRef || isStaleEdgeLinkRef(sourceRef)) {
+    return update;
+  }
+  const json = canonicalSourceJson(source);
+  if (json === null) {
+    return update;
+  }
+  const key = `${context}\u0000${sourceRef}`;
+  const last = state.sent.get(key);
+  if (last && last.json === json && nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS) {
+    return { ...update, source: last.ref as unknown as DeltaUpdate["source"] };
+  }
+  const ref = last && last.json === json ? last.ref : `#${sourceDigest(json)}`;
+  remember(state, key, { json, ref, atMs: nowMs });
   return update;
 }
 
-/** Omit each update's `source` that the receiver has already been sent.
- *  Returns the input reference when nothing is omitted. */
+/** Replace each update's source with a reference when the receiver was sent
+ *  it recently. Returns the input reference when nothing changes. */
 export function elideRepeatedSources(
   delta: Delta,
   state: SourceElisionState,
-  nowMs: number = Date.now(),
-  carried?: SourceElisionEntry[]
+  nowMs: number = Date.now()
 ): Delta {
   if (!delta || !Array.isArray(delta.updates)) {
     return delta;
   }
   const context = typeof delta.context === "string" ? delta.context : "";
-  let updates: DeltaUpdate[] | null = null;
-  for (let i = 0; i < delta.updates.length; i++) {
-    const update = delta.updates[i];
-    const next = elideUpdate(context, update, state, nowMs, carried);
-    if (next !== update && updates === null) {
-      updates = delta.updates.slice(0, i);
-    }
-    if (updates !== null) {
-      updates.push(next);
-    }
-  }
-  return updates === null ? delta : { ...delta, updates };
+  return mapUpdates(delta, (update) => elideUpdate(context, update, state, nowMs));
 }
 
 /** {@link elideRepeatedSources} over each delta of a send payload, in order.
- *  Returns the input reference when nothing is omitted. When the state tracks
- *  delivery, the entries of the sources this payload carries are added to
- *  `carried`; pass them to {@link assignCarrierSequence} once the packet has
- *  its sequence. */
+ *  Returns the input reference when nothing changes. */
 export function elideRepeatedSourcesInPayload(
   payload: DeltaPayload,
   state: SourceElisionState,
-  nowMs: number = Date.now(),
-  carried?: SourceElisionEntry[]
+  nowMs: number = Date.now()
 ): DeltaPayload {
   // elideRepeatedSources never returns null, so only an empty payload maps to
   // null; it carries nothing to elide.
-  return mapDeltaPayload(payload, (d) => elideRepeatedSources(d, state, nowMs, carried)) ?? payload;
+  return mapDeltaPayload(payload, (d) => elideRepeatedSources(d, state, nowMs)) ?? payload;
 }
 
-/** Record the DATA sequence of the packet that carries these sources. */
-export function assignCarrierSequence(carried: SourceElisionEntry[], seq: number): void {
-  for (const entry of carried) {
-    entry.carrierSeq = seq;
+// ── Receiver ────────────────────────────────────────────────────────────────
+
+/**
+ * Source objects by (client, digest), as canonical JSON. Insertion-ordered
+ * LRU, refreshed on every hit, bounded by entry count and by total length
+ * (each entry counts its key plus its JSON), so no client can make it hold
+ * more than a few MiB. An evicted entry is an ordinary miss.
+ */
+export interface SourceRefCache {
+  entries: Map<string, string>;
+  totalLength: number;
+  maxEntries: number;
+  maxTotalLength: number;
+}
+
+export function createSourceRefCache(
+  maxEntries: number = SOURCE_REF_CACHE_MAX_ENTRIES,
+  maxTotalLength: number = SOURCE_REF_CACHE_MAX_JSON_LENGTH
+): SourceRefCache {
+  return { entries: new Map(), totalLength: 0, maxEntries, maxTotalLength };
+}
+
+function cacheDelete(cache: SourceRefCache, key: string): void {
+  const json = cache.entries.get(key);
+  if (json !== undefined) {
+    cache.totalLength -= key.length + json.length;
+    cache.entries.delete(key);
   }
+}
+
+function cacheSet(cache: SourceRefCache, key: string, json: string): void {
+  cacheDelete(cache, key);
+  cache.entries.set(key, json);
+  cache.totalLength += key.length + json.length;
+  while (cache.entries.size > cache.maxEntries || cache.totalLength > cache.maxTotalLength) {
+    const oldest = cache.entries.keys().next();
+    if (oldest.done) break;
+    cacheDelete(cache, oldest.value);
+  }
+}
+
+function cacheGet(cache: SourceRefCache, key: string): string | undefined {
+  const json = cache.entries.get(key);
+  if (json !== undefined) {
+    cache.entries.delete(key);
+    cache.entries.set(key, json);
+  }
+  return json;
+}
+
+export interface RestoredSources {
+  /** The delta with every resolvable reference replaced by its source. */
+  delta: Delta;
+  /** `$source` of each update whose reference was unknown; such an update
+   *  is passed on without a source. Null when every reference resolved. */
+  unresolved: Set<string> | null;
+  /** Number of updates whose reference was unknown. */
+  unresolvedCount: number;
+}
+
+function restoreUpdate(
+  update: DeltaUpdate,
+  cache: SourceRefCache,
+  clientKey: string,
+  unresolved: string[]
+): DeltaUpdate {
+  const source: unknown = update?.source;
+  if (isSourceObject(source)) {
+    const json = canonicalSourceJson(source);
+    if (json !== null) {
+      cacheSet(cache, `${clientKey}\u0000${sourceDigest(json)}`, json);
+    }
+    return update;
+  }
+  if (!isSourceRef(source)) {
+    return update;
+  }
+  const json = cacheGet(cache, `${clientKey}\u0000${source.slice(1)}`);
+  if (json !== undefined) {
+    return { ...update, source: JSON.parse(json) as DeltaUpdate["source"] };
+  }
+  unresolved.push(typeof update.$source === "string" ? update.$source.trim() : "");
+  return withoutSource(update);
+}
+
+/** Replace each source reference in a received delta with the source object
+ *  it names. Source objects from `clientKey` are stored for later
+ *  references; a reference resolves only to an object from the same client. */
+export function restoreElidedSources(
+  delta: Delta,
+  cache: SourceRefCache,
+  clientKey: string
+): RestoredSources {
+  if (!delta || !Array.isArray(delta.updates)) {
+    return { delta, unresolved: null, unresolvedCount: 0 };
+  }
+  const unresolved: string[] = [];
+  const restored = mapUpdates(delta, (update) =>
+    restoreUpdate(update, cache, clientKey, unresolved)
+  );
+  return {
+    delta: restored,
+    unresolved: unresolved.length > 0 ? new Set(unresolved) : null,
+    unresolvedCount: unresolved.length
+  };
 }

@@ -63,6 +63,7 @@ Each table gives the JSON field (from `GET /metrics` unless stated) and the matc
 | `stats.dataPacketsReceived`      | `signalk_edge_link_data_packets_received_total` | Data packets accepted (excludes duplicates)                                        |
 | `stats.packetsAbandoned`         | —                                               | Packets the sender dropped from its retransmit queue (unrecoverable)               |
 | `stats.abandonedSequences`       | —                                               | Receive-side gaps given up on after exhausting NAK rounds (unrecoverable)          |
+| `stats.unknownSourceRefs`        | —                                               | Received updates whose `source` reference named an object the server did not hold  |
 | `stats.rejectedControlPackets`   | —                                               | ACK/NAK/request packets dropped because the source did not match a configured peer |
 | `stats.replayedPackets`          | —                                               | Datagrams the anti-replay guard refused                                            |
 | `stats.epochAuthMismatches`      | —                                               | Packets refused for lacking the epoch flag; usually an `epochBoundAuth` mismatch   |
@@ -80,6 +81,7 @@ Each table gives the JSON field (from `GET /metrics` unless stated) and the matc
 - Rising `naksSent` means the server sees sequence gaps in received DATA: a loss signal, which also occurs when both directions work. It does not by itself show one-way UDP.
 - `duplicatePackets > 0` is normal on unreliable links; duplicates are discarded.
 - `packetsAbandoned` / `abandonedSequences` above zero mean data was permanently lost: the window advanced past a gap the sender could no longer fill. Each abandoned sequence also sends the client a `FULL_STATUS_REQUEST`, so the client replays its values (at most once per 10 s) and, on a proxy, passes the request on (`fullStatusCascadeFired`).
+- `unknownSourceRefs` rises briefly after a server restart or a lost packet that carried a `source` object: those updates are kept out of the source registry until the client, asked by a `FULL_STATUS_REQUEST`, sends the object again. A count that keeps rising means the requests do not reach the client; check the same things as for `rejectedControlPackets`.
 - `rejectedControlPackets` rising on a client means control packets from a source other than `udpAddress` (or, with bonding, the primary and backup addresses) are dropped before parsing. On its own it does not prove ACKs are lost; if `queueDepth` also climbs and RTT stops updating, the server's replies are among them, so check `udpAddress` and the bonding addresses against the host the server replies from.
 
 ---

@@ -29,17 +29,8 @@ import type {
   SourceRegistryMetrics,
   SourceRegistrySnapshot
 } from "../foundation/types";
-import {
-  SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH,
-  SOURCE_REGISTRY_MAX_RECORDS,
-  SOURCE_REGISTRY_TTL_MS
-} from "../foundation/constants";
+import { SOURCE_REGISTRY_MAX_RECORDS, SOURCE_REGISTRY_TTL_MS } from "../foundation/constants";
 import { toMergeHash } from "./source-registry/merge-hash";
-import { chooseValue, pickOverPlaceholder } from "./source-registry/choose-value";
-import {
-  createRememberedSources,
-  type RememberedSources
-} from "./source-registry/remembered-sources";
 
 /** Wire schema version for source-replication snapshots. Bump on breaking changes. */
 export const SOURCE_REPLICATION_SCHEMA_VERSION = 1;
@@ -152,6 +143,36 @@ function createSourceKey(
   return "source-identity:unknown";
 }
 
+function chooseValue(
+  current: unknown,
+  incoming: unknown,
+  currentTs: number,
+  incomingTs: number,
+  conflicts: { count: number }
+): unknown {
+  if (incoming === undefined || incoming === null || incoming === "") {
+    return current;
+  }
+  if (current === undefined || current === null || current === "") {
+    return incoming;
+  }
+  // Fast path: the six identity fields this runs over are primitives, so a
+  // reference/value comparison settles almost every call without the two
+  // JSON.stringify allocations.
+  if (current === incoming) {
+    return current;
+  }
+  if (typeof current !== "object" && typeof incoming !== "object") {
+    conflicts.count++;
+    return incomingTs >= currentTs ? incoming : current;
+  }
+  if (JSON.stringify(current) === JSON.stringify(incoming)) {
+    return current;
+  }
+  conflicts.count++;
+  return incomingTs >= currentTs ? incoming : current;
+}
+
 /** Shared mutable state + deps for the source registry's module-level helpers. */
 interface RegistryContext {
   app: { debug: (msg: string) => void };
@@ -161,61 +182,6 @@ interface RegistryContext {
   metrics: SourceRegistryMetrics;
   evictions: number;
   lastLoggedRegistrySize: number;
-  /**
-   * Last structured `source` seen per (client, context, `$source`), the key
-   * the sender omits it by: senders send the `source` object once per
-   * (context, `$source`) and omit it while it is unchanged; without this the
-   * omitted updates would turn the record's label into `legacy:<$source>`.
-   * `tsMs` is the carrying update's timestamp, so a delayed older update does
-   * not replace a newer source; -Infinity when it had none (the sender applies
-   * the same rule, see codec/source-elision.ts). Shared by all clients and
-   * bounded in entries and total size, so it can forget a pair whose sender
-   * still omits the source; see upsertSingleUpdate.
-   */
-  lastSources: RememberedSources;
-}
-
-/** Fill in the remembered structured source for an update that carries only
- *  `$source`, and remember the one an update does carry unless the remembered
- *  one has a later timestamp. An update without a timestamp (`parsedTsMs`
- *  NaN) always replaces it: the receiver's clock is not compared because the
- *  sender, which omits sources by this rule, cannot see it. */
-function withRememberedSource(
-  ctx: RegistryContext,
-  update: DeltaUpdate,
-  context: string,
-  sourceClientInstanceId: string,
-  parsedTsMs: number
-): DeltaUpdate {
-  const sourceRef = normalizeText(update.$source);
-  if (!sourceRef) {
-    return update;
-  }
-  const key = `${sourceClientInstanceId}\u0000${context}\u0000${sourceRef}`;
-  const { lastSources } = ctx;
-  if (update.source && typeof update.source === "object") {
-    // Packets are processed in arrival order; the merge keeps the source with
-    // the latest timestamp, so the remembered one follows the same rule.
-    // A source too long to omit is always sent, so it is not remembered; the
-    // sender keeps its baseline the same way.
-    const length = JSON.stringify(update.source).length;
-    if (length > SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH) {
-      return update;
-    }
-    const hasTs = Number.isFinite(parsedTsMs);
-    const last = lastSources.get(key);
-    if (last && hasTs && parsedTsMs < last.tsMs) {
-      return update;
-    }
-    lastSources.set(key, {
-      source: update.source as Record<string, unknown>,
-      tsMs: hasTs ? parsedTsMs : -Infinity,
-      length
-    });
-    return update;
-  }
-  const remembered = lastSources.get(key);
-  return remembered ? { ...update, source: remembered.source as DeltaUpdate["source"] } : update;
 }
 
 function evictStaleAndOverflow(ctx: RegistryContext, nowMs: number): void {
@@ -313,10 +279,8 @@ function mergeExistingRecord(
     chooseValue(current, incoming, currentTs, updateTsMs, conflictCounter);
 
   const id = mergedBase.identity;
-  const sourceRef = mergedBase.raw.$source ?? existing.raw?.$source;
-  const legacyLabel = sourceRef ? `legacy:${sourceRef}` : undefined;
-  id.label = pickOverPlaceholder(existing.identity.label, id.label, legacyLabel, pick) as string;
-  id.type = pickOverPlaceholder(existing.identity.type, id.type, "legacy", pick) as string;
+  id.label = pick(existing.identity.label, id.label) as string;
+  id.type = pick(existing.identity.type, id.type) as string;
   id.src = pick(existing.identity.src, id.src) as string | undefined;
   id.instance = pick(existing.identity.instance, id.instance) as string | undefined;
   id.pgn = pick(existing.identity.pgn, id.pgn) as number | undefined;
@@ -330,32 +294,13 @@ function mergeExistingRecord(
   return conflictCounter.count;
 }
 
-/** Count an update that leaves `existing` unchanged as seen. */
-function touchRecord(
-  ctx: RegistryContext,
-  existing: SourceReplicationRecord,
-  nowIso: string
-): void {
-  existing.lastSeenAt = nowIso;
-  // Refresh LRU position so an actively-seen record is not evicted
-  // ahead of stale ones at the head of the insertion-order Map.
-  ctx.records.delete(existing.key);
-  ctx.records.set(existing.key, existing);
-  ctx.metrics.noops++;
-}
-
 /** Upsert a single update into the registry (one iteration of the loop). */
 function upsertSingleUpdate(
   ctx: RegistryContext,
-  incoming: DeltaUpdate,
-  context: string,
+  update: DeltaUpdate,
   sourceClientInstanceId: string
 ): void {
   const { records, metrics } = ctx;
-  const updateTs = normalizeText(incoming.timestamp);
-  const parsedTs = updateTs ? Date.parse(updateTs) : NaN;
-  const updateTsMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
-  const update = withRememberedSource(ctx, incoming, context, sourceClientInstanceId, parsedTs);
   const identity = toCanonicalIdentity(update, sourceClientInstanceId);
   if (!identity) {
     metrics.missingIdentity++;
@@ -363,16 +308,11 @@ function upsertSingleUpdate(
   }
   const key = createSourceKey(update, identity);
   const nowIso = new Date().toISOString();
+  const updateTs = normalizeText(update.timestamp);
+  const parsedIncomingTs = updateTs ? Date.parse(updateTs) : NaN;
+  const updateTsMs = Number.isFinite(parsedIncomingTs) ? parsedIncomingTs : Date.now();
 
   const existing = records.get(key);
-  const sameClient = existing?.provenance?.sourceClientInstanceId === sourceClientInstanceId;
-  if (existing && sameClient && !(update.source && typeof update.source === "object")) {
-    // A `$source`-only update from the client that last updated the record
-    // adds nothing to its identity. Merging it would replace the label and
-    // type with `legacy` values whenever the remembered source was evicted
-    // while the sender still omits it.
-    return touchRecord(ctx, existing, nowIso);
-  }
   const mergedBase = buildMergedBase(
     update,
     identity,
@@ -388,7 +328,13 @@ function upsertSingleUpdate(
 
   const mergeHash = toMergeHash(mergedBase);
   if (existing && existing.mergeHash === mergeHash) {
-    return touchRecord(ctx, existing, nowIso);
+    existing.lastSeenAt = nowIso;
+    // Refresh LRU position so an actively-seen record is not evicted
+    // ahead of stale ones at the head of the insertion-order Map.
+    records.delete(key);
+    records.set(key, existing);
+    metrics.noops++;
+    return;
   }
 
   mergedBase.lastSeenAt = nowIso;
@@ -412,14 +358,11 @@ function upsertFromDelta(ctx: RegistryContext, delta: Delta, sourceClientInstanc
     return;
   }
 
-  // The sender omits a repeated source per (context, `$source`); see
-  // codec/source-elision.ts.
-  const context = typeof delta.context === "string" ? delta.context : "";
   for (const update of delta.updates) {
     if (!update || typeof update !== "object") {
       continue;
     }
-    upsertSingleUpdate(ctx, update, context, sourceClientInstanceId);
+    upsertSingleUpdate(ctx, update, sourceClientInstanceId);
   }
 
   evictStaleAndOverflow(ctx, Date.now());
@@ -469,8 +412,7 @@ export function createSourceRegistry(app: { debug: (msg: string) => void }) {
       conflicts: 0
     },
     evictions: 0,
-    lastLoggedRegistrySize: 0,
-    lastSources: createRememberedSources()
+    lastLoggedRegistrySize: 0
   };
 
   function getMetrics(): SourceRegistryMetrics {

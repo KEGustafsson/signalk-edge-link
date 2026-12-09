@@ -85,6 +85,13 @@ Carries Signal K delta data through the processing pipeline:
 4. Compressed (Brotli, quality [`brotliQuality`](configuration-reference.md#client-only-sending-options))
 5. Encrypted (AES-256-GCM with unique IV)
 
+An update whose structured `source` object the client sent before may carry
+`"source": "#<digest>"` instead: `#` and the first 12 characters of the
+base64url SHA-256 of the object's canonical JSON (object keys sorted at every
+level). The receiver replaces the reference with the object it received under
+that digest from the same client; a string `source` is never a Signal K source
+object. See [Source elision](architecture-overview.md#source-elision).
+
 The resulting ciphertext is the packet payload. Wire format of the encrypted payload:
 
 ```
@@ -248,11 +255,15 @@ restart, session expiry/eviction) while the sender kept deduping; without the
 replay those paths would stay absent until their values actually changed.
 
 The server also sends it, independent of those options and of the
-once-per-session limit, each time it gives up on a missing DATA sequence
-after its NAK rounds. The cumulative ACK then moves past that sequence, so a
-client whose NAKs were all lost cannot tell the packet from a delivered one;
-the request tells it to send its state again. A lost request is repeated by
-the next abandoned sequence.
+once-per-session limit:
+
+- each time it gives up on a missing DATA sequence after its NAK rounds. The
+  cumulative ACK then moves past that sequence, so a client whose NAKs were
+  all lost cannot tell the packet from a delivered one, and its value-dedup
+  baseline no longer matches the server's;
+- when a DATA update carries a `source` reference whose object the server
+  does not hold, at most once per second per session. It is repeated while
+  such references keep arriving, so a lost request is not final.
 
 On receipt the client clears its value-dedup and `pathThrottle` baselines and
 sends every structured `source` again on its next update, even when the

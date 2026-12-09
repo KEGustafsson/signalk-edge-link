@@ -240,8 +240,9 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
   test("an abandoned gap asks the client to resend its state", async () => {
     // Regression: when every NAK for a packet is lost, the server gives up on
     // it and the cumulative ACK moves past it, so the client treats it as
-    // delivered. Whatever it carried (a structured source, a dedup baseline) is
-    // missing on the server, so the server must ask for it again.
+    // delivered. Its values are missing on the server, and a later dedup
+    // sentinel would expand to the value before them, so the server asks the
+    // client to clear its baseline and replay.
     const { wire, client, server, serverState } = makeWiredPair();
     for (const value of [1, 2, 3]) {
       await client.sendDelta([sampleDelta(value)], secretKey, "127.0.0.1", 9200);
@@ -258,6 +259,94 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
     // nakTimeout 10 ms × 5 NAK rounds, then the gap is abandoned.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(requests()).toBe(1);
+  });
+
+  describe("structured source references", () => {
+    const { createSourceRegistry } = require("../../lib/source-replication");
+    const A = { label: "gw", type: "NMEA2000", src: "3", pgn: 129025 };
+    const B = { label: "gw", type: "NMEA2000", src: "3", pgn: 129026 };
+
+    function sourced(source, value) {
+      const d = sampleDelta(value);
+      d.updates[0].source = source;
+      return d;
+    }
+
+    function setup() {
+      const pair = makeWiredPair({ useMsgpack: true });
+      pair.serverState.sourceRegistry = createSourceRegistry({ debug: jest.fn() });
+      const record = () =>
+        pair.serverState.sourceRegistry
+          .snapshot()
+          .sources.find((r) => r.raw.$source === "test.source");
+      const requests = () =>
+        pair.serverState.socketUdp.send.mock.calls.filter((c) => c[0][3] === 0x08);
+      const send = async (source, value) => {
+        await pair.client.sendDelta([sourced(source, value)], secretKey, "127.0.0.1", 9200);
+        return pair.wire.splice(0);
+      };
+      return { ...pair, record, requests, send };
+    }
+
+    test("a repeated source crosses as a reference and is restored exactly", async () => {
+      const { server, serverApp, record, requests, send } = setup();
+      for (const packet of [...(await send(A, 1)), ...(await send(A, 2))]) {
+        await server.receivePacket(packet, secretKey, rinfo);
+      }
+      expect(record().raw.source).toEqual(A);
+      expect(requests()).toHaveLength(0);
+      expect(dispatched(serverApp)).toHaveLength(2);
+    });
+
+    test("a lost source and a lost request never resolve to the previous source", async () => {
+      // CodeRabbit regression: the packet that carried B is lost, the server
+      // never NAKs it in time (or every NAK is lost), and the cumulative ACK
+      // moves past it. The client then sends B only by reference.
+      const { client, server, serverApp, serverMetrics, record, requests, send } = setup();
+      for (const packet of await send(A, 1)) {
+        await server.receivePacket(packet, secretKey, rinfo);
+      }
+      const recordWithA = record();
+      expect(recordWithA.raw.source).toEqual(A);
+
+      await send(B, 2); // lost
+      const now = Date.now();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        for (const packet of await send(B, 3)) {
+          await server.receivePacket(packet, secretKey, rinfo);
+        }
+        // The values still reach Signal K, but the update is not attributed
+        // to A: the registry is left as it was, and B is requested.
+        expect(dispatched(serverApp).map((d) => d.updates[0].values[0].value)).toEqual([1, 3]);
+        expect(record()).toEqual(recordWithA);
+        expect(requests()).toHaveLength(1);
+
+        // That request is lost too. While references to B keep arriving, the
+        // request is repeated once the rate limit allows.
+        for (const packet of await send(B, 4)) {
+          await server.receivePacket(packet, secretKey, rinfo);
+        }
+        expect(requests()).toHaveLength(1);
+        clock.mockReturnValue(now + 1000);
+        for (const packet of await send(B, 5)) {
+          await server.receivePacket(packet, secretKey, rinfo);
+        }
+        expect(requests()).toHaveLength(2);
+        expect(record()).toEqual(recordWithA);
+        expect(serverMetrics.metrics.unknownSourceRefs).toBe(3);
+      } finally {
+        clock.mockRestore();
+      }
+
+      // The repeated request arrives: the next update carries B itself.
+      const request = requests()[1][0];
+      await client.handleControlPacket(request, { address: "127.0.0.1", port: 9200 });
+      for (const packet of await send(B, 6)) {
+        await server.receivePacket(packet, secretKey, rinfo);
+      }
+      expect(record().raw.source).toEqual(B);
+    });
   });
 
   test("a server configured with a different key decodes nothing", async () => {
