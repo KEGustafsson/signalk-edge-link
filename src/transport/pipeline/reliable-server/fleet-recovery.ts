@@ -21,7 +21,7 @@ import type { ServerContext, ClientSession } from "./context";
 import type { FleetSessionState } from "./fleet";
 import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
-import { serialAhead, serialAtOrAfter, serialDistance } from "../../../foundation/serial";
+import { serialAhead, serialDistance } from "../../../foundation/serial";
 
 /** Send one fleet packet to a session and count it as link traffic. */
 export async function sendFleetPacket(
@@ -168,10 +168,15 @@ export function handleFleetAck(
   session.fleet.retransmitQueue.acknowledge(sequence);
   // Optional bytes 8..11 (§15.5): bitmap of sequences received after the
   // cumulative one. A reordered older ACK does not replace a newer bitmap.
+  // Two ACKs with the same cumulative sequence are merged: the client reports
+  // only sequences it received, so whichever arrives last, both sets hold.
   if (parsed.payload.length >= 12) {
     const sack = session.fleet.sack;
-    if (!sack || serialAtOrAfter(sequence, sack.base)) {
-      session.fleet.sack = { base: sequence >>> 0, bits: parsed.payload.readUInt32BE(8) };
+    const bits = parsed.payload.readUInt32BE(8);
+    if (!sack || serialAhead(sequence, sack.base)) {
+      session.fleet.sack = { base: sequence >>> 0, bits };
+    } else if (sack.base === sequence >>> 0) {
+      sack.bits = (sack.bits | bits) >>> 0;
     }
   }
 }
@@ -196,11 +201,14 @@ export async function handleFleetNak(
   const fleetSession = session.fleet;
   const queue = fleetSession.retransmitQueue;
   const now = Date.now();
-  countLoss(ctx, fleetSession, missing, now);
+  // A NAK sent before a packet arrived can reach the server after an ACK
+  // that reports it received; that packet is neither lost nor resent.
+  const lost = missing.filter((sequence) => !selectivelyAcked(fleetSession, sequence));
+  countLoss(ctx, fleetSession, lost, now);
   // A repeat of a NAK already answered within the last second is the same
   // request still in flight; resending again would spend the packet's
   // retransmits inside one burst of loss.
-  const due = missing.slice(0, FLEET_MAX_NAK_SEQUENCES).filter((sequence) => {
+  const due = lost.slice(0, FLEET_MAX_NAK_SEQUENCES).filter((sequence) => {
     const entry = queue.get(sequence);
     return (
       !!entry && (entry.attempts === 0 || now - entry.timestamp >= FLEET_NAK_RETRANSMIT_MIN_MS)

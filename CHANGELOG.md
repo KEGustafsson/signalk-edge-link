@@ -124,12 +124,14 @@ versions, which keep working without it.
   the buffer.
 - **A repeated structured `source` is sent as a reference.** Per vessel and
   `$source`, the client sends the `source` object when it is new or changed,
-  at least every 60 s, and after a replay, link switch or send failure; other
-  updates carry `"source": "#<digest>"` (12 characters of the object's
-  SHA-256), which the server resolves to the exact object it received. An
+  on the first update more than 60 s after it last sent it, and after a
+  replay, link switch or send failure; other updates carry
+  `"source": "#<digest>"` (12 characters of the object's SHA-256). An Advanced
+  (v3) server resolves the reference to the exact object it received; an
   unknown reference is counted in `unknownSourceRefs` and makes the server ask
-  for the objects again. With the path dictionary on, an NMEA 2000 delta goes
-  from 199 to 144 bytes in MessagePack.
+  for the objects again. A Basic (v1) server dispatches by `$source` and drops
+  the reference, as it drops the object. With the path dictionary on, an
+  NMEA 2000 delta goes from 199 to 144 bytes in MessagePack.
 - **New optional protocol fields**, all documented in `docs/protocol-v3-spec.md`:
   - HELLO `resync` and `pathDictionary`;
   - ACK `ackDelayMs`;

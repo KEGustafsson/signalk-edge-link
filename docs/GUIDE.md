@@ -57,7 +57,7 @@ Server, in order:
 1. Advanced (v3): rate limit of 200 DATA packets per second per client, at most 5 sessions per source IP.
 2. Advanced (v3): header check (magic `SK`, version, CRC16, HMAC tag); mismatches are dropped.
 3. AES-256-GCM decrypt; a failed tag is counted as an encryption error.
-4. Brotli decompress, capped at 512 KB of output; MessagePack input is checked against its own length before it is decoded.
+4. Brotli decompress and MessagePack decode, both bounded by the parse size limit so a small packet cannot expand into a large allocation ([`safe-decode.ts`](../src/codec/safe-decode.ts)).
 5. Path dictionary decode, deserialize.
 6. Advanced (v3): sequence tracking, NAK for gaps, cumulative ACK every `ackInterval` (default 100 ms).
 7. Source normalization, then `app.handleMessage` into the local tree.
