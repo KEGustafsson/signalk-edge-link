@@ -120,34 +120,48 @@ describe("createDebouncedConfigHandler", () => {
     });
   });
 
-  test("uses readFallback when the file is missing", async () => {
+  test("a missing file is a failed load that keeps the previous configuration", async () => {
     const missingPath = path.join(tmpDir, "missing.json");
-    const fallback = { deltaTimer: 1000 };
     const processConfig = jest.fn().mockResolvedValue(undefined);
     const app = { debug: jest.fn(), error: jest.fn() };
     const state = { configDebounceTimers: {}, configContentHashes: {} };
 
     const handleChange = createDebouncedConfigHandler({
-      name: "DeltaTimer",
+      name: "Subscription",
       getFilePath: () => missingPath,
       processConfig,
       state,
       instanceId: "default",
-      app,
-      readFallback: fallback
+      app
     });
 
-    handleChange();
+    await expect(handleChange.flush()).resolves.toBe(false);
+    expect(processConfig).not.toHaveBeenCalled();
+    expect(app.error).toHaveBeenCalledTimes(1);
+    expect(app.error).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to read Subscription file (ENOENT)")
+    );
+  });
 
-    await waitForExpect(() => {
-      expect(processConfig).toHaveBeenCalledWith(fallback);
-      expect(app.error).not.toHaveBeenCalled();
+  test("a handler without a file path fails instead of applying nothing", async () => {
+    const processConfig = jest.fn().mockResolvedValue(undefined);
+    const app = { debug: jest.fn(), error: jest.fn() };
+    const handleChange = createDebouncedConfigHandler({
+      name: "Subscription",
+      getFilePath: () => null,
+      processConfig,
+      state: { configDebounceTimers: {}, configContentHashes: {} },
+      instanceId: "default",
+      app
     });
+
+    await expect(handleChange.flush()).resolves.toBe(false);
+    expect(processConfig).not.toHaveBeenCalled();
   });
 
   test("treats a zero-byte file as an error, not as missing", async () => {
-    // A truncated subscription.json must not become the subscribe-everything
-    // fallback; the previous configuration stays in place.
+    // A truncated subscription.json is a failed load; the previous
+    // configuration stays in place.
     const emptyPath = path.join(tmpDir, "subscription.json");
     await fs.promises.writeFile(emptyPath, "");
     const processConfig = jest.fn().mockResolvedValue(undefined);
@@ -160,8 +174,7 @@ describe("createDebouncedConfigHandler", () => {
       processConfig,
       state,
       instanceId: "default",
-      app,
-      readFallback: { context: "*", subscribe: [{ path: "*" }] }
+      app
     });
 
     await expect(handleChange.flush()).resolves.toBe(false);

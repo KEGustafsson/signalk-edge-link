@@ -28,7 +28,6 @@ export interface DebounceHandlerOpts {
   };
   instanceId: string;
   app: SignalKApp;
-  readFallback?: unknown;
 }
 
 /**
@@ -56,47 +55,34 @@ interface SerializationState {
  * success so a failed apply does not silently swallow the next identical event.
  */
 async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
-  const { name, getFilePath, processConfig, state, instanceId, app, readFallback } = opts;
+  const { name, getFilePath, processConfig, state, instanceId, app } = opts;
   if (state.stopped) {
     return;
   }
   const filePath = getFilePath();
-  let content: string | null;
-  if (readFallback !== undefined) {
-    // Only a genuinely absent file may fall back. Swallowing every read error
-    // here is dangerous for the subscription handler, whose fallback is
-    // `subscribe: [{ path: "*" }]`: a transient EACCES/EIO, or the brief ENOENT
-    // window of an editor's delete-then-create (which fires a `rename` watcher
-    // event), would silently switch a curated path list to the full Signal K
-    // firehose on a metered link.
-    content = filePath
-      ? await readFile(filePath, "utf-8").catch((err: NodeJS.ErrnoException) => {
-          if (err && err.code === "ENOENT") {
-            return null;
-          }
-          app.error(
-            `[${instanceId}] Failed to read ${name} file (${err?.code ?? "unknown"}): ${err?.message ?? String(err)} — keeping previous configuration`
-          );
-          throw err;
-        })
-      : null;
-  } else {
-    content = filePath ? await readFile(filePath, "utf-8") : null;
+  if (!filePath) {
+    throw new Error(`${name} file path is not set — keeping previous configuration`);
   }
+  // Every read failure, a missing file included, keeps the previous
+  // configuration. There is no fallback content: for subscription.json a
+  // missing file (a deleted file, or the gap of an editor's delete-then-
+  // create) would otherwise switch a curated path list to every path.
+  const content = await readFile(filePath, "utf-8").catch((err: NodeJS.ErrnoException) => {
+    throw new Error(
+      `Failed to read ${name} file (${err?.code ?? "unknown"}): ${err?.message ?? String(err)} — keeping previous configuration`
+    );
+  });
 
   if (state.stopped) {
     return;
   }
 
-  // Only an absent file (null) falls back. A zero-byte file is what power loss
-  // or a full disk leaves behind; treating it as absent would switch a curated
-  // subscription to the `path: "*"` fallback.
-  if (content !== null && content.trim() === "") {
+  // A zero-byte file is what power loss or a full disk leaves behind.
+  if (content.trim() === "") {
     throw new Error(`${name} file is empty — keeping previous configuration`);
   }
 
-  const hashSource = content ?? (JSON.stringify(readFallback) || "");
-  const contentHash = crypto.createHash(CONTENT_HASH_ALGORITHM).update(hashSource).digest("hex");
+  const contentHash = crypto.createHash(CONTENT_HASH_ALGORITHM).update(content).digest("hex");
 
   if (contentHash === state.configContentHashes[name]) {
     app.debug(`[${instanceId}] ${name} file unchanged, skipping`);
@@ -106,7 +92,7 @@ async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
   // Parse failure propagates: we do not advance the hash (the update below is
   // gated on success), so a subsequent file event with corrected content is not
   // silently skipped.
-  const parsed: unknown = content !== null ? JSON.parse(content) : readFallback;
+  const parsed: unknown = JSON.parse(content);
 
   // Processing failure propagates too: leaving the previous hash intact lets a
   // retry re-detect the same content as still-pending.

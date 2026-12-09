@@ -542,8 +542,10 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
     },
     state,
     instanceId,
-    app,
-    readFallback: { context: "*", subscribe: [{ path: "*" }] }
+    // A missing file is a failed load like an unreadable one (see
+    // runLoadInner): at start the connection is marked unhealthy and retries;
+    // later the previous subscription stays.
+    app
   });
 
   function scheduleInitialLoadRetry(): void {

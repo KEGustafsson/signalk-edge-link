@@ -99,6 +99,43 @@ describe("subscription manager initial load", () => {
     manager.invalidateGeneration();
   });
 
+  test("a missing file marks the instance unhealthy instead of subscribing to every path", async () => {
+    // Regression: a missing file (the default could not be written at start)
+    // fell back to `path: "*"` under a healthy status.
+    const { manager, deps, state, subscribe } = makeManager(file);
+
+    await manager.loadInitial();
+
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(state.instanceStatus).toBe(SUBSCRIPTION_LOAD_FAILED_STATUS);
+    expect(state.isHealthy).toBe(false);
+    expect(deps.app.error).toHaveBeenCalledWith(expect.stringContaining("ENOENT"));
+    expect(manager.isInitialLoadPending()).toBe(true);
+
+    await fs.promises.writeFile(file, JSON.stringify({ context: "*", subscribe: [{ path: "a" }] }));
+    await expect(manager.handleSubscriptionChange.flush()).resolves.toBe(true);
+
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe.mock.calls[0][0].subscribe).toEqual([{ path: "a" }]);
+    expect(state.instanceStatus).toBe("Connected");
+    manager.invalidateGeneration();
+  });
+
+  test("a file deleted after the first load keeps the applied subscription", async () => {
+    await fs.promises.writeFile(file, JSON.stringify({ context: "*", subscribe: [{ path: "a" }] }));
+    const { manager, deps, state, subscribe } = makeManager(file);
+    await manager.loadInitial();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    await fs.promises.rm(file);
+    await expect(manager.handleSubscriptionChange.flush()).resolves.toBe(false);
+
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(deps.app.error).toHaveBeenCalledWith(expect.stringContaining("ENOENT"));
+    expect(state.instanceStatus).toBe("Connected");
+    manager.invalidateGeneration();
+  });
+
   test("a first load that joins a failing in-flight reload is still a failure", async () => {
     await fs.promises.writeFile(file, "{ not json");
     const { manager, state } = makeManager(file);
