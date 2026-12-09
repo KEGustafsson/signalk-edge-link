@@ -21,7 +21,7 @@ import type { ServerContext, ClientSession } from "./context";
 import type { FleetSessionState } from "./fleet";
 import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
-import { serialAhead } from "../../../foundation/serial";
+import { serialAhead, serialAtOrAfter, serialDistance } from "../../../foundation/serial";
 
 /** Send one fleet packet to a session and count it as link traffic. */
 export async function sendFleetPacket(
@@ -96,6 +96,20 @@ function countLoss(
   }
 }
 
+/**
+ * True when the client's latest FLEET_ACK reported `seq` as received beyond
+ * its cumulative sequence. Such a packet stays queued until the cumulative
+ * ACK covers it, but is neither retransmitted on timeout nor counted as loss.
+ */
+function selectivelyAcked(fleetSession: FleetSessionState, seq: number): boolean {
+  const sack = fleetSession.sack;
+  if (!sack || !serialAhead(seq, sack.base)) {
+    return false;
+  }
+  const offset = serialDistance(sack.base, seq) - 1;
+  return offset < 32 && ((sack.bits >>> offset) & 1) === 1;
+}
+
 /** Retransmit packets that stayed unacknowledged past the timeout. */
 export async function retransmitStale(
   ctx: ServerContext,
@@ -108,7 +122,11 @@ export async function retransmitStale(
   }
   const stale = fleetSession.retransmitQueue.getOldestSequences(16).filter((seq) => {
     const entry = fleetSession.retransmitQueue.get(seq);
-    return !!entry && now - entry.timestamp >= FLEET_RETRANSMIT_AFTER_MS;
+    return (
+      !!entry &&
+      now - entry.timestamp >= FLEET_RETRANSMIT_AFTER_MS &&
+      !selectivelyAcked(fleetSession, seq)
+    );
   });
   countLoss(ctx, fleetSession, stale, now);
   await retransmit(ctx, session, stale);
@@ -139,6 +157,14 @@ export function handleFleetAck(
   session.lastPacketTime = Date.now();
   session.fleet.confirmed = true;
   session.fleet.retransmitQueue.acknowledge(sequence);
+  // Optional bytes 8..11 (§15.5): bitmap of sequences received after the
+  // cumulative one. A reordered older ACK does not replace a newer bitmap.
+  if (parsed.payload.length >= 12) {
+    const sack = session.fleet.sack;
+    if (!sack || serialAtOrAfter(sequence, sack.base)) {
+      session.fleet.sack = { base: sequence >>> 0, bits: parsed.payload.readUInt32BE(8) };
+    }
+  }
 }
 
 /** FLEET_NAK from a client: retransmit the named sequences. */

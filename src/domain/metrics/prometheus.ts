@@ -204,6 +204,11 @@ function emitNetworkQuality(e: MetricEmitter, metrics: Metrics): void {
     "ACKs ignored because they acknowledged a sequence this client never sent",
     metrics.outOfRangeAcks || 0
   );
+  e.counter(
+    "unknown_path_id_values_total",
+    "Received values dropped because their path dictionary ID is unknown here",
+    metrics.unknownPathIdValues || 0
+  );
   if (typeof metrics.ackAgeMs === "number") {
     e.gauge("ack_age_milliseconds", "Time since the last ACK from the server", metrics.ackAgeMs);
   }

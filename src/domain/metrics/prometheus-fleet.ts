@@ -63,6 +63,11 @@ function fleetCounters(fleet: NonNullable<Metrics["fleet"]>): Array<[string, str
       fleet.loopDrops
     ],
     [
+      "fleet_own_uplink_drops_total",
+      "Fleet updates dropped: a vessel and $source this client uplinked",
+      fleet.ownUplinkDrops ?? 0
+    ],
+    [
       "fleet_duplicate_packets_total",
       "FLEET_DATA already received, replayed, or older than the replay window",
       fleet.duplicatePackets

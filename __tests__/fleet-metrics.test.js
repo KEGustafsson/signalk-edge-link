@@ -53,3 +53,24 @@ describe("fleet Prometheus metrics", () => {
     }
   });
 });
+
+describe("counters added with the transport fixes", () => {
+  test("own-uplink drops, out-of-range ACKs, unknown path IDs and ACK age are exported", () => {
+    const { metrics } = makeMetricsApi();
+    ensureFleetMetrics(metrics).ownUplinkDrops = 4;
+    metrics.outOfRangeAcks = 2;
+    metrics.unknownPathIdValues = 9;
+    metrics.ackAgeMs = 1500;
+    const text = render(metrics);
+    expect(validatePrometheusFormat(text).valid).toBe(true);
+    expect(text).toMatch(/signalk_edge_link_fleet_own_uplink_drops_total\{[^}]*\} 4/);
+    expect(text).toMatch(/signalk_edge_link_out_of_range_acks_total\{[^}]*\} 2/);
+    expect(text).toMatch(/signalk_edge_link_unknown_path_id_values_total\{[^}]*\} 9/);
+    expect(text).toMatch(/signalk_edge_link_ack_age_milliseconds\{[^}]*\} 1500/);
+  });
+
+  test("ack age is omitted before the client has measured it", () => {
+    const { metrics } = makeMetricsApi();
+    expect(render(metrics)).not.toContain("ack_age_milliseconds");
+  });
+});

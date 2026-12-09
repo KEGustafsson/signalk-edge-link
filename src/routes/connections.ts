@@ -7,7 +7,7 @@ import {
   findConnectionIndexByInstanceId
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
-import { wrap, readRuntimeConfigFile } from "./handler-utils";
+import { wrap, readRuntimeConfigFile, applySavedRuntimeFile } from "./handler-utils";
 import {
   sendAlertsState,
   sendPacketLossView,
@@ -550,9 +550,11 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: validationError });
         }
         const success = await saveConfigFile(filePath, req.body);
-        return success
-          ? res.status(200).json({ success: true })
-          : res.status(500).json({ error: "Failed to save configuration file" });
+        if (!success) {
+          return res.status(500).json({ error: "Failed to save configuration file" });
+        }
+        const applied = await applySavedRuntimeFile(bundle, req.params.filename);
+        return res.status(200).json({ success: true, applied });
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
         if (app?.error)

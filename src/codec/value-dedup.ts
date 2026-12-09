@@ -47,7 +47,25 @@ import type { Delta, DeltaUpdate, DeltaValue } from "../foundation/types";
 import type { DeltaPayload } from "./delta-sanitizer";
 import { mapDeltaPayload } from "./delta-sanitizer/internal";
 import { VALUE_DEDUP_CACHE_MAX } from "../foundation/constants";
-import { serialAtOrAfter } from "../foundation/serial";
+import { serialAhead, serialAtOrAfter } from "../foundation/serial";
+
+/**
+ * Receive-side view of which DATA sequences were delivered, used to refuse a
+ * sentinel whose baseline may be stale.
+ */
+export interface DeliveryGaps {
+  /** Newest sequence before `seq` that was not delivered, or null. */
+  latestUndeliveredBefore(seq: number): number | null;
+}
+
+/** Per-call state: the gap lookup runs at most once per delta. */
+interface UndedupCall {
+  seq: number | undefined;
+  onMissingBaseline: (() => void) | undefined;
+  gaps: DeliveryGaps | undefined;
+  /** undefined until looked up. */
+  latestGap: number | null | undefined;
+}
 
 /**
  * Sentinel object that replaces unchanged values on the wire.
@@ -356,16 +374,23 @@ function cacheAbsoluteIfNewest(
  *   expiry, eviction, or a receiver restart — and every affected path stays
  *   absent until its value actually changes; the receiver can use the hook to
  *   ask the sender for a full replay.
+ * @param gaps - When given with `seq`, a sentinel is expanded only if no
+ *   sequence after the one that wrote the cached value and before `seq` is
+ *   undelivered: a missing packet in between may have carried a new absolute
+ *   value, which the sentinel refers to. Such a sentinel is dropped and
+ *   reported through `onMissingBaseline`.
  */
 export function undedupDelta(
   delta: Delta,
   state: ValueDedupState,
   seq?: number,
-  onMissingBaseline?: () => void
+  onMissingBaseline?: () => void,
+  gaps?: DeliveryGaps
 ): Delta {
   if (!Array.isArray(delta.updates)) return delta;
   const context = delta.context;
   const rawUpdates = delta.updates;
+  const call: UndedupCall = { seq, onMissingBaseline, gaps, latestGap: undefined };
 
   // As on the send side: allocate replacement arrays only once a sentinel is
   // actually expanded (or dropped), so a packet of absolute values — the
@@ -373,7 +398,7 @@ export function undedupDelta(
   let updates: DeltaUpdate[] | null = null;
   for (let i = 0; i < rawUpdates.length; i++) {
     const update = rawUpdates[i];
-    const next = undedupUpdate(update, context, state, seq, onMissingBaseline);
+    const next = undedupUpdate(update, context, state, call);
     if (next !== update && updates === null) updates = rawUpdates.slice(0, i);
     if (updates !== null) updates.push(next);
   }
@@ -386,8 +411,7 @@ function undedupUpdate(
   update: DeltaUpdate,
   context: string | undefined,
   state: ValueDedupState,
-  seq: number | undefined,
-  onMissingBaseline: (() => void) | undefined
+  call: UndedupCall
 ): DeltaUpdate {
   // Pass malformed updates through — sanitize is responsible for them.
   if (!update || typeof update !== "object" || !Array.isArray(update.values)) return update;
@@ -395,7 +419,7 @@ function undedupUpdate(
   let values: DeltaValue[] | null = null;
   for (let j = 0; j < rawValues.length; j++) {
     const entry = rawValues[j];
-    const next = undedupValue(entry, context, state, seq, onMissingBaseline);
+    const next = undedupValue(entry, context, state, call);
     if (next !== entry && values === null) values = rawValues.slice(0, j);
     if (values !== null && next !== null) values.push(next);
   }
@@ -411,9 +435,9 @@ function undedupValue(
   entry: DeltaValue,
   context: string | undefined,
   state: ValueDedupState,
-  seq: number | undefined,
-  onMissingBaseline: (() => void) | undefined
+  call: UndedupCall
 ): DeltaValue | null {
+  const { seq, onMissingBaseline } = call;
   // Pass malformed entries through unchanged — sanitizeDeltaForSignalK
   // is responsible for rejecting null / missing-path entries.
   if (entry === null || typeof entry !== "object") return entry;
@@ -433,10 +457,25 @@ function undedupValue(
     onMissingBaseline?.();
     return null;
   }
+  if (baselineMayBeStale(call, cached)) {
+    onMissingBaseline?.();
+    return null;
+  }
   // Refresh LRU position so a stable path is not evicted ahead of churnier
   // ones (mirrors the sender-side dedup behaviour).
   cacheSet(state.cache, key, cached);
   return { ...v, value: cached.value };
+}
+
+/** True when a packet after the one that wrote `cached` is still undelivered. */
+function baselineMayBeStale(call: UndedupCall, cached: DedupEntry): boolean {
+  if (!call.gaps || call.seq === undefined || cached.seq === NO_SEQ) {
+    return false;
+  }
+  if (call.latestGap === undefined) {
+    call.latestGap = call.gaps.latestUndeliveredBefore(call.seq);
+  }
+  return call.latestGap !== null && serialAhead(call.latestGap, cached.seq);
 }
 
 export function undedupDeltaArray(

@@ -151,6 +151,7 @@ describe("Prometheus frozen metric-name surface", () => {
       "signalk_edge_link_suppressed_outbound_duplicates_total",
       "signalk_edge_link_udp_retries_total",
       "signalk_edge_link_udp_send_errors_total",
+      "signalk_edge_link_unknown_path_id_values_total",
       "signalk_edge_link_uptime_seconds"
     ]);
   });

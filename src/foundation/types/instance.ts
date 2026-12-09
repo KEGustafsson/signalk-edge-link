@@ -81,7 +81,12 @@ export interface InstanceState {
   /** Contexts received over the fleet channel (protocol-v3-spec §15.7). The
    *  uplink and the metadata snapshot drop these so fleet data is never
    *  echoed back. Kept across client pipelines of the instance. */
-  fleetLearnedContexts?: { has(context: string): boolean; readonly size: number };
+  fleetLearnedContexts?: {
+    has(context: string): boolean;
+    readonly size: number;
+    /** Record a (context, $source) the uplink sent, so it is not learned back (§15.7). */
+    noteUplink?(context: string, source: string, now: number): void;
+  };
   /** Periodic HELLO retransmit timer handle; null when not active. */
   helloMessageSender: ReturnType<typeof setInterval> | null;
   /** Pending subscription retry timer; null when not scheduled. */

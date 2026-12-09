@@ -143,6 +143,8 @@ export interface Metrics {
   /** Received updates whose source reference named a source this server did
    *  not hold; each left out of the source registry. */
   unknownSourceRefs?: number;
+  /** Received values dropped because their path-dictionary ID is unknown here. */
+  unknownPathIdValues?: number;
   rateLimitedPackets?: number;
   droppedDeltaBatches?: number;
   droppedDeltaCount?: number;
@@ -227,6 +229,9 @@ export interface FleetMetrics {
   contextsKnown: number;
   /** Uplink deltas dropped because their context arrived over the fleet channel. */
   loopDrops: number;
+  /** Fleet updates dropped because this client uplinked the same context and
+   *  $source in the last 10 minutes: its own data coming back. */
+  ownUplinkDrops: number;
   /** FLEET_DATA already received, replayed, or older than the replay window. */
   duplicatePackets: number;
   /** Values older than one already applied for the same (context, $source,
