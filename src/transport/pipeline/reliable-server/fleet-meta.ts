@@ -16,7 +16,7 @@
  * @module transport/pipeline/reliable-server/fleet-meta
  */
 
-import { fleetPathAllowed } from "../../fleet/common";
+import { ensureFleetMetrics, fleetPathAllowed } from "../../fleet/common";
 import type { DeltaUpdate } from "../../../foundation/types";
 import type { ServerContext } from "./context";
 import type { FleetSessionState, PendingValue } from "./fleet";
@@ -36,10 +36,15 @@ export type PutPending = (key: string, value: PendingValue) => void;
  * The dropped value never reached a packet and may not change again, so a
  * snapshot (at most one per 10 s) is owed to resend current values.
  */
-export function makeRoomInPending(fleetSession: FleetSessionState, key: string): void {
+export function makeRoomInPending(
+  ctx: ServerContext,
+  fleetSession: FleetSessionState,
+  key: string
+): void {
   if (fleetSession.pending.size >= FLEET_MAX_PENDING_VALUES && !fleetSession.pending.has(key)) {
     fleetSession.pending.delete(fleetSession.pending.keys().next().value as string);
     fleetSession.snapshotDue = true;
+    ensureFleetMetrics(ctx.metrics).pendingEvictions++;
   }
 }
 

@@ -329,7 +329,7 @@ function enqueueDelta(ctx: ServerContext, session: ClientSession, delta: Delta):
     return;
   }
   collectDelta(ctx, session, delta, (key, value) => {
-    makeRoomInPending(fleetSession, key);
+    makeRoomInPending(ctx, fleetSession, key);
     fleetSession.pending.set(key, value);
   });
 }

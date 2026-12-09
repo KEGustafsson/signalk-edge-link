@@ -81,6 +81,7 @@ export function ensureFleetMetrics(metrics: Metrics): FleetMetrics {
       valuesSent: 0,
       retransmits: 0,
       rateLimitedFlushes: 0,
+      pendingEvictions: 0,
       originDrops: 0,
       identityConflicts: 0,
       identityRejected: 0,

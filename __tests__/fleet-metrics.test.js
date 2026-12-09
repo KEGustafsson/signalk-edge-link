@@ -69,6 +69,17 @@ describe("counters added with the transport fixes", () => {
     expect(text).toMatch(/signalk_edge_link_ack_age_milliseconds\{[^}]*\} 1500/);
   });
 
+  test("pending-value evictions are exported as their own counter", () => {
+    const { metrics } = makeMetricsApi();
+    const fleet = ensureFleetMetrics(metrics);
+    expect(fleet.pendingEvictions).toBe(0);
+    fleet.pendingEvictions = 6;
+    const text = render(metrics);
+    expect(validatePrometheusFormat(text).valid).toBe(true);
+    expect(text).toContain("# TYPE signalk_edge_link_fleet_pending_evictions_total counter");
+    expect(text).toMatch(/signalk_edge_link_fleet_pending_evictions_total\{[^}]*\} 6(?:\n|$)/);
+  });
+
   test("ack age is omitted before the client has measured it", () => {
     const { metrics } = makeMetricsApi();
     expect(render(metrics)).not.toContain("ack_age_milliseconds");

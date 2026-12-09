@@ -48,7 +48,8 @@ versions, which keep working without it.
   stayed missing until they changed. A snapshot now queues values while fewer
   than 10000 wait and continues, in key order from a current walk of the tree,
   each time the queue drains to 5000. A value dropped from a full queue by
-  live traffic now makes a snapshot due.
+  live traffic now makes a snapshot due, and is counted in
+  `fleet.pendingEvictions` (`fleet_pending_evictions_total`).
 - **A hub restart no longer silences a member's AIS uplink.** A client drops,
   without learning the vessel, fleet updates carrying a vessel and `$source` it
   uplinked itself in the last 10 minutes (`fleet.ownUplinkDrops`).

@@ -172,6 +172,22 @@ describe("I9: bounded fleet sender work", () => {
     expect(session.fleet.fanOutDue).toBe(false);
   });
 
+  test("values dropped from the full queue are counted on their own", () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    for (let i = 0; i < fleet.FLEET_MAX_PENDING_VALUES; i++) {
+      session.fleet.pending.set(`k${i}`, {});
+    }
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 1));
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 2, "n2k.200"));
+    // The same key again only takes the newer value: nothing dropped.
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 3, "n2k.200"));
+    const metrics = ctx.metrics.fleet;
+    expect(metrics.pendingEvictions).toBe(2);
+    expect(metrics.packetsAbandoned).toBe(0);
+    expect(metrics.rateLimitedFlushes).toBe(0);
+  });
+
   test("a join snapshot larger than the queue limit reaches every path as the queue drains", async () => {
     const ctx = makeCtx();
     const total = fleet.FLEET_MAX_PENDING_VALUES + 5000;
@@ -204,6 +220,7 @@ describe("I9: bounded fleet sender work", () => {
     }
     expect(delivered.size).toBe(total);
     expect(session.fleet.snapshotDue).toBe(false);
+    expect(ctx.metrics.fleet.pendingEvictions).toBe(0);
   });
 
   test("an owed snapshot waits until the pass part-way through has finished", async () => {

@@ -24,6 +24,11 @@ function fleetCounters(fleet: NonNullable<Metrics["fleet"]>): Array<[string, str
       fleet.rateLimitedFlushes
     ],
     [
+      "fleet_pending_evictions_total",
+      "Fleet values dropped from a full per-session queue before being sent",
+      fleet.pendingEvictions ?? 0
+    ],
+    [
       "fleet_origin_drops_total",
       "Uplink deltas or metadata dropped: context owned by another member",
       fleet.originDrops

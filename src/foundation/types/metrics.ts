@@ -191,6 +191,9 @@ export interface FleetMetrics {
   retransmits: number;
   /** Flushes that left values pending because the session's byte budget ran out. */
   rateLimitedFlushes: number;
+  /** Values dropped from a session's full pending queue before being sent;
+   *  each one makes a snapshot due for that session. */
+  pendingEvictions: number;
   /** Uplink deltas and METADATA entries dropped because their context belongs
    *  to another member. */
   originDrops: number;
