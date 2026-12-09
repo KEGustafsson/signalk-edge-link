@@ -270,6 +270,23 @@ describe("I9: bounded fleet sender work", () => {
     const values = [...b.fleet.pending.values()].filter((v) => v.context === OTHER);
     expect(values.map((v) => [v.$source, v.value])).toEqual([["n2k.200", 2]]);
   });
+
+  test("a shared walk sends only the latest of several source changes since", () => {
+    const ctx = makeCtx();
+    const walk = jest
+      .spyOn(valuesSnapshot, "collectValuesSnapshot")
+      .mockReturnValue([sogDelta(OTHER, 1, "n2k.115")]);
+    const a = addMember(ctx, 1000, MEMBER);
+    fleet.queueJoinSnapshots(ctx, a, MEMBER);
+    // Two more sources take over the path in turn between the two joins.
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 2, "n2k.200"));
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 3, "n2k.300"));
+    const b = addMember(ctx, 2000, "vessels.urn:mrn:imo:mmsi:230000003");
+    fleet.queueJoinSnapshots(ctx, b, b.fleet.self);
+    expect(walk).toHaveBeenCalledTimes(1);
+    const values = [...b.fleet.pending.values()].filter((v) => v.context === OTHER);
+    expect(values.map((v) => [v.$source, v.value])).toEqual([["n2k.300", 3]]);
+  });
 });
 
 describe("I7: selective FLEET_ACK", () => {
