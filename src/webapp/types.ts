@@ -106,6 +106,7 @@ export interface FleetMetricsData {
   valuesSent: number;
   retransmits: number;
   rateLimitedFlushes: number;
+  pendingEvictions?: number;
   originDrops: number;
   identityConflicts: number;
   identityRejected: number;

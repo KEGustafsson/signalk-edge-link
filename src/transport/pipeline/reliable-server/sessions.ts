@@ -11,6 +11,7 @@
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer, preAuthRateLimited } from "./context";
+import { serialAhead } from "../../../foundation/serial";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -145,6 +146,9 @@ export function getOrCreateSession(
     sequenceTracker: new SequenceTracker({
       nakTimeout,
       maxNakRounds: ctx.maxNakRounds,
+      // Re-NAK at growing intervals scaled by the client's reported RTT, so a
+      // gap is not abandoned while the retransmit is still on its way.
+      nakBackoff: true,
       onLossDetected: (missing: number[]) => {
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
         sendNAK(ctx, missing, { address: rinfo.address, port: rinfo.port });
@@ -159,7 +163,7 @@ export function getOrCreateSession(
         // steady stream of per-packet lines. The `abandonedSequences` counter
         // above is the durable signal and is published in the status metrics.
         app.debug(
-          `[v2-server] gave up on seq ${sequence} from ${key} after ${ctx.nakTimeout}ms x max NAK rounds; advancing window`
+          `[v2-server] gave up on seq ${sequence} from ${key} after ${ctx.maxNakRounds} NAK rounds; advancing window`
         );
         requestResyncAfterGap(ctx, session);
       }
@@ -181,7 +185,6 @@ export function getOrCreateSession(
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
-    baselineRequested: false,
     // Stale-envelope rejection for METADATA packets
     lastMetaEnvSeq: null,
     metaChunkWindow: new Map<number, Set<number>>(),
@@ -303,16 +306,76 @@ export async function sendNAK(
   }
 }
 
+/** Remember when an accepted DATA sequence arrived, for {@link ackDelayFor}. */
+export function recordDataReceipt(session: ClientSession, sequence: number, now: number): void {
+  const times = (session.ackRecvTimes ??= new Map<number, number>());
+  times.set(sequence >>> 0, now);
+  const expected = session.sequenceTracker.expectedSeq;
+  if (expected === null || times.size < 2) {
+    return;
+  }
+  // Only the cumulative ACK point and the buffered sequences ahead of it can
+  // still be the subject of an ACK.
+  const ackPoint = (expected - 1) >>> 0;
+  for (const seq of times.keys()) {
+    if (serialAhead(ackPoint, seq) || times.size > ACK_RECV_TIMES_MAX) {
+      times.delete(seq);
+    }
+  }
+}
+
+/** Upper bound on remembered DATA receipt times per session. */
+const ACK_RECV_TIMES_MAX = 4096;
+
+/**
+ * Milliseconds between receipt of DATA `ackSeq` and now, clamped to uint16, or
+ * undefined when its receipt time is not known (e.g. it was abandoned).
+ */
+export function ackDelayFor(
+  session: ClientSession,
+  ackSeq: number,
+  now: number
+): number | undefined {
+  const at = session.ackRecvTimes?.get(ackSeq >>> 0);
+  return at === undefined ? undefined : Math.min(0xffff, Math.max(0, now - at));
+}
+
+/**
+ * Build the cumulative ACK for `session`. When the receipt time of `ackSeq`
+ * is known the payload carries receiveWindow and ackDelayMs (bytes 4..9); a
+ * client that reads only the first 4 bytes is unaffected.
+ */
+export function buildSessionAck(
+  ctx: ServerContext,
+  session: ClientSession,
+  ackSeq: number
+): Buffer {
+  bindBuilderEpochForPeer(ctx, session.key);
+  const ackDelayMs = ackDelayFor(session, ackSeq, Date.now());
+  if (ackDelayMs === undefined) {
+    return ctx.packetBuilder.buildACKPacket(ackSeq);
+  }
+  return ctx.packetBuilder.buildACKPacket(ackSeq, {
+    receiveWindow: session.sequenceTracker.maxGapTracking,
+    ackDelayMs
+  });
+}
+
 /**
  * Send periodic ACK to all active client sessions.
  */
 export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
-  const { app, metrics, packetBuilder, clientSessions, ackResendInterval } = ctx;
+  const { app, metrics, clientSessions, ackResendInterval } = ctx;
   for (const session of clientSessions.values()) {
     if (!session.hasReceivedData) {
       continue;
     }
     if (session.sequenceTracker.expectedSeq === null) {
+      continue;
+    }
+    // Its DATA is being refused: re-sending the old cumulative ACK would keep
+    // the client from noticing (its rehandshake trigger is ACK silence).
+    if (session.dataRefusedAt) {
       continue;
     }
 
@@ -326,8 +389,7 @@ export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
     }
 
     try {
-      bindBuilderEpochForPeer(ctx, session.key);
-      const ackPacket = packetBuilder.buildACKPacket(ackSeq);
+      const ackPacket = buildSessionAck(ctx, session, ackSeq);
       await sendUDP(ctx, ackPacket, { address: session.address, port: session.port });
 
       session.lastAckSeq = ackSeq;

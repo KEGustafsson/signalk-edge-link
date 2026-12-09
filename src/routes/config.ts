@@ -12,7 +12,7 @@ import {
   normalizeServerType
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
-import { wrap, readRuntimeConfigFile } from "./handler-utils";
+import { wrap, readRuntimeConfigFile, applySavedRuntimeFile } from "./handler-utils";
 
 /**
  * True when SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN is set, so it overrides the
@@ -535,7 +535,8 @@ function register(router: Router, ctx: RouteContext): void {
 
         const success = await saveConfigFile(filePath, req.body);
         if (success) {
-          return res.status(200).json({ success: true });
+          const applied = await applySavedRuntimeFile(bundle, req.params.filename);
+          return res.status(200).json({ success: true, applied });
         }
 
         return res.status(500).json({ error: "Failed to save configuration file" });

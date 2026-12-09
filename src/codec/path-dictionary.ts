@@ -6,6 +6,7 @@
  * Based on official Signal K specification: https://github.com/SignalK/specification
  */
 
+import { createHash } from "node:crypto";
 import type { Delta, DeltaUpdate, DeltaValue } from "../foundation/types";
 
 import { PATH_TO_ID } from "./path-dictionary-data";
@@ -131,11 +132,30 @@ export function encodePath(path: string): number | string {
 }
 
 /**
+ * Identifier of the PATH_TO_ID table: the first 8 hex digits of SHA-256 over
+ * its `path=id` entries sorted by ID, joined with newlines. Two builds with
+ * the same table produce the same value. Sent as the optional HELLO field
+ * `pathDictionary` (protocol-v3-spec §3, HELLO).
+ */
+export const PATH_DICTIONARY_ID: string = createHash("sha256")
+  .update(
+    Object.entries(PATH_TO_ID)
+      .sort((a, b) => a[1] - b[1])
+      .map(([path, id]) => `${path}=${id}`)
+      .join("\n")
+  )
+  .digest("hex")
+  .slice(0, 8);
+
+/**
  * Decodes a numeric ID to its path string
  * @param id - The numeric ID or original path
  * @returns The SignalK path
  */
 export function decodePath(id: number | string): string {
+  // An unknown numeric ID is returned unchanged; the receive path counts and
+  // drops it (sanitize requires a string path). PATH_DICTIONARY_ID lets the
+  // peers detect that their tables differ before that happens.
   if (typeof id === "number" && ID_TO_PATH[id] !== undefined) {
     return ID_TO_PATH[id];
   }

@@ -26,6 +26,27 @@ export async function readRuntimeConfigFile(filePath: string): Promise<unknown> 
 }
 
 /**
+ * Apply a just-saved runtime file to the running connection instead of waiting
+ * for the file watcher, which can lag after an atomic rename. Returns false
+ * when the connection did not confirm the file was applied (load failed,
+ * subscription waiting for a retry, connection not running); the file stays
+ * saved either way.
+ */
+export async function applySavedRuntimeFile(
+  bundle: { reloadRuntimeFile?: (filename: string) => Promise<boolean> },
+  filename: string
+): Promise<boolean> {
+  if (typeof bundle.reloadRuntimeFile !== "function") {
+    return false;
+  }
+  try {
+    return await bundle.reloadRuntimeFile(filename);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Wrap a (possibly async) handler so a sync throw or a rejected promise
  * becomes a 500 JSON response instead of an unhandled rejection or a hung
  * request — Express 4 catches neither on its own.

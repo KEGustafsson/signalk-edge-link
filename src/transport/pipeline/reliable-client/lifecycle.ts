@@ -26,6 +26,7 @@ import { ackWaitMs, startRecoveryBurstIfNeeded } from "./reliability";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { resetSourceElision } from "../../../codec/source-elision";
+import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
 
 /** First retry of a failed bonding initialisation; doubles up to the max. */
 const BONDING_INIT_RETRY_BASE_MS = 5000;
@@ -129,6 +130,14 @@ export function stopCongestionControl(ctx: ClientContext): void {
 }
 
 /**
+ * HELLO `pathDictionary` field: the local table's identifier, sent only when
+ * DATA paths are dictionary-encoded, so the server can report a mismatch.
+ */
+function pathDictionaryHelloField(ctx: ClientContext): { pathDictionary?: string } {
+  return ctx.state.options?.usePathDictionary ? { pathDictionary: PATH_DICTIONARY_ID } : {};
+}
+
+/**
  * Send a HELLO packet to identify this client to the server. Callers MUST
  * invoke this once after socket creation and again after every socket
  * recovery, otherwise the server drops every client-published telemetry delta.
@@ -159,6 +168,7 @@ export async function sendHello(
       clientId: state.instanceId || "",
       instanceId: state.instanceId || "",
       epoch: connectionEpoch,
+      ...pathDictionaryHelloField(ctx),
       ...fleetHelloFields(ctx),
       ...resyncHelloField(ctx)
     });
@@ -260,6 +270,7 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
           clientId: state.instanceId || "",
           instanceId: state.instanceId || "",
           epoch: connectionEpoch,
+          ...pathDictionaryHelloField(ctx),
           ...fleetHelloFields(ctx),
           ...resyncHelloField(ctx)
         });

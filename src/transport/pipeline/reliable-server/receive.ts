@@ -28,6 +28,8 @@ import { resetSessionBaselines, takeHelloResync } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
+import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
+import { serialDistance } from "../../../foundation/serial";
 
 /**
  * Handle a verified bonding heartbeat probe (HBPROBE). Returns true when the
@@ -120,6 +122,85 @@ function applyHelloIdentity(session: ClientSession, info: Record<string, unknown
       : peerSuffix;
 }
 
+/**
+ * True when the tracker already follows the stream this HELLO announces: the
+ * peer's DATA reached the server before its first HELLO did.
+ */
+function trackerFollowsStream(session: ClientSession, helloSequence: number): boolean {
+  const expected = session.sequenceTracker.expectedSeq;
+  if (expected === null) {
+    return false;
+  }
+  const limit = session.sequenceTracker.maxGapTracking;
+  return (
+    serialDistance(expected, helloSequence) <= limit ||
+    serialDistance(helloSequence, expected) <= limit
+  );
+}
+
+/**
+ * Apply the HELLO to the session's sequence state.
+ *
+ * - Epoch increase: the peer restarted with a brand-new, randomized sequence
+ *   space and no dedup baseline, so the session's baselines are reset and the
+ *   tracker is seeded from the HELLO sequence. Otherwise the new stream looks
+ *   like a flood of late arrivals whenever its first sequence lands below the
+ *   previous one, and a sentinel arriving before its absolute value would
+ *   expand to a value from the previous run. The exception is a peer's first
+ *   handshake when its DATA already established the same stream.
+ * - Honoured `resync` (after a bonding link switch), checked first: the
+ *   packets since this session's last DATA went over the other link and were
+ *   acknowledged there. The baselines are reset but the tracker is not seeded,
+ *   also when this is the first HELLO the session behind the new link sees:
+ *   the client's recovery burst resends what the old link left
+ *   unacknowledged, all below this HELLO's sequence and possibly far more
+ *   than a seeded tracker accepts behind its seed, so the first DATA after it
+ *   starts the new baseline.
+ * - Otherwise, on a session that has had no DATA yet: seed the tracker, so the
+ *   first DATA is not taken as the baseline whatever its sequence.
+ */
+function applyHelloSequence(
+  ctx: ServerContext,
+  session: ClientSession,
+  helloSequence: number,
+  hello: { restarted: boolean; resync: boolean; previousEpoch: number }
+): void {
+  if (hello.resync) {
+    resetSessionBaselines(session);
+    ctx.app.debug(`v2 resync HELLO from ${session.key}; sequence and dedup state reset`);
+    return;
+  }
+  if (hello.restarted) {
+    if (hello.previousEpoch === 0 && trackerFollowsStream(session, helloSequence)) {
+      return;
+    }
+    resetSessionBaselines(session, helloSequence);
+    ctx.app.debug(`v2 peer restart detected for ${session.key}; sequence and dedup state reset`);
+    return;
+  }
+  if (session.sequenceTracker.expectedSeq === null && !session.hasReceivedData) {
+    session.sequenceTracker.seed(helloSequence);
+  }
+}
+
+/** Log once per session when the client's path dictionary differs from ours. */
+function checkPathDictionary(
+  ctx: ServerContext,
+  session: ClientSession,
+  info: Record<string, unknown>
+): void {
+  const theirs = info.pathDictionary;
+  if (typeof theirs !== "string" || theirs === PATH_DICTIONARY_ID || session.pathDictionaryWarned) {
+    return;
+  }
+  session.pathDictionaryWarned = true;
+  ctx.app.error(
+    `v2 path dictionary mismatch with ${session.key}: peer ${theirs.slice(0, 16)}, local ${PATH_DICTIONARY_ID}. ` +
+      "Values with dictionary IDs this side does not know are dropped (unknownPathIdValues); " +
+      "run the same plugin version on both ends or disable usePathDictionary."
+  );
+}
+
 /** Parse a HELLO payload and, on success, bind the session identity. */
 function parseHelloInfo(
   ctx: ServerContext,
@@ -138,31 +219,22 @@ function parseHelloInfo(
       // epoch, and its DATA must still be distinguishable from a rotated-port
       // replay when another peer shares its NAT address.
       markPeerHandshaked(ctx, peerKey, session.address);
-      // Advance the per-peer anti-replay epoch (resets the window on a strictly
-      // higher epoch = legitimate restart; ignores replayed/stale HELLOs).
-      const restarted = applyHelloEpoch(ctx, peerKey, info.epoch);
+      // Advance the per-peer anti-replay epoch (seeds the window from the HELLO
+      // sequence on a strictly higher epoch = legitimate restart; ignores
+      // replayed/stale HELLOs). An honoured resync does not seed it: the
+      // recovery burst that follows resends packets below the HELLO sequence,
+      // possibly more than the window reaches behind a seed.
+      const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
+      const helloSequence = parsed.sequence >>> 0;
       const resync = takeHelloResync(ctx, peerKey, info);
-      if (restarted) {
-        // A strictly higher epoch means the peer restarted with a brand-new,
-        // randomized sequence space. The replay window is re-baselined above;
-        // the session's sequence tracker must be too, or the new stream looks
-        // like a flood of late arrivals whenever the fresh initial sequence
-        // lands below the previous one (and those are correctly not
-        // re-dispatched, so the data would be silently dropped). A restarted
-        // client has no dedup baseline either, with or without `resync`, so a
-        // sentinel arriving before its absolute value must not expand to a
-        // value from the previous run.
-        resetSessionBaselines(session);
-        app.debug(`v2 peer restart detected for ${session.key}; sequence and dedup state reset`);
-      } else if (resync) {
-        // Same epoch, after a bonding link switch: the packets since this
-        // session's last DATA went over the other link and were acknowledged
-        // there. The dedup cache goes too: the client restarts its baseline,
-        // and with the tracker reset a sentinel arriving before the absolute
-        // value it follows must not expand to this session's stale value.
-        resetSessionBaselines(session);
-        app.debug(`v2 resync HELLO from ${session.key}; sequence and dedup state reset`);
-      }
+      const restarted = applyHelloEpoch(
+        ctx,
+        peerKey,
+        info.epoch,
+        resync ? undefined : helloSequence
+      );
+      applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
+      checkPathDictionary(ctx, session, info);
       return { info: info as Record<string, unknown>, restarted };
     }
     return null;

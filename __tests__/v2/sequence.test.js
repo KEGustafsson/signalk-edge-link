@@ -793,7 +793,7 @@ describe("SequenceTracker", () => {
       expect(tracker.maxNakRounds).toBe(2);
     });
 
-    test("a retransmit that lands after abandonment is not dispatched again", () => {
+    test("a retransmit that lands after abandonment is delivered once", () => {
       jest.useFakeTimers();
       try {
         const t = new SequenceTracker({ nakTimeout: 50, maxNakRounds: 3 });
@@ -803,15 +803,20 @@ describe("SequenceTracker", () => {
         jest.advanceTimersByTime(50 * 5); // exhaust the NAK rounds
         expect(t.abandonedCount).toBe(1);
         expect(t.expectedSeq).toBe(103);
+        expect(t.isDelivered(101)).toBe(false);
 
         // The sender still had budget left and the packet finally gets through.
+        // It was never delivered, so it is new data.
         const result = t.processSequence(101);
-
-        // Caller must be able to tell "already handled" from "new data".
-        expect(result.duplicate || result.lateArrival).toBe(true);
+        expect(result.recovered).toBe(true);
+        expect(result.duplicate).toBe(false);
+        expect(result.lateArrival).toBe(false);
         expect(result.inOrder).toBe(false);
-        // And the late arrival must not drag the window backwards.
+        // The late arrival must not drag the window backwards.
         expect(t.expectedSeq).toBe(103);
+
+        // A second copy is a duplicate.
+        expect(t.processSequence(101).duplicate).toBe(true);
       } finally {
         jest.clearAllTimers();
         jest.useRealTimers();

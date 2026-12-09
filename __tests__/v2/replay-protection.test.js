@@ -45,12 +45,18 @@ function makeCtx(app) {
   return createServerContext({ app, state, metricsApi: createMetrics() });
 }
 
-function helloPacket(epoch) {
+// `seq` is the HELLO header sequence; a real client's builder puts its next
+// DATA sequence there.
+function helloPacket(epoch, seq = 0) {
   const info = { clientId: "c", instanceId: "c" };
   if (epoch !== undefined) {
     info.epoch = epoch;
   }
-  return new PacketBuilder({ protocolVersion: 3, secretKey: SECRET }).buildHelloPacket(info, {
+  return new PacketBuilder({
+    protocolVersion: 3,
+    secretKey: SECRET,
+    initialSequence: seq
+  }).buildHelloPacket(info, {
     secretKey: SECRET
   });
 }
@@ -96,13 +102,13 @@ describe("H3 anti-replay", () => {
     const app = makeApp();
     const ctx = makeCtx(app);
 
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
+    await receivePacket(ctx, helloPacket(1000, 900000), SECRET, client);
     await receivePacket(ctx, await dataPacket(900000, 1), SECRET, client);
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
 
     // Restart: higher epoch + a much lower random base that would otherwise look
     // like a replay / too-old. The higher epoch resets the window.
-    await receivePacket(ctx, helloPacket(2000), SECRET, client);
+    await receivePacket(ctx, helloPacket(2000, 50), SECRET, client);
     await receivePacket(ctx, await dataPacket(50, 2), SECRET, client);
     expect(app.handleMessage).toHaveBeenCalledTimes(2);
     expect(ctx.replayGuards.get(guardKey).epoch).toBe(2000);

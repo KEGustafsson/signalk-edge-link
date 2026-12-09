@@ -82,21 +82,33 @@ function stopMetricsPublishing(ctx: ServerContext): void {
 
 /** Get server pipeline metrics including per-session state. */
 function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
-  const { clientSessions, metrics, state } = ctx;
+  const { clientSessions, metrics, state, mut } = ctx;
   const sessions = [...clientSessions.values()].map((s) => ({
     address: s.key,
+    clientId: s.clientId,
+    instanceId: s.sourceClientInstanceId,
     expectedSeq: s.sequenceTracker.expectedSeq,
     receivedCount: s.sequenceTracker.receivedSeqs.size,
     pendingNAKs: s.sequenceTracker.nakTimers.size,
     lastAckSeq: s.lastAckSeq,
     hasReceivedData: s.hasReceivedData,
-    lastPacketTime: s.lastPacketTime
+    lastPacketTime: s.lastPacketTime,
+    // This client's own reported link telemetry; null until it reports.
+    remoteTelemetry: s.remoteTelemetry ? { ...s.remoteTelemetry } : null
   }));
   return {
     sessions,
     totalSessions: clientSessions.size,
+    // Session whose telemetry the single-slot fields (remoteNetworkQuality,
+    // rtt, jitter, ...) currently describe; null when none is fresh.
+    telemetryOwner:
+      mut.telemetryOwnerSessionKey &&
+      Date.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
+        ? mut.telemetryOwnerSessionKey
+        : null,
     acksSent: metrics.acksSent,
     naksSent: metrics.naksSent,
+    unknownPathIdValues: metrics.unknownPathIdValues ?? 0,
     sourceReplication: state.sourceRegistry ? state.sourceRegistry.getMetrics() : null
   };
 }

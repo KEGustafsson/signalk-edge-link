@@ -267,8 +267,9 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
         await flush();
         expect(requests()).toBe(0);
 
-        // nakTimeout 10 ms × 5 NAK rounds, then the gap is abandoned.
-        for (let round = 0; round < 10; round++) {
+        // Five NAK rounds backed off from nakTimeout 10 ms (10, 20, 40, 80,
+        // 160 ms apart), then the gap is abandoned.
+        for (let round = 0; round < 40; round++) {
           jest.advanceTimersByTime(10);
           await flush();
         }

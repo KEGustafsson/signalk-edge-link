@@ -4,6 +4,154 @@ All notable changes to signalk-edge-link are documented here.
 
 ## [Unreleased]
 
+Fixes from a full code review of 4.4.0. The wire format stays compatible with
+4.4.0 and 4.3.0 peers: every new packet field is optional and ignored by older
+versions, which keep working without it.
+
+### Fixed — data delivery
+
+- **Late retransmissions are delivered.** The server gave up on a missing DATA
+  packet after about 600 ms whatever the round trip, then dropped the
+  retransmission as a duplicate, so one lost packet stayed lost on a satellite
+  link. NAK rounds now back off from the client's reported RTT (about 3.2 s
+  before giving up by default), and a packet that arrives after its gap was
+  abandoned is dispatched once.
+- **A client restart no longer blocks its own data.** After a HELLO raised the
+  epoch, the replay window and sequence tracker took their baseline from the
+  next DATA processed, which could be a pre-restart packet still being
+  decompressed; new DATA was then refused until the next restart. The server
+  now seeds both from the HELLO's sequence, and the client ignores ACKs for
+  sequences it never sent (`stats.outOfRangeAcks`).
+- **The first packets of a session are not dropped.** A packet just behind the
+  first one seen was treated as already delivered.
+- **Value dedup no longer injects old values.** An unchanged-value marker was
+  expanded from the cache while the packet carrying the new value was still
+  missing, and the cache survived sequence resets.
+- **Bonding link switches resync.** The client resets its dedup, throttle and
+  source baselines and sends a HELLO with `resync: true`, so the server on the
+  other link drops its stale sequence and dedup state.
+- **Vessel name, MMSI and callsign cross the link.** Root attributes
+  (`path: ""` with an object value) were dropped on send and receive.
+- **`sentence_filter.json` works.** Listed NMEA 0183 sentences are now dropped
+  before sending, as documented.
+- **Fleet values in a dropped FLEET_DATA packet are re-sent** through a
+  snapshot, also after socket recovery.
+- **A fleet join after a restart of fleet sharing gets current values.** A
+  join within 3 s of the restart reused the tree walk taken before the stop
+  and sent the values of paths that had changed while sharing was stopped.
+- **A fleet join served from a shared tree walk drops replaced sources.** When
+  a path's `$source` changed between the walk and the join, the join sent the
+  old source's value next to the new one, and the client kept the stale entry.
+- **A fleet join snapshot larger than the queue limit reaches every path.** The
+  server queued all of a join snapshot at once, so beyond 20000 values it
+  dropped its own oldest entries before any could be sent, and those values
+  stayed missing until they changed. A snapshot now queues values while fewer
+  than 10000 wait and continues, in key order from a current walk of the tree,
+  each time the queue drains to 5000. A value dropped from a full queue by
+  live traffic now makes a snapshot due, and is counted in
+  `fleet.pendingEvictions` (`fleet_pending_evictions_total`).
+- **A hub restart no longer silences a member's AIS uplink.** A client drops,
+  without learning the vessel, fleet updates carrying a vessel and `$source` it
+  uplinked itself in the last 10 minutes (`fleet.ownUplinkDrops`).
+- **Send failures are reported.** A Basic (v1) send failure was treated as
+  delivered; an Advanced (v3) one queued the batch twice. UDP send errors were
+  counted twice.
+
+### Fixed — security and robustness
+
+- **MessagePack and Brotli decoding are bounded.** A 5-byte MessagePack payload
+  could allocate about 270 MB, and 80 bytes of repeated array headers about
+  64 MB. A pass over the payload now rejects any array, map, string, binary
+  or extension length the remaining bytes cannot hold, nesting deeper than
+  32, and truncated input before the decoder allocates. Brotli output is
+  capped at the 512 KB parse limit.
+- **Received values are bounded:** depth 32, 10,000 nodes. `NaN` and infinity
+  become `null` on every encoding, and `__proto__`/`constructor`/`prototype`
+  path segments are rejected.
+- **Source snapshots** reject keys that exist on `Object.prototype` and cap new
+  keys per object at 256.
+- **Replayed DATA cannot evict a live session**: the replay check now runs
+  before a session is allocated. Two clients behind one address are no longer
+  cut off from each other after a hub restart.
+- **Failed management auth is limited and logged.** Ten wrong tokens per minute
+  from one IPv4 address or IPv6 /64 earn `429` until the window ends; denials
+  are logged with the source address, never the token.
+- **`subscription.json` problems are visible.** A zero-byte file no longer
+  means "subscribe to everything", and an unreadable file at start marks the
+  client unhealthy and retries.
+- **Bonding link objects** must have both `address` and `port` when bonding is
+  on.
+- **Duplicate `connectionId`s** in a config save are rejected with `400`.
+
+### Fixed — status and metrics
+
+- A server outage now shows: the client reports "Waiting for server" and "No
+  response from server for Ns", counts unacknowledged expiry as loss, publishes
+  `ackAgeMs`, and backs off congestion control.
+- `GET /status` reports health from the instance's health flag, not its status
+  text. A failed start keeps its cause, and stopping the plugin no longer sets a
+  plugin error.
+- Signal K alarms are cleared when a connection stops. De-escalation waits for
+  the cooldown, so a value at a threshold no longer notifies every check.
+- RTT excludes the server's ACK hold time (new optional ACK field). Retransmits
+  are spaced by RTT, so a delivered packet is no longer reported abandoned on a
+  slow link.
+- Bonding fails back at once when the backup link goes down, retries a failed
+  bonding start, and only counts ACKs from the active link.
+- `POST /delta-timer {"mode":"auto"}` returns `409` when congestion control is
+  off.
+- A saved runtime file is applied to the connection at once (`applied` in the
+  response).
+- Runtime routes (`POST /monitoring/alerts`, `POST /bonding`,
+  `POST /config/sentence_filter.json`) use the connection validator's ranges.
+- A legacy flat config with `serverType: false` starts as a client.
+- One invalid connection no longer keeps the others down.
+- The file watcher keeps retrying after a watched file is deleted.
+
+### Changed
+
+- **Runtime files are keyed by `connectionId`**, in
+  `instances/id_<connectionId>/`. A rename no longer resets them, and the old
+  name-based directory is moved there on first start.
+- **Prometheus series carry a `connection` label** next to `instance`, which
+  Prometheus renames to `exported_instance` under its default `honor_labels`.
+  Families are grouped across instances.
+- **New metrics:** `out_of_range_acks_total`, `unknown_path_id_values_total`,
+  `ack_age_milliseconds` and `fleet_own_uplink_drops_total`. Per-session server
+  telemetry is in `getMetrics().sessions[]`.
+- **Packet capture** records direction and peer in a 20-byte pseudo-header,
+  plus retransmits and inbound control packets. `POST /capture/clear` empties
+  the buffer.
+- **The structured `source` is sent once per vessel and `$source`**, then again
+  on change, every 60 s and after a reset. With the path dictionary on, an
+  NMEA 2000 delta goes from 199 to 144 bytes in MessagePack.
+- **New optional protocol fields**, all documented in `docs/protocol-v3-spec.md`:
+  - HELLO `resync` and `pathDictionary`;
+  - ACK `ackDelayMs`;
+  - a FLEET_ACK received-packet bitmap.
+- **The protocol spec** now gives the 59-byte authenticated DATA overhead, the
+  random starting sequence, and the compact-delta and dedup formats, with an
+  authenticated DATA test vector.
+- **CLI:**
+  - `--token-file` and `--token -` (stdin);
+  - instance ids are no longer taken from flags;
+  - `status` exits 2 when an instance is unhealthy.
+- **Web UI:**
+  - token entry on `401`;
+  - config cards that failed to load cannot overwrite the file;
+  - the subscription JSON editor saves what was typed;
+  - the connection list refreshes on its own;
+  - errors stay until dismissed;
+  - failover is guarded against double clicks;
+  - N/A is shown for values never measured;
+  - polling pauses in hidden tabs.
+- **CI:**
+  - the upstream plugin workflow is pinned;
+  - duplicate runs are cancelled;
+  - `prepublishOnly` runs the full check;
+  - React hooks lint rules are on;
+  - the npm audit test is opt-in.
+
 ## [4.4.0] - 2026-11-10
 
 Fleet sharing, released. This is 4.4.0-beta.1 (below) plus the fixes listed

@@ -3,9 +3,12 @@
 /**
  * Signal K Edge Link - Reliable Server Pipeline: remote telemetry ingest
  *
- * Extracts edge-link client telemetry values from inbound deltas into the
- * authoritative `remoteNetworkQuality` metrics, with per-session ownership so
- * one misbehaving peer cannot poison the network-quality dashboard.
+ * Extracts edge-link client telemetry values from inbound deltas. Every
+ * identified session keeps its own record (`session.remoteTelemetry`, listed
+ * per session in the pipeline metrics). The single-slot fields
+ * (`remoteNetworkQuality` and the top-level rtt/jitter/retransmissions/
+ * queueDepth) describe one owner: the first identified session to report,
+ * held until it has been silent for REMOTE_TELEMETRY_TTL_MS.
  *
  * @module transport/pipeline/reliable-server/telemetry
  */
@@ -139,13 +142,13 @@ function canonicalTelemetryPath(ctx: ServerContext, path: string): string | unde
 }
 
 function applyTelemetryValue(
-  ctx: ServerContext,
   remote: RemoteQuality,
+  metrics: Metrics,
   canonicalPath: string,
   value: unknown
 ): boolean {
   const applier = TELEMETRY_APPLIERS[canonicalPath];
-  return applier ? applier(remote, ctx.metrics, value) : false;
+  return applier ? applier(remote, metrics, value) : false;
 }
 
 /**
@@ -156,7 +159,8 @@ function applyTelemetryValue(
 function processTelemetryUpdateValues(
   ctx: ServerContext,
   remote: RemoteQuality,
-  values: DeltaValue[]
+  values: DeltaValue[],
+  metrics: Metrics
 ): { remainingValues: DeltaValue[]; changed: boolean } {
   const remainingValues: DeltaValue[] = [];
   let changed = false;
@@ -174,7 +178,7 @@ function processTelemetryUpdateValues(
     // A recognised telemetry path: applied when valid, otherwise dropped
     // silently. Either way it is never forwarded as a regular SK update
     // (it carries the telemetry source label and would confuse consumers).
-    if (applyTelemetryValue(ctx, remote, canonicalPath, entry.value)) {
+    if (applyTelemetryValue(remote, metrics, canonicalPath, entry.value)) {
       changed = true;
     }
   }
@@ -184,10 +188,58 @@ function processTelemetryUpdateValues(
 type DeltaUpdate = Delta["updates"][number];
 
 /**
+ * Whether `session` may write the single-slot telemetry fields: "denied" while
+ * another session holds a fresh claim, "kept" when it already holds the slot,
+ * "taken" when it takes a free or expired slot.
+ */
+function claimTelemetrySlot(
+  ctx: ServerContext,
+  session: ClientSession,
+  now: number
+): "denied" | "kept" | "taken" {
+  const { mut, REMOTE_TELEMETRY_TTL_MS } = ctx;
+  const ttl =
+    mut.telemetryOwnerLastSeen > 0 && now - mut.telemetryOwnerLastSeen <= REMOTE_TELEMETRY_TTL_MS;
+  if (mut.telemetryOwnerSessionKey && ttl && mut.telemetryOwnerSessionKey !== session.key) {
+    return "denied";
+  }
+  const kept = ttl && mut.telemetryOwnerSessionKey === session.key;
+  mut.telemetryOwnerSessionKey = session.key;
+  mut.telemetryOwnerLastSeen = now;
+  return kept ? "kept" : "taken";
+}
+
+/** Top-level metrics fields the single telemetry slot writes. */
+const SLOT_TOP_LEVEL_FIELDS = ["rtt", "jitter", "retransmissions", "queueDepth"] as const;
+
+/**
+ * Make the single slot describe only its new owner: its fields come from that
+ * session's own record, and those it has not reported are cleared rather than
+ * left over from the previous owner.
+ */
+function adoptOwnerRecord(remote: RemoteQuality, metrics: Metrics, own: RemoteQuality): void {
+  const slot = remote as unknown as Record<string, unknown>;
+  for (const key of Object.keys(slot)) {
+    delete slot[key];
+  }
+  Object.assign(remote, own);
+  for (const key of SLOT_TOP_LEVEL_FIELDS) {
+    const value = own[key];
+    if (typeof value === "number") {
+      metrics[key] = value;
+    } else {
+      delete metrics[key];
+    }
+  }
+}
+
+/**
  * Consume one update: pass through non-telemetry updates, drop telemetry from
- * unidentified peers or peers that don't own the telemetry slot, and otherwise
- * apply the telemetry values. Returns whether the accumulator changed and the
- * (possibly trimmed) update to forward into the SK tree, or null to drop it.
+ * unidentified peers, and otherwise apply the telemetry values to the
+ * session's own record and, when the session owns the single slot
+ * (`remoteNetworkQuality` and the top-level rtt/jitter/... fields), to that
+ * slot too. Returns which accumulators changed and the update to forward
+ * into the SK tree, or null to drop it.
  */
 function consumeTelemetryUpdate(
   ctx: ServerContext,
@@ -195,32 +247,41 @@ function consumeTelemetryUpdate(
   update: DeltaUpdate,
   session: ClientSession | null | undefined,
   peerIdentified: boolean
-): { changed: boolean; forward: DeltaUpdate | null } {
-  const { mut, CLIENT_TELEMETRY_SOURCE, REMOTE_TELEMETRY_TTL_MS } = ctx;
+): { changed: boolean; sessionChanged: boolean; forward: DeltaUpdate | null } {
+  const { CLIENT_TELEMETRY_SOURCE } = ctx;
   if (!update || !Array.isArray(update.values)) {
-    return { changed: false, forward: update };
+    return { changed: false, sessionChanged: false, forward: update };
   }
   const sourceLabel = update.source && update.source.label;
   if (sourceLabel !== CLIENT_TELEMETRY_SOURCE) {
-    return { changed: false, forward: update };
+    return { changed: false, sessionChanged: false, forward: update };
   }
 
   // Telemetry from an unidentified peer is dropped (never forwarded as a
   // regular SK update either).
   if (!peerIdentified) {
-    return { changed: false, forward: null };
+    return { changed: false, sessionChanged: false, forward: null };
   }
-  const now = Date.now();
-  const ttl =
-    mut.telemetryOwnerLastSeen > 0 && now - mut.telemetryOwnerLastSeen <= REMOTE_TELEMETRY_TTL_MS;
-  if (mut.telemetryOwnerSessionKey && ttl && mut.telemetryOwnerSessionKey !== session!.key) {
-    // Another peer holds the telemetry slot; drop these values.
-    return { changed: false, forward: null };
+  const own = (session!.remoteTelemetry ??= {} as RemoteQuality);
+  // The session record never touches the top-level metrics.
+  const scratch = {} as Metrics;
+  const sessionResult = processTelemetryUpdateValues(ctx, own, update.values, scratch);
+  if (!sessionResult.changed) {
+    // Nothing in it was accepted (e.g. rtt -1): it neither takes nor
+    // refreshes the single slot, which would otherwise read as fresh.
+    return { changed: false, sessionChanged: false, forward: null };
   }
-  mut.telemetryOwnerSessionKey = session!.key;
-  mut.telemetryOwnerLastSeen = now;
+  const claim = claimTelemetrySlot(ctx, session!, Date.now());
+  if (claim === "denied") {
+    return { changed: false, sessionChanged: sessionResult.changed, forward: null };
+  }
+  if (claim === "taken") {
+    // The session's record already holds this update's values.
+    adoptOwnerRecord(remote, ctx.metrics, own);
+    return { changed: true, sessionChanged: sessionResult.changed, forward: null };
+  }
 
-  const result = processTelemetryUpdateValues(ctx, remote, update.values);
+  const result = processTelemetryUpdateValues(ctx, remote, update.values, ctx.metrics);
   // This update carries the telemetry source label, so every value in it is the
   // peer's own link telemetry — including the ones with no applier
   // (`linkQuality`, `sequenceNumber`, `compressionRatio`). Forwarding those into
@@ -230,7 +291,7 @@ function consumeTelemetryUpdate(
   // by the other end of the link. Dropping them keeps a node's own tree about
   // its own link; the peer's numbers remain available through the ingested
   // fields and the network-quality endpoints.
-  return { changed: result.changed, forward: null };
+  return { changed: result.changed, sessionChanged: sessionResult.changed, forward: null };
 }
 
 export function ingestRemoteTelemetry(
@@ -249,28 +310,29 @@ export function ingestRemoteTelemetry(
   const peerIdentified = !!(session && (session.clientId || session.sourceClientInstanceId));
 
   let changed = false;
+  let sessionChanged = false;
   const remote = metrics.remoteNetworkQuality || {};
   const filteredUpdates: Delta["updates"] = [];
 
   for (const update of deltaMessage.updates) {
-    const { changed: updateChanged, forward } = consumeTelemetryUpdate(
-      ctx,
-      remote,
-      update,
-      session,
-      peerIdentified
-    );
-    if (updateChanged) {
-      changed = true;
-    }
-    if (forward) {
-      filteredUpdates.push(forward);
+    const result = consumeTelemetryUpdate(ctx, remote, update, session, peerIdentified);
+    changed ||= result.changed;
+    sessionChanged ||= result.sessionChanged;
+    if (result.forward) {
+      filteredUpdates.push(result.forward);
     }
   }
 
   if (changed) {
     remote.lastUpdate = Date.now();
     metrics.remoteNetworkQuality = remote;
+  }
+  if (sessionChanged && session?.remoteTelemetry) {
+    session.remoteTelemetry.lastUpdate = Date.now();
+    // The client's RTT spaces this session's NAK retries (SequenceTracker backoff).
+    if (typeof session.remoteTelemetry.rtt === "number") {
+      session.sequenceTracker.setRttEstimate(session.remoteTelemetry.rtt);
+    }
   }
 
   deltaMessage.updates = filteredUpdates;

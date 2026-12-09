@@ -135,6 +135,34 @@ describe("domain/subscription-manager", () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
 
+    test("applySubscription reports a subscribe() failure the load itself absorbed", async () => {
+      let fail = true;
+      const subscribe = jest.fn(() => {
+        if (fail) {
+          throw new Error("SK not ready");
+        }
+      });
+      const { manager, state, processConfig } = makeManager({ subscribe });
+      const config = { context: "*", subscribe: [{ path: "*" }] };
+      manager.handleSubscriptionChange.flush.mockImplementation(async () => {
+        processConfig(config);
+        return true;
+      });
+
+      await expect(manager.applySubscription()).resolves.toBe(false);
+      // The retry the failure scheduled is left to run.
+      expect(state.subscriptionRetryTimer).not.toBeNull();
+
+      fail = false;
+      await expect(manager.applySubscription()).resolves.toBe(true);
+    });
+
+    test("applySubscription reports a failed load", async () => {
+      const { manager } = makeManager();
+      manager.handleSubscriptionChange.flush.mockResolvedValue(false);
+      await expect(manager.applySubscription()).resolves.toBe(false);
+    });
+
     test("on subscribe throw: pauses, stashes meta, and schedules a retry", () => {
       const subscribe = jest.fn(() => {
         throw new Error("SK not ready");

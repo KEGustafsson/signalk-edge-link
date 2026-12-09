@@ -9,10 +9,12 @@
  * @module transport/pipeline/reliable-server/metadata
  */
 
-import { promisify } from "util";
-import zlib from "node:zlib";
-import * as msgpack from "@msgpack/msgpack";
 import { decryptBinary } from "../../../codec/crypto";
+import {
+  decompressForParse,
+  PayloadTooLargeError,
+  safeMsgpackDecode
+} from "../../../codec/safe-decode";
 import { DecryptError } from "../../../foundation/result";
 import { decodeMetaEntry } from "../../../codec/path-dictionary";
 import { EDGE_LINK_PROVIDER_ID } from "../../../codec/source-dispatch";
@@ -26,9 +28,7 @@ import { metaEntryWithinBounds } from "./meta-bounds";
 import type { ServerContext, ClientSession } from "./context";
 import type { Delta } from "../../../foundation/types";
 
-import { MAX_DECOMPRESSED_SIZE, MAX_PARSE_PAYLOAD_SIZE } from "../../../foundation/constants";
-
-const brotliDecompressAsync = promisify(zlib.brotliDecompress);
+import { MAX_PARSE_PAYLOAD_SIZE } from "../../../foundation/constants";
 
 interface MetaEnvelope {
   v?: number;
@@ -129,7 +129,7 @@ function maybeResetOnRestart(
   if (!isSource) {
     session.metaRequested = false;
     session.statusRequested = false;
-    session.baselineRequested = false;
+    session.dedupResyncRequestedAt = undefined;
   }
 }
 
@@ -246,23 +246,30 @@ async function decodeMetaEnvelope(
 ): Promise<MetaEnvelope | null> {
   const { app, metrics, recordError, stretchAsciiKey } = ctx;
   const decrypted = decryptBinary(parsed.payload, secretKey, { stretchAsciiKey });
-  const decompressed = (await brotliDecompressAsync(decrypted, {
-    maxOutputLength: MAX_DECOMPRESSED_SIZE
-  })) as Buffer;
+  let decompressed: Buffer | null;
+  try {
+    decompressed = await decompressForParse(decrypted);
+  } catch (err: unknown) {
+    if (!(err instanceof PayloadTooLargeError)) {
+      throw err;
+    }
+    decompressed = null;
+  }
 
   // Count a successful decrypt+decompress as "meta received on the wire"
   // regardless of whether the envelope parses.
   metrics.bandwidth.metaBytesIn = (metrics.bandwidth.metaBytesIn || 0) + parsed.payload.length;
   metrics.bandwidth.metaPacketsIn = (metrics.bandwidth.metaPacketsIn || 0) + 1;
 
-  if (decompressed.length > MAX_PARSE_PAYLOAD_SIZE) {
+  if (decompressed === null || decompressed.length > MAX_PARSE_PAYLOAD_SIZE) {
+    const size = decompressed ? String(decompressed.length) : `more than ${MAX_PARSE_PAYLOAD_SIZE}`;
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
     app.error(
-      `[v2] META payload too large to parse: ${decompressed.length} bytes (limit ${MAX_PARSE_PAYLOAD_SIZE})`
+      `[v2] META payload too large to parse: ${size} bytes (limit ${MAX_PARSE_PAYLOAD_SIZE})`
     );
     recordError(
       "general",
-      `META payload too large: ${decompressed.length} bytes (limit ${MAX_PARSE_PAYLOAD_SIZE})`
+      `META payload too large: ${size} bytes (limit ${MAX_PARSE_PAYLOAD_SIZE})`
     );
     return null;
   }
@@ -270,7 +277,7 @@ async function decodeMetaEnvelope(
   let content: unknown;
   if (parsed.flags.messagepack) {
     try {
-      content = msgpack.decode(decompressed);
+      content = safeMsgpackDecode(decompressed);
     } catch {
       content = JSON.parse(decompressed.toString());
     }

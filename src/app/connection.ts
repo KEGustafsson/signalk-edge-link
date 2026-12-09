@@ -112,7 +112,7 @@ export function createConnection(
     reloadRuntimeFile(filename: string) {
       const handlers: Record<string, { flush(): Promise<boolean> }> = {
         "delta_timer.json": ctx.configHandlers.handleDeltaTimerChange,
-        "subscription.json": ctx.services.handleSubscriptionChange,
+        "subscription.json": { flush: ctx.services.applySubscription },
         "sentence_filter.json": ctx.configHandlers.handleSentenceFilterChange
       };
       const handler = Object.prototype.hasOwnProperty.call(handlers, filename)
