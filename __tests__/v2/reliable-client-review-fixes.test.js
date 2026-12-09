@@ -16,6 +16,7 @@ const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { RetransmitQueue } = require("../../lib/retransmit-queue");
 const { BondingManager } = require("../../lib/bonding");
 const valueDedup = require("../../src/codec/value-dedup");
+const { sourceElisionStateFor } = require("../../src/codec/source-elision");
 
 const SECRET = "12345678901234567890123456789012";
 const PEER = { address: "127.0.0.1", port: 4446 };
@@ -381,6 +382,30 @@ describe("F4: resync after a bonding link switch", () => {
     expect(hellos[hellos.length - 1].resync).toBe(true);
     // HELLO plus both unacknowledged DATA packets.
     expect(state.socketUdp.send.mock.calls.length - sendsBefore).toBe(3);
+    pipeline.stop();
+  });
+
+  test("a resync makes the next update per source carry its source object again", async () => {
+    const { pipeline, state } = makeClient();
+    const delta = {
+      context: "vessels.self",
+      updates: [
+        {
+          $source: "gps.GP",
+          source: { label: "gps", type: "NMEA0183", talker: "GP" },
+          values: [{ path: "a.b", value: 1 }]
+        }
+      ]
+    };
+    await pipeline.sendDelta([delta], SECRET, PEER.address, PEER.port);
+    const entries = [...sourceElisionStateFor(state).sent.values()];
+    expect(entries).toHaveLength(1);
+    expect(Number.isFinite(entries[0].atMs)).toBe(true);
+
+    await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await flush();
+
+    expect(entries[0].atMs).toBe(-Infinity);
     pipeline.stop();
   });
 

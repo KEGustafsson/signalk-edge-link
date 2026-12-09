@@ -25,6 +25,7 @@ import { fleetHelloFields } from "./fleet";
 import { startRecoveryBurstIfNeeded } from "./reliability";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
+import { resetSourceElision } from "../../../codec/source-elision";
 
 /** First retry of a failed bonding initialisation; doubles up to the max. */
 const BONDING_INIT_RETRY_BASE_MS = 5000;
@@ -41,11 +42,13 @@ function resyncHelloField(ctx: ClientContext): { resync?: boolean } {
 
 /**
  * Reset the sender-side baselines a resync HELLO asks the server to drop, so
- * the deltas that follow carry absolute values for every path.
+ * the deltas that follow carry absolute values for every path and a full
+ * source object for every source, as at every other baseline reset.
  */
 function resetSendBaselines(ctx: ClientContext): void {
   resetValueDedupState(ctx.dedupState);
   resetPathThrottleState(ctx.throttleState);
+  resetSourceElision(ctx.state);
 }
 
 /**
