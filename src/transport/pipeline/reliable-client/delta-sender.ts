@@ -271,7 +271,7 @@ function recordDataSend(
   const { metrics } = metricsApi;
 
   recordSentDataPacket(ctx, packet, udpAddress, udpPort);
-  countFirstTransmission(ctx, seq, packet, false);
+  countFirstTransmission(ctx, seq, packet);
 
   // The queue entry is added before the send (see sendDelta) so a failed send
   // stays recoverable; here we only maintain depth and age-pruning.

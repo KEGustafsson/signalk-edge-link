@@ -57,16 +57,15 @@ function localSendState(ctx: ClientContext): LocalSendState {
 
 /**
  * Count a DATA packet in the outbound traffic counters the first time a send
- * of it completes, and mark it transmitted so later retransmits do not count
- * it again.
+ * of it completes, and mark it transmitted so later sends do not count it
+ * again. The queue entry is read when the send completes, not before it
+ * started, so a local retry and a NAK retransmit that overlap count the
+ * packet once. A packet already gone from the queue was acknowledged after
+ * an earlier completed send, which counted it.
  */
-export function countFirstTransmission(
-  ctx: ClientContext,
-  seq: number,
-  packet: Buffer,
-  alreadyTransmitted: boolean
-): void {
-  if (alreadyTransmitted) {
+export function countFirstTransmission(ctx: ClientContext, seq: number, packet: Buffer): void {
+  const entry = ctx.retransmitQueue.get(seq);
+  if (!entry || entry.transmitted) {
     return;
   }
   const { bandwidth } = ctx.metricsApi.metrics;

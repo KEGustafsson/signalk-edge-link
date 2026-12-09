@@ -641,6 +641,31 @@ describe("outbound traffic counters for retransmitted DATA", () => {
     pipeline.stop();
   });
 
+  test("a first send and a retransmit that overlap count the packet once", async () => {
+    // The first send is still in flight when a NAK retransmits the packet:
+    // both sends complete, and only the one that completes first counts.
+    const { pipeline, state, metrics } = makeClient();
+    let finishFirst;
+    const realSend = state.socketUdp.send.getMockImplementation();
+    state.socketUdp.send.mockImplementationOnce((buf, port, addr, cb) => {
+      finishFirst = () => realSend(buf, port, addr, cb);
+    });
+    const firstSend = sendDeltas(pipeline, 1);
+    for (let i = 0; i < 500 && !finishFirst; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(finishFirst).toEqual(expect.any(Function));
+
+    await deliver(pipeline, nak([FIRST_SEQ]));
+    expect(metrics.bandwidth.packetsOut).toBe(1);
+
+    finishFirst();
+    await firstSend;
+    expect(metrics.bandwidth.packetsOut).toBe(1);
+    expect(metrics.retransmissions).toBe(1);
+    pipeline.stop();
+  });
+
   test("a retransmit of a packet already sent does not count it again", async () => {
     const { pipeline, metrics } = makeClient();
     await sendDeltas(pipeline, 1);

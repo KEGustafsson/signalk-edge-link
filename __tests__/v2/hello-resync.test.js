@@ -186,6 +186,47 @@ describe("HELLO resync after a bonding link switch", () => {
     expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(1);
   });
 
+  test("a sentinel after a client restart is never expanded to a value from before it", async () => {
+    // A restarted client (higher epoch) has no dedup baseline, whether or not
+    // its HELLO also asks for a resync, so the session's cache must go too.
+    pair = makePair({ useValueDedup: true });
+    pair.client.stop();
+    pair.clientState.connectionEpoch = 1000;
+    pair.client = createPipelineV2Client(
+      { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() },
+      pair.clientState,
+      createMetrics()
+    );
+    await pair.client.sendHello(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+    await send(pair, 1);
+    await deliverAll(pair, PRIMARY);
+    await ackClient(pair, FIRST_SEQ);
+
+    // Restart: a new pipeline with a higher epoch and a new sequence space,
+    // on the same link, re-handshaking with resync as after a link switch.
+    pair.client.stop();
+    pair.clientState.connectionEpoch = 2000;
+    pair.clientState.options = { ...pair.clientState.options, initialSequence: 500 };
+    pair.client = createPipelineV2Client(
+      { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() },
+      pair.clientState,
+      createMetrics()
+    );
+    await pair.client.resyncAfterLinkSwitch(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+
+    // The new client sends 1 in full, then a sentinel for it; the full value
+    // is lost, so the sentinel must not expand to the old session's 1.
+    await send(pair, 1);
+    pair.wire.length = 0;
+    await send(pair, 1);
+    await deliverAll(pair, PRIMARY);
+
+    expect(sogValues(pair)).toEqual([1]);
+    expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(1);
+  });
+
   test("a copied resync HELLO does not reset the session again", async () => {
     pair = makePair();
     await pair.client.sendHello(SERVER.address, SERVER.port);

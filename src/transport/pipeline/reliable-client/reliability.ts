@@ -168,13 +168,13 @@ export function stopRecoveryBurst(ctx: ClientContext, reason?: string): void {
  */
 async function sendRetransmit(
   ctx: ClientContext,
-  rp: Pick<RetransmitPacket, "sequence" | "packet" | "transmitted">,
+  rp: Pick<RetransmitPacket, "sequence" | "packet">,
   target: { address: string; port: number }
 ): Promise<void> {
   const { metricsApi, mut } = ctx;
   const { metrics } = metricsApi;
   await udpSendAsync(ctx, rp.packet, target.address, target.port);
-  countFirstTransmission(ctx, rp.sequence, rp.packet, rp.transmitted);
+  countFirstTransmission(ctx, rp.sequence, rp.packet);
   mut.monitoringHooks?.packetCapture?.capture(rp.packet, "send", target);
   metrics.retransmissions = (metrics.retransmissions ?? 0) + 1;
   if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
@@ -215,18 +215,14 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
     }
 
     const toRetransmit = takeRetransmits(ctx, pendingSeqs);
-    for (const { sequence, packet: retransmitPacket, transmitted } of toRetransmit) {
+    for (const { sequence, packet: retransmitPacket } of toRetransmit) {
       // Check socket liveness before each async send. The socket may have been
       // closed between the previous await and this iteration.
       if (!state.socketUdp) {
         stopRecoveryBurst(ctx, "UDP socket unavailable");
         break;
       }
-      await sendRetransmit(
-        ctx,
-        { sequence, packet: retransmitPacket, transmitted },
-        mut.lastAckRinfo
-      );
+      await sendRetransmit(ctx, { sequence, packet: retransmitPacket }, mut.lastAckRinfo);
     }
     metrics.queueDepth = retransmitQueue.getSize();
     app.debug(

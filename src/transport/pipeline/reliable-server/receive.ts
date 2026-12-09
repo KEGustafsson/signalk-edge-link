@@ -148,9 +148,13 @@ function parseHelloInfo(
         // the session's sequence tracker must be too, or the new stream looks
         // like a flood of late arrivals whenever the fresh initial sequence
         // lands below the previous one (and those are correctly not
-        // re-dispatched, so the data would be silently dropped).
+        // re-dispatched, so the data would be silently dropped). A restarted
+        // client has no dedup baseline either, with or without `resync`, so a
+        // sentinel arriving before its absolute value must not expand to a
+        // value from the previous run.
         resetSessionSequence(session);
-        app.debug(`v2 peer restart detected for ${session.key}; sequence state reset`);
+        session.valueDedupState = null;
+        app.debug(`v2 peer restart detected for ${session.key}; sequence and dedup state reset`);
       } else if (resync) {
         // Same epoch, after a bonding link switch: the packets since this
         // session's last DATA went over the other link and were acknowledged
