@@ -39,6 +39,9 @@ versions, which keep working without it.
 - **A fleet join after a restart of fleet sharing gets current values.** A
   join within 3 s of the restart reused the tree walk taken before the stop
   and sent the values of paths that had changed while sharing was stopped.
+- **A fleet join served from a shared tree walk drops replaced sources.** When
+  a path's `$source` changed between the walk and the join, the join sent the
+  old source's value next to the new one, and the client kept the stale entry.
 - **A hub restart no longer silences a member's AIS uplink.** A client drops,
   without learning the vessel, fleet updates carrying a vessel and `$source` it
   uplinked itself in the last 10 minutes (`fleet.ownUplinkDrops`).

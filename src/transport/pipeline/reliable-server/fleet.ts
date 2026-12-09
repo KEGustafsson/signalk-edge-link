@@ -367,6 +367,41 @@ const SNAPSHOT_REUSE_MS = 3000;
 /** Live deltas kept after a cached snapshot before the cache is dropped. */
 const SNAPSHOT_TAIL_MAX = 5000;
 
+/**
+ * A cached walk followed by the live deltas seen since (`tail`). Walk values
+ * for a (context, path) the tail also carries are left out: the tail has a
+ * newer value, possibly from another $source, and a fresh walk would return
+ * only that path's current writer.
+ */
+function cachedSnapshot(deltas: Delta[], tail: Delta[]): Delta[] {
+  if (tail.length === 0) {
+    return deltas;
+  }
+  const updated = new Set<string>();
+  for (const delta of tail) {
+    for (const update of Array.isArray(delta.updates) ? delta.updates : []) {
+      for (const entry of Array.isArray(update?.values) ? update.values : []) {
+        if (entry && typeof entry.path === "string") {
+          updated.add(`${delta.context}\u0000${entry.path}`);
+        }
+      }
+    }
+  }
+  const kept: Delta[] = [];
+  for (const delta of deltas) {
+    const updates = delta.updates
+      .map((update) => ({
+        ...update,
+        values: update.values.filter((entry) => !updated.has(`${delta.context}\u0000${entry.path}`))
+      }))
+      .filter((update) => update.values.length > 0);
+    if (updates.length > 0) {
+      kept.push({ ...delta, updates });
+    }
+  }
+  return [...kept, ...tail];
+}
+
 function takeSnapshot(ctx: ServerContext): Delta[] {
   if (!ctx.app.signalk) {
     return [];
@@ -375,7 +410,7 @@ function takeSnapshot(ctx: ServerContext): Delta[] {
   const now = Date.now();
   const cache = fleet.snapshotCache;
   if (cache && now - cache.at < SNAPSHOT_REUSE_MS) {
-    return cache.tail.length > 0 ? [...cache.deltas, ...cache.tail] : cache.deltas;
+    return cachedSnapshot(cache.deltas, cache.tail);
   }
   try {
     const deltas = collectValuesSnapshot(ctx.app);
