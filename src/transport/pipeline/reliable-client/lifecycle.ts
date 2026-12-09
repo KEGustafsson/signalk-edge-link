@@ -238,11 +238,15 @@ export function maybeRehandshake(ctx: ClientContext): void {
 
 function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: number): void {
   const { app, state, packetBuilder, protocolVersion, connectionEpoch, mut } = ctx;
-  if (mut.helloAcknowledged || state.stopped) return;
+  // This pipeline's own flag as well as `state.stopped`: a HELLO still in
+  // flight at stop() gets here after a restart has cleared the shared flag,
+  // and must not rearm retries on the stopped pipeline.
+  const stopped = () => mut.helloAcknowledged || mut.pipelineStopped || state.stopped;
+  if (stopped()) return;
 
   mut.helloRetryTimer = setTimeout(() => {
     mut.helloRetryTimer = null;
-    if (mut.helloAcknowledged || state.stopped) return;
+    if (stopped()) return;
 
     (async () => {
       try {

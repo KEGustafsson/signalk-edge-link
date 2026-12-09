@@ -472,6 +472,24 @@ describe("F4: resync after a bonding link switch", () => {
     expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
   });
 
+  test("a HELLO that completes after a stop and restart schedules no retry", async () => {
+    const { pipeline, state, sent } = makeClient();
+    const hello = deferNextSend(state);
+    const resync = pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await until(() => hello.finish !== null);
+
+    pipeline.stop();
+    state.stopped = false; // a restart resets the shared connection flag
+    hello.finish();
+    await resync;
+    for (let i = 0; i < 6; i++) {
+      jest.advanceTimersByTime(30000);
+      await flush();
+    }
+
+    expect(helloPayloads(sent)).toHaveLength(1);
+  });
+
   test("HELLO retries keep the resync flag until the server confirms", async () => {
     const { pipeline, sent } = makeClient();
     await pipeline.sendHello(PEER.address, PEER.port, { resync: true });
