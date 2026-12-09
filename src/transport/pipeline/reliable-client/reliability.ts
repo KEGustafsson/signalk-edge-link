@@ -13,6 +13,7 @@ import type { ParsedPacket } from "../../../codec/packet-codec";
 import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
 import { udpSendAsync } from "./lifecycle";
+import type { RetransmitPacket } from "../../reliability/retransmit-queue";
 
 import { serialAhead } from "../../../foundation/serial";
 import { resetValueDedupState } from "../../../codec/value-dedup";
@@ -22,7 +23,12 @@ import { resetSourceElision } from "../../../codec/source-elision";
 /** Returns true when seq is strictly ahead of reference in uint32 sequence space. */
 export const isSeqAhead = serialAhead;
 
-/** Calculate recent packet loss ratio using the sliding loss window. */
+/**
+ * Recent loss ratio: loss samples (`true`: a sequence retransmitted for the
+ * first time, or dropped unacknowledged without a retransmit) over DATA
+ * packets sent (`false`) in the sliding window. Each lost sequence counts
+ * once, however many NAKs name it.
+ */
 export function calculatePacketLoss(ctx: ClientContext): number {
   const { lossWindow } = ctx;
   if (lossWindow.length === 0) {
@@ -30,7 +36,50 @@ export function calculatePacketLoss(ctx: ClientContext): number {
   }
   const samples = lossWindow.toArray();
   const losses = samples.filter(Boolean).length;
-  return losses / samples.length;
+  if (losses === 0) {
+    return 0;
+  }
+  const sent = samples.length - losses;
+  return sent === 0 ? 1 : Math.min(1, losses / sent);
+}
+
+/**
+ * Minimum gap between two retransmits of one sequence. The server repeats a
+ * NAK every nakTimeout and the copy just sent needs a round trip to be
+ * acknowledged, so a shorter gap spends attempts on a packet still in flight.
+ */
+export function retransmitSpacingMs(ctx: ClientContext): number {
+  return Math.max(ctx.reliability.nakTimeout, ctx.congestionControl.getAvgRTT());
+}
+
+/**
+ * Take `sequences` from the queue for retransmission (spaced per
+ * {@link retransmitSpacingMs}), count abandoned packets, and record one loss
+ * sample per sequence retransmitted for the first time. Shared by the NAK and
+ * recovery-burst paths.
+ */
+function takeRetransmits(ctx: ClientContext, sequences: number[]): RetransmitPacket[] {
+  const { metricsApi, retransmitQueue } = ctx;
+  const { metrics, recordError } = metricsApi;
+  const abandonedBefore = retransmitQueue.abandonedCount;
+  const toRetransmit = retransmitQueue.retransmit(sequences, retransmitSpacingMs(ctx));
+  const abandoned = retransmitQueue.abandonedCount - abandonedBefore;
+  if (abandoned > 0) {
+    // Unrecoverable: the receiver asked for packets we can no longer produce.
+    // Surface it — a retransmit pass that sends nothing is otherwise
+    // indistinguishable from a healthy no-op in the logs.
+    metrics.packetsAbandoned = (metrics.packetsAbandoned ?? 0) + abandoned;
+    recordError(
+      "sendFailure",
+      `Dropped ${abandoned} packet(s) after ${retransmitQueue.maxRetransmits} retransmit attempts (last seq=${retransmitQueue.lastAbandonedSeq})`
+    );
+  }
+  for (const { attempt } of toRetransmit) {
+    if (attempt === 1) {
+      ctx.lossWindow.push(true);
+    }
+  }
+  return toRetransmit;
 }
 
 function effectiveRetransmitAge(ctx: ClientContext): number {
@@ -45,7 +94,7 @@ function effectiveRetransmitAge(ctx: ClientContext): number {
     maxAge = Math.min(maxAge, Math.max(reliability.retransmitMinAge, rttBasedAge));
   }
 
-  const ackIdleMs = Date.now() - mut.lastAckAt;
+  const ackIdleMs = performance.now() - mut.lastAckAt;
   if (ackIdleMs >= reliability.ackIdleDrainAge) {
     maxAge = Math.min(maxAge, reliability.ackIdleDrainAge);
   }
@@ -56,7 +105,7 @@ function effectiveRetransmitAge(ctx: ClientContext): number {
 export function pruneRetransmitQueue(ctx: ClientContext, reason: string): void {
   const { app, metricsApi, retransmitQueue, reliability, mut } = ctx;
   const { metrics } = metricsApi;
-  const ackIdleMs = Date.now() - mut.lastAckAt;
+  const ackIdleMs = Math.round(performance.now() - mut.lastAckAt);
   if (
     reliability.forceDrainAfterAckIdle &&
     ackIdleMs >= reliability.forceDrainAfterMs &&
@@ -105,12 +154,14 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
   }
   mut.recoveryDrainInFlight = true;
   try {
-    // Pass recoveryBurstIntervalMs as minRetransmitAge so that sequences
-    // already retransmitted by a concurrent NAK handler within the same burst
-    // interval are skipped — avoids double-sending the same packet.
+    // Skip sequences retransmitted (by a NAK or an earlier tick) within the
+    // retransmit spacing, and fresh ones sent within it: neither can have
+    // been acknowledged yet.
+    const spacing = Math.max(reliability.recoveryBurstIntervalMs, retransmitSpacingMs(ctx));
     const pendingSeqs = retransmitQueue.getOldestSequences(
       reliability.recoveryBurstSize,
-      reliability.recoveryBurstIntervalMs
+      spacing,
+      spacing
     );
     if (pendingSeqs.length === 0) {
       stopRecoveryBurst(ctx);
@@ -122,7 +173,7 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
       return;
     }
 
-    const toRetransmit = retransmitQueue.retransmit(pendingSeqs);
+    const toRetransmit = takeRetransmits(ctx, pendingSeqs);
     for (const { packet: retransmitPacket } of toRetransmit) {
       // Check socket liveness before each async send. The socket may have been
       // closed between the previous await and this iteration.
@@ -136,10 +187,6 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
       if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
         mut.monitoringHooks.packetLossTracker.record(true);
       }
-    }
-    // One loss sample per burst, not per retransmitted packet — see receiveNAK.
-    if (toRetransmit.length > 0) {
-      ctx.lossWindow.push(true);
     }
     metrics.queueDepth = retransmitQueue.getSize();
     app.debug(
@@ -207,43 +254,70 @@ function recordRttSample(ctx: ClientContext, rttSample: number): void {
 }
 
 /**
+ * RTT sample for an ACK, or null when the acked packet was retransmitted
+ * (Karn's algorithm: the ACK may answer either copy) or is no longer queued.
+ * `ackDelayMs` is how long the server held the ACK; it is not network time.
+ */
+function sampleRtt(ctx: ClientContext, ackedSeq: number, ackDelayMs: number): number | null {
+  const entry = ctx.retransmitQueue.get(ackedSeq);
+  if (!entry || entry.attempts !== 0) {
+    return null;
+  }
+  // Monotonic, sub-millisecond clock — see sentAtHr in retransmit-queue.ts.
+  return Math.max(0, performance.now() - entry.sentAtHr - ackDelayMs);
+}
+
+/**
  * Handle incoming ACK packet from server. Removes acknowledged packets from
  * the retransmit queue and updates RTT / congestion / recovery state.
+ *
+ * `fromActiveLink` is false for an ACK that arrived on a bonding link other
+ * than the active one: it still acknowledges packets, but does not count as
+ * proof that the active link delivers.
  */
 export function receiveACK(
   ctx: ClientContext,
   parsed: ParsedPacket,
-  rinfo: dgram.RemoteInfo
+  rinfo: dgram.RemoteInfo,
+  fromActiveLink = true
 ): void {
-  const { app, metricsApi, packetParser, retransmitQueue, congestionControl, mut } = ctx;
+  const { app, metricsApi, packetParser, packetBuilder, retransmitQueue, congestionControl, mut } =
+    ctx;
   const { metrics, recordError } = metricsApi;
   try {
-    const ackedSeq = packetParser.parseACKPayload(parsed.payload);
+    const ack = packetParser.parseACKPayloadFull(parsed.payload);
+    const ackedSeq = ack.sequence >>> 0;
 
-    const now = Date.now();
-    let rttSample: number | null = null;
-
-    // Only sample RTT from packets that were NOT retransmitted (Karn's
-    // algorithm). A retransmitted-packet ACK is ambiguous, so skip it.
-    const entry = retransmitQueue.get(ackedSeq);
-    if (entry && entry.attempts === 0) {
-      // Monotonic, sub-millisecond clock — NOT Date.now(). See sentAtHr in
-      // retransmit-queue.ts: whole-millisecond samples on a stable link are
-      // all the same integer, so their variance is exactly 0 and jitter can
-      // only ever be reported as 0 ms.
-      rttSample = Math.max(0, performance.now() - entry.sentAtHr);
+    // A cumulative ACK beyond the last sequence this client built (a replayed
+    // ACK from an earlier session, or a confused peer) would empty the queue
+    // and pin lastAckedSeq ahead of the stream, so every genuine ACK after it
+    // reads as stale until restart.
+    const lastSentSeq = (packetBuilder.getCurrentSequence() - 1) >>> 0;
+    if (isSeqAhead(ackedSeq, lastSentSeq)) {
+      metrics.outOfRangeAcks = (metrics.outOfRangeAcks ?? 0) + 1;
+      app.debug(`Ignored ACK seq=${ackedSeq}: ahead of last sent seq=${lastSentSeq}`);
+      return;
     }
 
+    const now = performance.now();
+    const rttSample = sampleRtt(ctx, ackedSeq, ack.ackDelayMs ?? 0);
     if (rttSample !== null) {
       recordRttSample(ctx, rttSample);
     }
 
     const removed = retransmitQueue.acknowledgeRange(mut.lastAckedSeq, ackedSeq);
-    if (mut.lastAckedSeq === null || isSeqAhead(ackedSeq, mut.lastAckedSeq)) {
-      mut.lastAckedSeq = ackedSeq >>> 0;
+    const advanced = mut.lastAckedSeq === null || isSeqAhead(ackedSeq, mut.lastAckedSeq);
+    if (advanced) {
+      mut.lastAckedSeq = ackedSeq;
     }
     const ackGapMs = now - mut.lastAckAt;
-    mut.lastAckAt = now;
+    // Liveness needs an ACK on the active link that moves the cumulative
+    // point or covers everything sent. The server re-sends its last ACK on a
+    // timer, and the session behind a standby link keeps ACKing after a
+    // failover; neither shows the active link delivering DATA.
+    if (fromActiveLink && (advanced || ackedSeq === lastSentSeq)) {
+      mut.lastAckAt = now;
+    }
     mut.lastAckRinfo = rinfo ? { address: rinfo.address, port: rinfo.port } : mut.lastAckRinfo;
 
     // Update congestion control. Only feed RTT when we have a fresh sample;
@@ -284,19 +358,7 @@ export async function receiveNAK(
 
     app.debug(`NAK received: missing=${missingSeqs.join(", ")}`);
 
-    const abandonedBefore = retransmitQueue.abandonedCount;
-    const toRetransmit = retransmitQueue.retransmit(missingSeqs);
-    const abandoned = retransmitQueue.abandonedCount - abandonedBefore;
-    if (abandoned > 0) {
-      // Unrecoverable: the receiver asked for packets we can no longer produce.
-      // Surface it — a NAK that retransmits nothing is otherwise indistinguishable
-      // from a healthy no-op in the logs.
-      metrics.packetsAbandoned = (metrics.packetsAbandoned ?? 0) + abandoned;
-      recordError(
-        "sendFailure",
-        `Dropped ${abandoned} packet(s) after ${retransmitQueue.maxRetransmits} retransmit attempts (last seq=${retransmitQueue.lastAbandonedSeq})`
-      );
-    }
+    const toRetransmit = takeRetransmits(ctx, missingSeqs);
 
     for (const { sequence, packet: retransmitPacket, attempt } of toRetransmit) {
       app.debug(`Retransmitting seq=${sequence}, attempt=${attempt}`);
@@ -309,16 +371,6 @@ export async function receiveNAK(
       if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
         mut.monitoringHooks.packetLossTracker.record(true);
       }
-    }
-
-    // Record ONE loss sample per NAK event, not one per retransmitted packet.
-    // lossWindow holds 50 slots and receives a `false` per sent packet, so
-    // pushing per-packet let a single burst of >=50 retransmits (1% real loss
-    // over a few thousand packets) fill the window and report 100% loss. The
-    // congestion controller then walked the delta timer to its 5s ceiling and
-    // needed minutes to recover.
-    if (toRetransmit.length > 0) {
-      ctx.lossWindow.push(true);
     }
 
     app.debug(`Retransmitted ${toRetransmit.length} packets`);

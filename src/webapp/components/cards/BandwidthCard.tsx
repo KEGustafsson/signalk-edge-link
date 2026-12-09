@@ -3,19 +3,27 @@ import { MetricsData } from "../../types";
 import { formatBytes } from "../../utils";
 import { Card, BwStat } from "./shared";
 
-const INTERVAL_S = 15;
+// Server-side spacing of history points (BANDWIDTH_HISTORY_INTERVAL_MS in
+// src/foundation/constants.ts). Only a fallback for points without timestamps.
+const HISTORY_INTERVAL_S = 5;
+
+type HistoryPoint = { rateOut: number; rateIn: number; timestamp?: number };
+
+/** Seconds covered by the history, from the points' own timestamps. */
+export function historySpanSeconds(history: HistoryPoint[]): number {
+  const first = history[0]?.timestamp;
+  const last = history[history.length - 1]?.timestamp;
+  if (Number.isFinite(first) && Number.isFinite(last) && (last as number) >= (first as number)) {
+    return Math.round(((last as number) - (first as number)) / 1000);
+  }
+  return Math.max(0, history.length - 1) * HISTORY_INTERVAL_S;
+}
 
 interface Props {
   metrics: MetricsData | null;
 }
 
-function SparklineChart({
-  history,
-  isClient
-}: {
-  history: Array<{ rateOut: number; rateIn: number }>;
-  isClient: boolean;
-}) {
+function SparklineChart({ history, isClient }: { history: HistoryPoint[]; isClient: boolean }) {
   if (history.length < 2) {
     return (
       <div className="bandwidth-chart-placeholder">
@@ -36,7 +44,7 @@ function SparklineChart({
 
   return (
     <div className="bandwidth-chart">
-      <h5>Rate History (Last {history.length * INTERVAL_S}s)</h5>
+      <h5>Rate History (Last {historySpanSeconds(history)}s)</h5>
       <div className="chart-container">
         <svg viewBox={`0 0 ${width} ${height}`} className="sparkline" preserveAspectRatio="none">
           <polyline fill="none" stroke="var(--primary-color)" strokeWidth="1.5" points={points} />

@@ -780,7 +780,7 @@ describe("RetransmitQueue", () => {
 
         // Every entry is in the same wall-clock millisecond by construction,
         // so the premise cannot silently stop holding.
-        const stamps = new Set(entries.map((e) => e.originalTimestamp));
+        const stamps = new Set(entries.map((e) => e.timestamp));
         expect(stamps.size).toBe(1);
 
         // performance.now() is deliberately NOT frozen: it is the clock under

@@ -137,7 +137,7 @@ describe("CongestionControl", () => {
 
     test("returns true when adjust interval has elapsed", () => {
       // Set lastAdjustment to past
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       cc.updateMetrics({ rtt: 100, packetLoss: 0.01 });
       expect(cc.shouldAdjust()).toBe(true);
     });
@@ -146,11 +146,11 @@ describe("CongestionControl", () => {
   describe("adjust - AIMD Algorithm", () => {
     beforeEach(() => {
       // Force adjustment to be due by setting lastAdjustment to past
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
     });
 
     test("returns current timer when adjustment not due", () => {
-      cc.lastAdjustment = Date.now(); // reset to now
+      cc.lastAdjustment = performance.now(); // reset to now
       const result = cc.adjust();
       expect(result).toBe(1000);
     });
@@ -190,7 +190,7 @@ describe("CongestionControl", () => {
         initialDeltaTimer: 110,
         minDeltaTimer: 100
       });
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       cc.updateMetrics({ rtt: 10, packetLoss: 0 });
       const result = cc.adjust();
       expect(result).toBeGreaterThanOrEqual(100);
@@ -202,7 +202,7 @@ describe("CongestionControl", () => {
         initialDeltaTimer: 4900,
         maxDeltaTimer: 5000
       });
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       cc.updateMetrics({ rtt: 500, packetLoss: 0.2 });
       const result = cc.adjust();
       expect(result).toBeLessThanOrEqual(5000);
@@ -223,7 +223,7 @@ describe("CongestionControl", () => {
         nominalDeltaTimer: 1000,
         maxAdjustment: 0.1 // 10%
       });
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       cc.updateMetrics({ rtt: 10, packetLoss: 0 });
       const result = cc.adjust();
       // Desired: 1200 * 0.95 = 1140, change = -60
@@ -239,7 +239,7 @@ describe("CongestionControl", () => {
     });
 
     test("updates lastAdjustment timestamp after adjust", () => {
-      const before = Date.now();
+      const before = performance.now();
       cc.updateMetrics({ rtt: 50, packetLoss: 0.005 });
       cc.adjust();
       expect(cc.lastAdjustment).toBeGreaterThanOrEqual(before);
@@ -248,7 +248,7 @@ describe("CongestionControl", () => {
     test("successive additive increases keep decreasing timer", () => {
       const timers = [1000];
       for (let i = 0; i < 5; i++) {
-        cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+        cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
         cc.updateMetrics({ rtt: 50, packetLoss: 0.005 });
         const result = cc.adjust();
         timers.push(result);
@@ -267,7 +267,7 @@ describe("CongestionControl", () => {
 
       // Reset and do an increase step
       const cc2 = new CongestionControl({ enabled: true, initialDeltaTimer: 1000 });
-      cc2.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc2.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       cc2.updateMetrics({ rtt: 500, packetLoss: 0.1 });
       const increased = cc2.adjust();
       const increaseAmount = increased - 1000;
@@ -288,7 +288,7 @@ describe("CongestionControl", () => {
         initialDeltaTimer: 1200,
         nominalDeltaTimer: 1000
       });
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       cc.updateMetrics({ rtt: 50, packetLoss: 0.005 });
       cc.adjust();
       expect(cc.getCurrentDeltaTimer()).toBeLessThan(1200);
@@ -316,7 +316,7 @@ describe("CongestionControl", () => {
 
     test("adjust returns current timer in manual mode", () => {
       cc.setManualDeltaTimer(500);
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       expect(cc.adjust()).toBe(500);
     });
 
@@ -329,7 +329,7 @@ describe("CongestionControl", () => {
 
     test("enableAutoMode resets lastAdjustment to prevent immediate adjustment", () => {
       cc.setManualDeltaTimer(500);
-      cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       cc.enableAutoMode();
       expect(cc.shouldAdjust()).toBe(false);
     });

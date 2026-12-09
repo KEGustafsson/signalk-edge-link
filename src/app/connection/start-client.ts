@@ -123,12 +123,27 @@ interface ReliableClient {
   startCongestionControl: () => void;
   startHeartbeat: (addr: string, port: number, opts: { heartbeatInterval?: number }) => unknown;
   sendHello: (addr: string, port: number) => Promise<void>;
+  resyncAfterLinkSwitch?: (addr: string, port: number) => Promise<void>;
   handleControlPacket: (msg: Buffer, rinfo: dgram.RemoteInfo) => Promise<void>;
   initBonding: (cfg: unknown) => Promise<void>;
+  retryBondingInit?: (cfg: Record<string, unknown>, onReady: () => void) => void;
   getBondingManager?: () => {
     onFailover: (h: (from: string, to: string) => void) => void;
     onFailback: (h: (from: string, to: string) => void) => void;
   } | null;
+}
+
+/**
+ * HELLO after the send path moved to another source port (bonding link
+ * switch, or bonding coming up late). The resync variant also restarts the
+ * value-dedup baseline the server session behind the new port lacks.
+ */
+function sendLinkChangeHello(ctx: ConnectionContext, v2: ReliableClient): Promise<void> {
+  const { options } = ctx;
+  const address = options.udpAddress ?? "";
+  return typeof v2.resyncAfterLinkSwitch === "function"
+    ? v2.resyncAfterLinkSwitch(address, options.udpPort)
+    : v2.sendHello(address, options.udpPort);
 }
 
 /** Initialize connection bonding when configured. */
@@ -153,8 +168,20 @@ async function initBonding(ctx: ConnectionContext, v2: ReliableClient): Promise<
     app.debug(`[${instanceId}] [Bonding] Connection bonding initialized`);
   } catch (err: unknown) {
     app.error(
-      `[${instanceId}] [Bonding] Failed to initialize: ${err instanceof Error ? err.message : String(err)}`
+      `[${instanceId}] [Bonding] Failed to initialize, retrying with backoff: ${err instanceof Error ? err.message : String(err)}`
     );
+    // An interface without its address yet (modem still dialling) fails the
+    // bind. Without a retry the client ran single-link for the whole session.
+    v2.retryBondingInit?.(bondCfg, () => {
+      if (ctx.lifecycle.isShuttingDown()) return;
+      app.debug(`[${instanceId}] [Bonding] Connection bonding initialized after retry`);
+      registerBondingHandshakeHooks(ctx, v2);
+      sendLinkChangeHello(ctx, v2).catch((helloErr: unknown) => {
+        app.error(
+          `[${instanceId}] [Bonding] HELLO after late bonding start failed: ${helloErr instanceof Error ? helloErr.message : String(helloErr)}`
+        );
+      });
+    });
   }
 }
 
@@ -168,13 +195,13 @@ async function initBonding(ctx: ConnectionContext, v2: ReliableClient): Promise<
  * unidentified, silently dropping client telemetry.
  */
 function registerBondingHandshakeHooks(ctx: ConnectionContext, v2: ReliableClient): void {
-  const { app, instanceId, options, lifecycle } = ctx;
+  const { app, instanceId, lifecycle } = ctx;
   const manager = typeof v2.getBondingManager === "function" ? v2.getBondingManager() : null;
   if (!manager) return;
 
   const reHello = (reason: string, to: string) => {
     if (lifecycle?.isShuttingDown?.()) return;
-    v2.sendHello(options.udpAddress ?? "", options.udpPort)
+    sendLinkChangeHello(ctx, v2)
       .then(() => {
         app.debug(`[${instanceId}] [Bonding] re-sent HELLO after ${reason} to ${to}`);
       })
@@ -325,9 +352,10 @@ export async function startClient(ctx: ConnectionContext): Promise<void> {
   // pipeline, heartbeat, HELLO, source snapshot, and config watchers below
   // have all initialized. Setting it now would let processDelta() send deltas
   // before the pipeline is actually ready. start() sets readyToSend together
-  // with the Ready transition once startClient() returns. The socket itself is
-  // up, so the status bar can already show "Connected".
-  ctx.setStatus("Connected", true);
+  // with the Ready transition once startClient() returns. v1 has no server
+  // feedback; the reliable pipeline replaces "Waiting for server" once the
+  // handshake is confirmed (see publishLinkStatus).
+  ctx.setStatus((options.protocolVersion ?? 0) >= 2 ? "Waiting for server" : "Connected", true);
   state.socketUdp.on("error", ctx.handleClientSocketError);
   services.scheduleDeltaTimer();
 

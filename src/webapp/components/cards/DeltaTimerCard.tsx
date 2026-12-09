@@ -1,24 +1,36 @@
 import React, { useState, useEffect } from "react";
-import { DeltaTimerConfig } from "../../types";
+import { ConfigLoadState, DeltaTimerConfig } from "../../types";
 import { configPath, DELTA_TIMER_MIN, DELTA_TIMER_MAX } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked } from "./shared";
 
 interface Props {
   connId: string;
   config: DeltaTimerConfig | null;
   onNotify: (msg: string, type: string) => void;
   onSaved: (cfg: DeltaTimerConfig) => void;
+  /** Omitted when the caller does not track loading (Save is then always enabled). */
+  loadState?: ConfigLoadState;
+  onRetryLoad?: () => void;
 }
 
-export function DeltaTimerCard({ connId, config, onNotify, onSaved }: Props) {
-  const [value, setValue] = useState<number>(config?.deltaTimer ?? 1000);
+export function DeltaTimerCard({
+  connId,
+  config,
+  onNotify,
+  onSaved,
+  loadState,
+  onRetryLoad
+}: Props) {
+  const [value, setValue] = useState<number>(
+    typeof config?.deltaTimer === "number" ? config.deltaTimer : 1000
+  );
   const { request, authMessage } = useApi();
 
   useEffect(() => {
     // Reset on a null config too. Retaining the previous value would show one
     // connection's setting under another's tab and save it there.
-    setValue(config ? config.deltaTimer : 1000);
+    setValue(typeof config?.deltaTimer === "number" ? config.deltaTimer : 1000);
   }, [config]);
 
   const handleSave = async () => {
@@ -60,6 +72,7 @@ export function DeltaTimerCard({ connId, config, onNotify, onSaved }: Props) {
       title="Delta Timer Configuration"
       subtitle="Controls how often deltas are collected and sent (in milliseconds)"
     >
+      <ConfigLoadNotice file="delta_timer.json" state={loadState} onRetry={onRetryLoad} />
       <div className="form-group">
         <label htmlFor="deltaTimer">Delta Timer (ms):</label>
         <input
@@ -77,7 +90,7 @@ export function DeltaTimerCard({ connId, config, onNotify, onSaved }: Props) {
           Higher values = better compression ratio, lower bandwidth usage
         </small>
       </div>
-      <button className="btn btn-primary" onClick={handleSave}>
+      <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Delta Timer
       </button>
     </Card>

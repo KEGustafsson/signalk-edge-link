@@ -533,7 +533,7 @@ Failover from primary to backup triggers when ANY condition is met:
 
 ### Failback Conditions
 
-Failback from backup to primary requires ALL conditions:
+Failback from backup to primary happens immediately when the backup is DOWN and the primary is not. Otherwise it requires ALL conditions:
 
 - At least 30,000 ms since failover (prevents oscillation)
 - Primary RTT < 400 ms (threshold × 0.8 hysteresis)

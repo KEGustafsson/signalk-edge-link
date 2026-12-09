@@ -1,4 +1,7 @@
 module.exports = {
+  // Stop the config search here; a parent directory (e.g. a checkout holding
+  // this one as a worktree) must not add its rules or dot-folder ignores.
+  root: true,
   env: {
     browser: true,
     es2021: true,
@@ -71,6 +74,17 @@ module.exports = {
         "no-useless-catch": "warn",
         "no-inner-declarations": "warn",
         "no-constant-condition": "warn"
+      }
+    },
+    // ── React hooks (web UI) ────────────────────────────────────────────────
+    // Only the two classic rules; the plugin's React Compiler rules target
+    // code written for the compiler, which this bundle does not use.
+    {
+      files: ["src/webapp/**/*.{ts,tsx}"],
+      plugins: ["react-hooks"],
+      rules: {
+        "react-hooks/rules-of-hooks": "error",
+        "react-hooks/exhaustive-deps": "error"
       }
     },
     // ── Layer guardrails ────────────────────────────────────────────────────

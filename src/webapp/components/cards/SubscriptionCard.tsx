@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { SubscriptionConfig } from "../../types";
+import { ConfigLoadState, SubscriptionConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked } from "./shared";
 
 const DEBOUNCE_MS = 300;
 
@@ -11,6 +11,9 @@ interface Props {
   config: SubscriptionConfig | null;
   onNotify: (msg: string, type: string) => void;
   onSaved: (cfg: SubscriptionConfig) => void;
+  /** Omitted when the caller does not track loading (Save is then always enabled). */
+  loadState?: ConfigLoadState;
+  onRetryLoad?: () => void;
 }
 
 function buildJson(
@@ -44,7 +47,64 @@ function buildJson(
   return cfg;
 }
 
-export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
+interface ParsedSubscription {
+  context: string | null;
+  paths: string[] | null;
+  preserved: Map<string, Record<string, unknown>> | null;
+  meta: { enabled: boolean; intervalSec: number; pathsRegex: string; maxPerPacket: number };
+}
+
+/** Parse the JSON editor text. Throws with an operator-facing message. */
+function parseSubscriptionText(text: string): ParsedSubscription {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err: unknown) {
+    throw new Error(`JSON editor: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("JSON editor: the configuration must be a JSON object");
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.subscribe !== undefined && !Array.isArray(obj.subscribe)) {
+    throw new Error('JSON editor: "subscribe" must be an array');
+  }
+  let paths: string[] | null = null;
+  let preserved: Map<string, Record<string, unknown>> | null = null;
+  if (Array.isArray(obj.subscribe)) {
+    // Hand-written per-path options become the new preserved set.
+    preserved = new Map();
+    paths = [];
+    for (const entry of obj.subscribe as Array<Record<string, unknown> | null>) {
+      const path = entry && typeof entry.path === "string" ? entry.path : "";
+      paths.push(path);
+      if (!entry || !path) continue;
+      const { path: _path, ...rest } = entry;
+      if (Object.keys(rest).length > 0) preserved.set(path, rest);
+    }
+  }
+  const meta = (obj.meta ?? {}) as Record<string, unknown>;
+  return {
+    context: typeof obj.context === "string" && obj.context ? obj.context : null,
+    paths,
+    preserved,
+    meta: {
+      enabled: meta.enabled === true,
+      intervalSec: typeof meta.intervalSec === "number" ? meta.intervalSec : 300,
+      pathsRegex: typeof meta.includePathsMatching === "string" ? meta.includePathsMatching : "",
+      maxPerPacket: typeof meta.maxPathsPerPacket === "number" ? meta.maxPathsPerPacket : 500
+    }
+  };
+}
+
+export function SubscriptionCard({
+  connId,
+  config,
+  onNotify,
+  onSaved,
+  loadState,
+  onRetryLoad
+}: Props) {
   const [context, setContext] = useState(config?.context ?? "*");
   const [paths, setPaths] = useState<string[]>(config?.subscribe?.map((s) => s.path) ?? []);
   const [metaEnabled, setMetaEnabled] = useState(config?.meta?.enabled ?? false);
@@ -59,6 +119,7 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
   // True while the last state change originated from the raw JSON textarea, so
   // the serializing effect below does not overwrite what the operator is typing.
   const editingJsonRef = useRef(false);
+  const [jsonError, setJsonError] = useState<string | null>(null);
   const { request, authMessage } = useApi();
 
   useEffect(() => {
@@ -114,50 +175,74 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
     setMetaMaxPerPacket(config.meta?.maxPathsPerPacket ?? 500);
   }, [config]);
 
-  const handleJsonChange = useCallback((text: string) => {
-    setJsonText(text);
-    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
-    syncTimeoutRef.current = setTimeout(() => {
-      try {
-        const parsed = JSON.parse(text);
-        editingJsonRef.current = true;
-        if (Array.isArray(parsed.subscribe)) {
-          // Hand-written per-path options become the new preserved set.
-          const next = new Map<string, Record<string, unknown>>();
-          for (const entry of parsed.subscribe) {
-            if (!entry || typeof entry.path !== "string") continue;
-            const { path: _path, ...rest } = entry as Record<string, unknown> & { path: string };
-            if (Object.keys(rest).length > 0) next.set(entry.path, rest);
-          }
-          preservedOptionsRef.current = next;
-        }
-        if (parsed.context) setContext(parsed.context);
-        if (Array.isArray(parsed.subscribe))
-          setPaths(parsed.subscribe.map((s: { path?: string }) => s.path ?? ""));
-        if (parsed.meta?.enabled) {
-          setMetaEnabled(true);
-          setMetaIntervalSec(parsed.meta.intervalSec ?? 300);
-          setMetaPathsRegex(parsed.meta.includePathsMatching ?? "");
-          setMetaMaxPerPacket(parsed.meta.maxPathsPerPacket ?? 500);
-        } else {
-          setMetaEnabled(false);
-        }
-      } catch {
-        // invalid JSON — ignore, user is still typing
-      }
-    }, DEBOUNCE_MS);
+  // Push parsed editor text into the form fields. Leaves fields the text does
+  // not mention unchanged, as the debounced sync always has.
+  const applyParsed = useCallback((p: ParsedSubscription) => {
+    editingJsonRef.current = true;
+    if (p.preserved) preservedOptionsRef.current = p.preserved;
+    if (p.context) setContext(p.context);
+    if (p.paths) setPaths(p.paths);
+    setMetaEnabled(p.meta.enabled);
+    if (p.meta.enabled) {
+      setMetaIntervalSec(p.meta.intervalSec);
+      setMetaPathsRegex(p.meta.pathsRegex);
+      setMetaMaxPerPacket(p.meta.maxPerPacket);
+    }
   }, []);
 
+  const handleJsonChange = useCallback(
+    (text: string) => {
+      setJsonText(text);
+      setJsonError(null);
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      syncTimeoutRef.current = setTimeout(() => {
+        syncTimeoutRef.current = null;
+        try {
+          applyParsed(parseSubscriptionText(text));
+        } catch {
+          // invalid JSON — ignore, user is still typing
+        }
+      }, DEBOUNCE_MS);
+    },
+    [applyParsed]
+  );
+
   const handleSave = async () => {
+    // The textarea is never older than the form fields (field edits are
+    // serialized into it on every change), but it can be newer: a Save inside
+    // the debounce window, or with text that does not parse, used to post the
+    // previous fields and report success.
+    if (syncTimeoutRef.current) {
+      clearTimeout(syncTimeoutRef.current);
+      syncTimeoutRef.current = null;
+    }
+    let parsedText: ParsedSubscription;
+    try {
+      parsedText = parseSubscriptionText(jsonText);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      setJsonError(`${message}. Fix the JSON before saving; nothing was saved.`);
+      onNotify(`Error saving subscription: ${message}`, "error");
+      return;
+    }
+    setJsonError(null);
+    applyParsed(parsedText);
+    const saveContext = parsedText.context ?? context;
+    const savePaths = parsedText.paths ?? paths;
+    const savePreserved = parsedText.preserved ?? preservedOptionsRef.current;
+    const metaEnabled = parsedText.meta.enabled;
+    const metaIntervalSec = metaEnabled ? parsedText.meta.intervalSec : 300;
+    const metaPathsRegex = metaEnabled ? parsedText.meta.pathsRegex : "";
+    const metaMaxPerPacket = metaEnabled ? parsedText.meta.maxPerPacket : 500;
     try {
       const cfg = buildJson(
-        context,
-        paths,
+        saveContext,
+        savePaths,
         metaEnabled,
         metaIntervalSec,
         metaPathsRegex,
         metaMaxPerPacket,
-        preservedOptionsRef.current
+        savePreserved
       );
       if (!cfg.context) throw new Error("Context is required");
       if (!Array.isArray(cfg.subscribe)) throw new Error("Subscribe array is required");
@@ -217,6 +302,7 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
       title="Subscription Configuration"
       subtitle="Define which SignalK data paths to subscribe to"
     >
+      <ConfigLoadNotice file="subscription.json" state={loadState} onRetry={onRetryLoad} />
       <div className="form-group">
         <label htmlFor="context">Context:</label>
         <input
@@ -239,6 +325,7 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
               <input
                 type="text"
                 className="path-input"
+                aria-label={`Subscription path ${i + 1}`}
                 value={p}
                 placeholder="navigation.position"
                 onChange={(e) => {
@@ -250,6 +337,7 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
               <button
                 type="button"
                 className="btn btn-danger"
+                aria-label={p ? `Remove path ${p}` : `Remove empty path ${i + 1}`}
                 onClick={() => setPaths(paths.filter((_, j) => j !== i))}
               >
                 Remove
@@ -334,11 +422,18 @@ export function SubscriptionCard({ connId, config, onNotify, onSaved }: Props) {
           placeholder='{"context": "*", "subscribe": [{"path": "*"}]}'
           value={jsonText}
           onChange={(e) => handleJsonChange(e.target.value)}
+          aria-invalid={jsonError ? true : undefined}
+          aria-describedby={jsonError ? "subscriptionJsonError" : undefined}
         />
+        {jsonError && (
+          <span id="subscriptionJsonError" className="inline-error" role="alert">
+            {jsonError}
+          </span>
+        )}
         <small className="help-text">Advanced: Edit the raw JSON configuration</small>
       </div>
 
-      <button className="btn btn-primary" onClick={handleSave}>
+      <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Subscription
       </button>
     </Card>

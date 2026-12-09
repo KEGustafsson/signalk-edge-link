@@ -110,6 +110,8 @@ Under `reliability` on a client connection. `retransmitMinAge` must be ≤ `retr
 | `recoveryBurstIntervalMs` | number  | `200`    | 50–5000 ms     | Time between recovery bursts.                                                                                                                               |
 | `recoveryAckGapMs`        | number  | `4000`   | 500–120000 ms  | ACK silence needed before recovery bursts start.                                                                                                            |
 
+Two retransmits of one packet are at least the larger of `nakTimeout` (default 100 ms) and the smoothed RTT apart; a NAK or recovery-burst tick inside that gap does not spend one of the `maxRetransmits` attempts. With packets outstanding and no ACK for `recoveryAckGapMs`, the 1 s metrics tick reports full loss to congestion control, so the delta timer backs off during an outage.
+
 ---
 
 ## Congestion Control (Client, Advanced/v3 Only)
