@@ -335,6 +335,25 @@ describe("F26(c): liveness only from the active link", () => {
     pipeline.stop();
   });
 
+  test("a standby ACK covering everything sent ends the wait", async () => {
+    // Otherwise the next packet after a quiet spell inherits the old start of
+    // the wait and reads as "No response" at once.
+    const { pipeline, app } = await bondedClient();
+    await sendDeltas(pipeline, 1);
+    await onLink(pipeline, "backup", ack(FIRST_SEQ));
+    expect(pipeline.getRetransmitQueue().getSize()).toBe(0);
+
+    mono += 20000;
+    await sendDeltas(pipeline, 1);
+    tick(pipeline);
+
+    expect(app.setPluginStatus).not.toHaveBeenCalledWith(
+      expect.stringContaining("No response"),
+      false
+    );
+    pipeline.stop();
+  });
+
   test("a repeated ACK with packets outstanding does not refresh liveness", async () => {
     const { pipeline, metrics } = makeClient();
     await sendDeltas(pipeline, 2);
@@ -435,6 +454,24 @@ describe("F4: resync after a bonding link switch", () => {
     pipeline.stop();
   });
 
+  test("a link switch whose HELLO completes after a stop and restart starts no recovery", async () => {
+    const { pipeline, state, sent } = makeClient();
+    await sendDeltas(pipeline, 1);
+    const hello = deferNextSend(state);
+    const resync = pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await until(() => hello.finish !== null);
+
+    pipeline.stop();
+    state.stopped = false; // a restart resets the shared connection flag
+    hello.finish();
+    await resync;
+    mono += 1000;
+    jest.advanceTimersByTime(1000);
+    await flush();
+
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
+  });
+
   test("HELLO retries keep the resync flag until the server confirms", async () => {
     const { pipeline, sent } = makeClient();
     await pipeline.sendHello(PEER.address, PEER.port, { resync: true });
@@ -521,6 +558,119 @@ function failNextSend(state, times = 1) {
     });
   }
 }
+
+/** Hold the next socket send until the returned function is called. */
+function deferNextSend(state) {
+  const realSend = state.socketUdp.send.getMockImplementation();
+  const held = { finish: null };
+  state.socketUdp.send.mockImplementationOnce((buf, port, addr, cb) => {
+    held.finish = () => realSend(buf, port, addr, cb);
+  });
+  return held;
+}
+
+async function until(predicate) {
+  for (let i = 0; i < 500 && !predicate(); i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  expect(predicate()).toBe(true);
+}
+
+describe("first sends in sequence order", () => {
+  test("a later DATA packet waits while an earlier first send is still in flight", async () => {
+    // The independent telemetry sender, or a second batch, must not reach the
+    // server before an earlier packet whose send is still awaited: in a fresh
+    // session it would set the baseline and its ACK would drop the earlier one.
+    const { pipeline, state, sent } = makeClient();
+    const first = deferNextSend(state);
+    const a = sendDeltas(pipeline, 1);
+    await until(() => first.finish !== null);
+    const b = sendDeltas(pipeline, 1);
+    // B is built and queued; it must not reach the socket before A completes.
+    await until(() => pipeline.getRetransmitQueue().getSize() === 2);
+    await flush();
+    expect(dataSequences(sent)).toEqual([]);
+
+    first.finish();
+    await a;
+    await b;
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+    pipeline.stop();
+  });
+
+  test("a recovery burst does not send a packet ahead of an earlier unsent one", async () => {
+    // Seq 100 and 101 both wait after failed first sends. A burst tries 100
+    // and that send fails too; a second link switch within 100's retransmit
+    // spacing then starts a burst that skips 100 and finds 101 old enough. It
+    // must not send 101 first: 101 could set the receiver's baseline and its
+    // ACK remove 100 undelivered.
+    const { pipeline, state, sent } = makeClient();
+    failNextSend(state);
+    await sendDeltas(pipeline, 1); // seq 100 fails and waits
+    mono += 100;
+    failNextSend(state);
+    await sendDeltas(pipeline, 1); // seq 100 fails again; seq 101 waits behind it
+
+    await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await flush();
+    failNextSend(state);
+    mono += 150;
+    jest.advanceTimersByTime(200); // the burst's retransmit of seq 100 fails
+    await flush();
+    const entry100 = pipeline.getRetransmitQueue().get(FIRST_SEQ);
+    expect(entry100.attempts).toBe(1);
+    expect(entry100.transmitted).toBe(false);
+
+    mono += 100; // still within seq 100's retransmit spacing
+    await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await flush();
+    expect(dataSequences(sent)).toEqual([]);
+
+    mono += 1000;
+    jest.advanceTimersByTime(1000);
+    await flush();
+    const order = dataSequences(sent);
+    expect(order[0]).toBe(FIRST_SEQ);
+    expect(order).toContain(FIRST_SEQ + 1);
+    pipeline.stop();
+  });
+
+  test("a local retry that completes after its entry left the queue still counts once", async () => {
+    const { pipeline, state, sent, metrics } = makeClient();
+    failNextSend(state);
+    await sendDeltas(pipeline, 1);
+    const retry = deferNextSend(state);
+    jest.advanceTimersByTime(1000); // the local retry starts and is held
+    await until(() => retry.finish !== null);
+
+    pipeline.getRetransmitQueue().acknowledge(FIRST_SEQ); // gone while in flight
+    retry.finish();
+    await flush();
+
+    expect(metrics.bandwidth.packetsOut).toBe(1);
+    expect(metrics.bandwidth.bytesOut).toBe(sent[0].length);
+    pipeline.stop();
+  });
+
+  test("a NAK retransmit that completes after NAKs abandoned its entry still counts once", async () => {
+    const { pipeline, state, sent, metrics } = makeClient({ reliability: { maxRetransmits: 1 } });
+    failNextSend(state);
+    await sendDeltas(pipeline, 1); // the first send fails
+    const retransmit = deferNextSend(state);
+    const firstNak = deliver(pipeline, nak([FIRST_SEQ])); // its only attempt, in flight
+    await until(() => retransmit.finish !== null);
+
+    mono += 500; // past the retransmit spacing: the next NAK abandons the entry
+    await deliver(pipeline, nak([FIRST_SEQ]));
+    expect(pipeline.getRetransmitQueue().get(FIRST_SEQ)).toBeUndefined();
+
+    retransmit.finish();
+    await firstNak;
+    expect(metrics.bandwidth.packetsOut).toBe(1);
+    expect(metrics.bandwidth.bytesOut).toBe(sent[0].length);
+    pipeline.stop();
+  });
+});
 
 describe("recovery burst with packets still too recent to retransmit", () => {
   test("keeps its timer and retransmits the packet once it is old enough", async () => {

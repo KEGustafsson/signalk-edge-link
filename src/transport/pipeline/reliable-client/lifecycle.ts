@@ -307,7 +307,9 @@ export async function resyncAfterLinkSwitch(
   udpPort: number
 ): Promise<void> {
   await sendHello(ctx, udpAddress, udpPort, { resync: true });
-  if (ctx.state.stopped) return;
+  // The pipeline's own flag too: a restart of the connection while the HELLO
+  // was in flight clears the shared state.stopped.
+  if (ctx.state.stopped || ctx.mut.pipelineStopped) return;
   startRecoveryBurstIfNeeded(ctx, Infinity, { address: udpAddress, port: udpPort });
 }
 

@@ -19,7 +19,7 @@ import { serialAhead } from "../../../foundation/serial";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { resetSourceElision } from "../../../codec/source-elision";
-import { countFirstTransmission } from "./local-send";
+import { countFirstTransmission, resumeFirstSends, retransmitAllowed } from "./local-send";
 
 /** Returns true when seq is strictly ahead of reference in uint32 sequence space. */
 export const isSeqAhead = serialAhead;
@@ -54,13 +54,16 @@ export function retransmitSpacingMs(ctx: ClientContext): number {
 /**
  * Take `sequences` from the queue for retransmission (spaced per
  * {@link retransmitSpacingMs}) and count abandoned packets. Shared by the NAK
- * and recovery-burst paths.
+ * and recovery-burst paths. A sequence after one whose first send has not
+ * completed is left alone, so a retransmit never sends a later packet first
+ * (see local-send); it spends no attempt.
  */
 function takeRetransmits(ctx: ClientContext, sequences: number[]): RetransmitPacket[] {
   const { metricsApi, retransmitQueue } = ctx;
   const { metrics, recordError } = metricsApi;
+  const inOrder = sequences.filter((seq) => retransmitAllowed(ctx, seq));
   const abandonedBefore = retransmitQueue.abandonedCount;
-  const toRetransmit = retransmitQueue.retransmit(sequences, retransmitSpacingMs(ctx));
+  const toRetransmit = retransmitQueue.retransmit(inOrder, retransmitSpacingMs(ctx));
   const abandoned = retransmitQueue.abandonedCount - abandonedBefore;
   if (abandoned > 0) {
     // Unrecoverable: the receiver asked for packets we can no longer produce.
@@ -164,7 +167,8 @@ export function stopRecoveryBurst(ctx: ClientContext, reason?: string): void {
 /**
  * Send one retransmit (NAK reply or recovery burst) and do its bookkeeping.
  * A packet whose earlier sends all failed locally counts in the outbound
- * traffic counters now, when it first leaves this host.
+ * traffic counters now, when it first leaves this host, and the first sends
+ * waiting behind it resume.
  */
 async function sendRetransmit(
   ctx: ClientContext,
@@ -173,8 +177,15 @@ async function sendRetransmit(
 ): Promise<void> {
   const { metricsApi, mut } = ctx;
   const { metrics } = metricsApi;
+  // Taken before the send: it stays valid if an ACK or expiry removes the
+  // entry while the send is in flight.
+  const entry = ctx.retransmitQueue.get(rp.sequence);
+  const firstSend = entry !== undefined && !entry.transmitted;
   await udpSendAsync(ctx, rp.packet, target.address, target.port);
-  countFirstTransmission(ctx, rp.sequence, rp.packet);
+  countFirstTransmission(ctx, entry, rp.packet);
+  if (firstSend) {
+    resumeFirstSends(ctx);
+  }
   mut.monitoringHooks?.packetCapture?.capture(rp.packet, "send", target);
   metrics.retransmissions = (metrics.retransmissions ?? 0) + 1;
   if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
@@ -250,7 +261,9 @@ export function startRecoveryBurstIfNeeded(
   rinfo: { address: string; port: number } | null
 ): void {
   const { reliability, retransmitQueue, mut } = ctx;
-  if (!reliability.recoveryBurstEnabled || !rinfo) {
+  // A stopped pipeline starts nothing, even if a restart of the connection
+  // cleared the shared state.stopped while one of its sends was in flight.
+  if (!reliability.recoveryBurstEnabled || !rinfo || mut.pipelineStopped) {
     return;
   }
   if (ackGapMs < reliability.recoveryAckGapMs) {
@@ -312,23 +325,25 @@ function sampleRtt(ctx: ClientContext, ackedSeq: number, ackDelayMs: number): nu
 }
 
 /**
- * Liveness bookkeeping for an ACK on the active link. Liveness needs one that
- * moves the cumulative point or covers everything sent: the server re-sends
- * its last ACK on a timer, and the session behind a standby link keeps ACKing
- * after a failover; neither shows the active link delivering DATA.
+ * ACK bookkeeping for the wait and liveness. An ACK covering everything sent
+ * ends the wait on any link: nothing is left to wait for, so idle time after
+ * it is not silence. Liveness (`lastAckAt`) needs an ACK on the active link
+ * that moves the cumulative point or covers everything sent: the server
+ * re-sends its last ACK on a timer, and the session behind a standby link
+ * keeps ACKing after a failover; neither shows the active link delivering.
  */
-function recordActiveLinkAck(
+function recordAck(
   ctx: ClientContext,
   now: number,
   advanced: boolean,
-  coversAllSent: boolean
+  coversAllSent: boolean,
+  fromActiveLink: boolean
 ): void {
-  if (!advanced && !coversAllSent) {
-    return;
-  }
-  ctx.mut.lastAckAt = now;
   if (coversAllSent) {
-    ctx.mut.unansweredSince = null; // nothing left to wait for
+    ctx.mut.unansweredSince = null;
+  }
+  if (fromActiveLink && (advanced || coversAllSent)) {
+    ctx.mut.lastAckAt = now;
   }
 }
 
@@ -376,9 +391,7 @@ export function receiveACK(
       mut.lastAckedSeq = ackedSeq;
     }
     const ackGapMs = now - mut.lastAckAt;
-    if (fromActiveLink) {
-      recordActiveLinkAck(ctx, now, advanced, ackedSeq === lastSentSeq);
-    }
+    recordAck(ctx, now, advanced, ackedSeq === lastSentSeq, fromActiveLink);
     mut.lastAckRinfo = rinfo ? { address: rinfo.address, port: rinfo.port } : mut.lastAckRinfo;
 
     // Update congestion control. Only feed RTT when we have a fresh sample;
