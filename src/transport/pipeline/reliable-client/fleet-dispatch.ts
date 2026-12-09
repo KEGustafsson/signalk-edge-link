@@ -82,7 +82,8 @@ function filterMeta(fleet: FleetClientRuntime, update: DeltaUpdate): number {
  * and $source as something it uplinked recently, e.g. its AIS targets in a
  * join snapshot from a hub that restarted and forgot who relays them.
  * Learning the context from them would make the loop guard drop this
- * client's own uplink of it. False when no update is left.
+ * client's own uplink of it. Metadata that came with those values goes too,
+ * unless values from another source remain. False when no update is left.
  */
 function dropOwnUplink(
   fleet: FleetClientRuntime,
@@ -100,9 +101,14 @@ function dropOwnUplink(
   );
   if (kept.length !== delta.updates.length) {
     metrics.ownUplinkDrops += delta.updates.length - kept.length;
-    delta.updates = kept;
+    // The hub sends first-sight metadata in a source-less update beside the
+    // values it describes. With those values gone as our own, the metadata
+    // alone would still make us learn the context, so it stays only beside
+    // values from another source.
+    const otherValues = kept.some((u) => Array.isArray(u.values) && u.values.length > 0);
+    delta.updates = otherValues ? kept : [];
   }
-  return kept.length > 0;
+  return delta.updates.length > 0;
 }
 
 export function dispatchFleetDeltas(
