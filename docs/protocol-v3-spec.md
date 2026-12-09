@@ -150,7 +150,8 @@ that link may still expect a sequence from before the last switch, while the
 packets since then went over the other link. The server honours the field
 only on a HELLO newer, by `epoch` and then `timestamp`, than every earlier
 HELLO from that address and port, so a copied HELLO is ignored. It then drops
-the session's expected sequence, its loss window and its value-dedup cache;
+the session's expected sequence, its loss window and its value-dedup cache,
+and re-arms its one-per-session full-status request for a missing baseline;
 the next DATA starts a new baseline. The per-peer replay window for DATA is
 not reset. A HELLO with a strictly higher `epoch` (a restarted client) drops
 the same session state whether or not it carries `resync`, since the new

@@ -24,7 +24,7 @@ import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
 import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked } from "./context";
-import { resetSessionSequence, takeHelloResync } from "./hello-resync";
+import { resetSessionBaselines, takeHelloResync } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -152,8 +152,7 @@ function parseHelloInfo(
         // client has no dedup baseline either, with or without `resync`, so a
         // sentinel arriving before its absolute value must not expand to a
         // value from the previous run.
-        resetSessionSequence(session);
-        session.valueDedupState = null;
+        resetSessionBaselines(session);
         app.debug(`v2 peer restart detected for ${session.key}; sequence and dedup state reset`);
       } else if (resync) {
         // Same epoch, after a bonding link switch: the packets since this
@@ -161,8 +160,7 @@ function parseHelloInfo(
         // there. The dedup cache goes too: the client restarts its baseline,
         // and with the tracker reset a sentinel arriving before the absolute
         // value it follows must not expand to this session's stale value.
-        resetSessionSequence(session);
-        session.valueDedupState = null;
+        resetSessionBaselines(session);
         app.debug(`v2 resync HELLO from ${session.key}; sequence and dedup state reset`);
       }
       return { info: info as Record<string, unknown>, restarted };

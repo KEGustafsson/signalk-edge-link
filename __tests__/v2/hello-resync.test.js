@@ -227,6 +227,31 @@ describe("HELLO resync after a bonding link switch", () => {
     expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(1);
   });
 
+  test("a resync re-arms the missing-baseline request the session already used", async () => {
+    pair = makePair({ useValueDedup: true });
+    await pair.client.sendHello(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+
+    // Spend the session's one missing-baseline request: the absolute value
+    // is lost and its sentinel arrives first.
+    await send(pair, 1);
+    pair.wire.length = 0;
+    await send(pair, 1);
+    await deliverAll(pair, PRIMARY);
+    expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(1);
+
+    // After an accepted resync the same loss must be able to ask again.
+    await pair.client.resyncAfterLinkSwitch(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+    await send(pair, 2);
+    pair.wire.length = 0;
+    await send(pair, 2);
+    await deliverAll(pair, PRIMARY);
+
+    expect(sogValues(pair)).toEqual([]);
+    expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(2);
+  });
+
   test("a copied resync HELLO does not reset the session again", async () => {
     pair = makePair();
     await pair.client.sendHello(SERVER.address, SERVER.port);
