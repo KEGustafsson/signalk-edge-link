@@ -75,6 +75,29 @@ describe("own uplink with first-sight metadata", () => {
     expect(updates.some((u) => Array.isArray(u.meta))).toBe(true);
   });
 
+  test("is dropped whole when the other source's value beside it is stale", () => {
+    const learned = new LearnedContexts(null);
+    learned.noteUplink(TARGET, "ais.local", Date.now());
+    const ctx = makeCtx();
+    const rt = runtime(learned);
+    const COG = "navigation.courseOverGroundTrue";
+    // A newer COG from ais.hub was already applied; this packet was delayed.
+    rt.appliedTimes.set(
+      `${TARGET}\u0000ais.hub\u0000${COG}`,
+      Date.parse("2026-12-09T12:05:00.000Z")
+    );
+    const stale = {
+      $source: "ais.hub",
+      timestamp: "2026-12-09T12:00:00.000Z",
+      values: [{ path: COG, value: 1 }]
+    };
+
+    dispatchFleetDeltas(ctx, rt, [valueWithFirstSightMeta(TARGET, "ais.local", [stale])]);
+
+    expect(learned.has(TARGET)).toBe(false);
+    expect(ctx.app.handleMessage).not.toHaveBeenCalled();
+  });
+
   test("another vessel's metadata-only delta is still learned", () => {
     const learned = new LearnedContexts(null);
     const ctx = makeCtx();

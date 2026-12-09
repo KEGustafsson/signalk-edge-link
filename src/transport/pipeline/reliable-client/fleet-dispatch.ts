@@ -82,8 +82,9 @@ function filterMeta(fleet: FleetClientRuntime, update: DeltaUpdate): number {
  * and $source as something it uplinked recently, e.g. its AIS targets in a
  * join snapshot from a hub that restarted and forgot who relays them.
  * Learning the context from them would make the loop guard drop this
- * client's own uplink of it. Metadata that came with those values goes too,
- * unless values from another source remain. False when no update is left.
+ * client's own uplink of it. True when any update was removed: metadata
+ * that came with those values then stays only beside values from another
+ * source (see dispatchFleetDeltas).
  */
 function dropOwnUplink(
   fleet: FleetClientRuntime,
@@ -99,16 +100,17 @@ function dropOwnUplink(
         fleet.learnedContexts.uplinkedRecently(context, u.$source, now)
       )
   );
-  if (kept.length !== delta.updates.length) {
-    metrics.ownUplinkDrops += delta.updates.length - kept.length;
-    // The hub sends first-sight metadata in a source-less update beside the
-    // values it describes. With those values gone as our own, the metadata
-    // alone would still make us learn the context, so it stays only beside
-    // values from another source.
-    const otherValues = kept.some((u) => Array.isArray(u.values) && u.values.length > 0);
-    delta.updates = otherValues ? kept : [];
+  if (kept.length === delta.updates.length) {
+    return false;
   }
-  return delta.updates.length > 0;
+  metrics.ownUplinkDrops += delta.updates.length - kept.length;
+  delta.updates = kept;
+  return true;
+}
+
+/** True when an update of the delta still carries a value. */
+function hasValues(delta: Delta): boolean {
+  return delta.updates.some((u) => Array.isArray(u.values) && u.values.length > 0);
 }
 
 export function dispatchFleetDeltas(
@@ -128,9 +130,7 @@ export function dispatchFleetDeltas(
     if (!sanitized || !Array.isArray(sanitized.updates)) {
       continue;
     }
-    if (!dropOwnUplink(fleet, metrics, context, sanitized)) {
-      continue;
-    }
+    const ownDropped = dropOwnUplink(fleet, metrics, context, sanitized);
     let metaCount = 0;
     for (const update of sanitized.updates) {
       filterValues(fleet, metrics, context, update);
@@ -141,7 +141,11 @@ export function dispatchFleetDeltas(
         (Array.isArray(u.values) && u.values.length > 0) ||
         Array.isArray((u as unknown as { meta?: unknown[] }).meta)
     );
-    if (sanitized.updates.length === 0) {
+    // The hub sends first-sight metadata in a source-less update beside the
+    // values it describes. With those values gone as our own, the metadata
+    // alone would still make us learn the context, so it stays only beside
+    // values from another source that are still current.
+    if (sanitized.updates.length === 0 || (ownDropped && !hasValues(sanitized))) {
       continue;
     }
     const delta = normalizeDeltaSourceRefs(sanitized);
