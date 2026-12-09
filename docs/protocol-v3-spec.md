@@ -85,6 +85,13 @@ Carries Signal K delta data through the processing pipeline:
 4. Compressed (Brotli, quality [`brotliQuality`](configuration-reference.md#client-only-sending-options))
 5. Encrypted (AES-256-GCM with unique IV)
 
+An update whose structured `source` object the client sent before may carry
+`"source": "#<digest>"` instead: `#` and the first 12 characters of the
+base64url SHA-256 of the object's canonical JSON (object keys sorted at every
+level). The receiver replaces the reference with the object it received under
+that digest from the same client; a string `source` is never a Signal K source
+object. See [Source elision](architecture-overview.md#source-elision).
+
 The resulting ciphertext is the packet payload. Wire format of the encrypted payload:
 
 ```
@@ -245,7 +252,23 @@ DATA) from a client arrives, or — independent of that option — when a
 value-dedup sentinel arrives for a path the session has no cached baseline
 for, which is the signature of a receiver that lost its dedup cache (server
 restart, session expiry/eviction) while the sender kept deduping; without the
-replay those paths would stay absent until their values actually changed. The client
+replay those paths would stay absent until their values actually changed.
+
+The server also sends it, independent of those options and of the
+once-per-session limit:
+
+- when it gives up on missing DATA sequences after their NAK rounds. The
+  cumulative ACK then moves past them, so a client whose NAKs were all lost
+  cannot tell those packets from delivered ones, and its value-dedup baseline
+  no longer matches the server's. The sequences of one loss burst are given
+  up on together and get one request; a later gap gets its own;
+- when a DATA update carries a `source` reference whose object the server
+  does not hold, at most once per second per session. It is repeated while
+  such references keep arriving, so a lost request is not final.
+
+On receipt the client clears its value-dedup and `pathThrottle` baselines and
+sends every structured `source` again on its next update, even when the
+replay itself is rate-limited. The client
 walks the current Signal K tree and replays every leaf as a synthetic
 delta through the normal DATA pipeline — so a server that lost in-flight
 state across a restart can rebuild it without waiting for the next live
@@ -273,7 +296,9 @@ Receivers MUST validate the merged tree to prevent an authenticated
 peer from polluting the local Signal K tree with arbitrary content:
 provider keys are restricted to printable ASCII, key length and string-
 value length are capped, the per-snapshot provider count is bounded,
-and recursion depth is limited. Exact numeric limits are
+the key count of every object in the merged tree is bounded, keys that
+name an `Object.prototype` member (`hasOwnProperty`, `toString`, ...)
+are rejected, and recursion depth is limited. Exact numeric limits are
 implementation-defined.
 
 ### v1 metadata transport

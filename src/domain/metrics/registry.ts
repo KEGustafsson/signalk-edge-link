@@ -88,6 +88,10 @@ function buildReliabilityMetrics() {
     // nothing at all when the link is healthy.
     abandonedSequences: 0,
     packetsAbandoned: 0,
+    // Received updates whose source reference this server could not resolve
+    // (codec/source-elision.ts); each one triggers a rate-limited request for
+    // the client's sources.
+    unknownSourceRefs: 0,
     // Control packets (ACK/NAK/requests) dropped because their source did not
     // match a configured peer. A rising value means the reliability layer is
     // being starved — no ACK can be timed, the cumulative ACK freezes and the

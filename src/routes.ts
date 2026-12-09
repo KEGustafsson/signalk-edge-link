@@ -1,6 +1,7 @@
 "use strict";
 
 import crypto from "node:crypto";
+import net from "node:net";
 
 import { PATH_CATEGORIES } from "./codec/path-dictionary";
 import { parseFlag } from "./shared/flag";
@@ -39,7 +40,71 @@ type ManagementAuthReason =
   | "missing_token"
   | "invalid_token"
   | "token_required_unconfigured"
-  | "config_read_error";
+  | "config_read_error"
+  | "auth_rate_limited";
+
+interface AuthFailureBudget {
+  count: number;
+  resetTime: number;
+}
+
+/** Invalid tokens one source may present per RATE_LIMIT_WINDOW before 429. */
+const AUTH_FAILURE_MAX_PER_WINDOW = 10;
+/** Minimum spacing between denied-request log lines for one source. */
+const AUTH_DENIAL_LOG_INTERVAL_MS = 60000;
+
+/** The eight 16-bit groups of a valid IPv6 address, `::` and a dotted IPv4 tail expanded. */
+function ipv6Groups(addr: string): number[] {
+  let text = addr;
+  const lastColon = text.lastIndexOf(":");
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const [a, b, c, d] = tail.split(".").map(Number);
+    text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, rest] = text.split("::");
+  const headGroups = head ? head.split(":") : [];
+  const tailGroups = rest ? rest.split(":") : [];
+  const fill =
+    rest === undefined ? [] : new Array(8 - headGroups.length - tailGroups.length).fill("0");
+  return [...headGroups, ...fill, ...tailGroups].map((g) => parseInt(g, 16));
+}
+
+/**
+ * Bucket key for failed-auth accounting: the IPv4 address (an IPv4-mapped
+ * IPv6 address in any spelling counts as its IPv4 address), or the /64 of an
+ * IPv6 address, since one host usually controls a whole /64 and could
+ * otherwise rotate addresses to reset its budget.
+ */
+function authFailureSourceKey(address: string | null): string {
+  if (!address) {
+    return "unknown";
+  }
+  let addr = address.trim();
+  const zoneIndex = addr.indexOf("%");
+  if (zoneIndex >= 0) {
+    addr = addr.slice(0, zoneIndex);
+  }
+  if (net.isIPv4(addr)) {
+    return addr;
+  }
+  if (!net.isIPv6(addr)) {
+    return `other:${addr.slice(0, 64)}`;
+  }
+  const groups = ipv6Groups(addr);
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
+  }
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.toString(16))
+    .join(":")}::/64`;
+}
+
+/** Address text safe for a log line: only characters an IP address uses. */
+function printableAddress(address: string | null): string {
+  return address ? address.replace(/[^0-9A-Za-z.:%_-]/g, "?").slice(0, 64) : "unknown";
+}
 
 interface ManagementAuthActionCounters {
   total: number;
@@ -367,6 +432,19 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       return false;
     }
 
+    // Checked before the token is compared, and for a valid token too: a
+    // source that keeps guessing must not learn which guess was right.
+    const clientIp = resolveClientIp(req);
+    const sourceKey = authFailureSourceKey(clientIp);
+    if (isAuthFailureBudgetExhausted(sourceKey)) {
+      recordManagementAuthDecision("denied", "auth_rate_limited", action);
+      reportDeniedRequest(sourceKey, clientIp, "auth_rate_limited", action);
+      res
+        .status(429)
+        .json({ error: "Too many failed authentication attempts, please try again later" });
+      return false;
+    }
+
     const headerToken = req.headers
       ? getFirstHeaderValue(req.headers["x-edge-link-token"]) ||
         getFirstHeaderValue(req.headers["x-management-token"])
@@ -389,11 +467,12 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     if (!isValid) {
       const reason = providedCandidates.length === 0 ? "missing_token" : "invalid_token";
       recordManagementAuthDecision("denied", reason, action);
-      if (app && typeof app.debug === "function") {
-        app.debug(
-          `[management-api] denied action=${normalizeManagementAuthAction(action)} reason=${reason}`
-        );
+      // Only a presented token can be a guess; a missing one (a page loading
+      // before its token is set) does not spend the budget.
+      if (reason === "invalid_token") {
+        recordAuthFailure(sourceKey);
       }
+      reportDeniedRequest(sourceKey, clientIp, reason, action);
       res.status(401).json({ error: "Unauthorized management API request" });
       return false;
     }
@@ -450,6 +529,162 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   /** Emit the unbounded-`trust proxy` warning once, not per request. */
   let warnedUnboundedTrustProxy = false;
   let rateLimitCleanupInterval: ReturnType<typeof setInterval> | null = null;
+  // Failed-auth accounting and denied-request log spacing, keyed by
+  // authFailureSourceKey().
+  const authFailureMap = new Map<string, AuthFailureBudget>();
+  /**
+   * Shared budget for new sources that arrive while authFailureMap holds
+   * RATE_LIMIT_MAX_KEYS unexpired budgets. No budget is evicted before its
+   * window ends, so a source cannot reset its count by pushing itself out with
+   * failures from other addresses; the new source is counted here instead, and
+   * once this budget is spent every source without its own entry gets 429
+   * until it resets.
+   */
+  let authFailureOverflow: AuthFailureBudget | null = null;
+  const authDenialLogMap = new Map<string, { lastLogged: number; suppressed: number }>();
+
+  /**
+   * Shared log spacing for new sources while authDenialLogMap holds
+   * RATE_LIMIT_MAX_KEYS sources that are all within their log interval: no
+   * record is dropped early, so a source cannot reset its spacing or lose its
+   * suppressed count through denials from other addresses.
+   */
+  let authDenialLogOverflow: { lastLogged: number; suppressed: number } | null = null;
+
+  /** Room for a new source: drop a record past its interval, reporting its
+   *  suppressed count first; false if every record is within its interval. */
+  function makeRoomForDenialLog(now: number): boolean {
+    if (authDenialLogMap.size < RATE_LIMIT_MAX_KEYS) {
+      return true;
+    }
+    for (const [key, value] of authDenialLogMap.entries()) {
+      if (now - value.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS) {
+        authDenialLogMap.delete(key);
+        reportSuppressedDenials(value.suppressed, `from ${printableAddress(key)}`);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** True while the shared line for untracked sources is within its
+   *  interval. Those sources stay on it until it ends, even if a record
+   *  expires meanwhile, so one that logged there cannot log again at once
+   *  through a new record. */
+  function untrackedDenialLogActive(now: number): boolean {
+    return (
+      authDenialLogOverflow !== null &&
+      now - authDenialLogOverflow.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS
+    );
+  }
+
+  function logUntrackedDenial(line: string, now: number): void {
+    const shared = authDenialLogOverflow;
+    if (shared && now - shared.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS) {
+      shared.suppressed++;
+      return;
+    }
+    authDenialLogOverflow = { lastLogged: now, suppressed: 0 };
+    app.error(
+      line +
+        (shared && shared.suppressed > 0
+          ? ` (${shared.suppressed} more denied from untracked sources since the last report)`
+          : "")
+    );
+  }
+
+  function reportSuppressedDenials(suppressed: number, from: string): void {
+    if (suppressed > 0 && app && typeof app.error === "function") {
+      app.error(`[management-api] ${suppressed} more denied ${from} since the last report`);
+    }
+  }
+
+  function isLockedOut(budget: AuthFailureBudget, now: number): boolean {
+    return now < budget.resetTime && budget.count >= AUTH_FAILURE_MAX_PER_WINDOW;
+  }
+
+  function isAuthFailureBudgetExhausted(key: string): boolean {
+    const budget = authFailureMap.get(key) ?? authFailureOverflow;
+    return !!budget && isLockedOut(budget, Date.now());
+  }
+
+  /** Drop one expired entry; false if every entry is still in its window. */
+  function evictExpiredAuthFailureEntry(now: number): boolean {
+    for (const [key, budget] of authFailureMap.entries()) {
+      if (now >= budget.resetTime) {
+        authFailureMap.delete(key);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function recordAuthFailure(key: string): void {
+    const now = Date.now();
+    const entry = authFailureMap.get(key);
+    if (entry && now < entry.resetTime) {
+      entry.count++;
+      return;
+    }
+    // While the shared overflow budget is in its window, sources without their
+    // own entry keep counting there even if an entry has since expired, so a
+    // source cannot reset its count by moving out of the overflow budget.
+    const overflowActive = !!authFailureOverflow && now < authFailureOverflow.resetTime;
+    if (
+      !entry &&
+      (overflowActive ||
+        (authFailureMap.size >= RATE_LIMIT_MAX_KEYS && !evictExpiredAuthFailureEntry(now)))
+    ) {
+      if (authFailureOverflow && overflowActive) {
+        authFailureOverflow.count++;
+      } else {
+        authFailureOverflow = { count: 1, resetTime: now + RATE_LIMIT_WINDOW };
+      }
+      return;
+    }
+    authFailureMap.set(key, { count: 1, resetTime: now + RATE_LIMIT_WINDOW });
+  }
+
+  /**
+   * Log a denied request at error level at most once per interval per source,
+   * with the address and reason (never the token), so repeated guessing shows
+   * up in the server log instead of only in debug output.
+   */
+  function reportDeniedRequest(
+    key: string,
+    address: string | null,
+    reason: ManagementAuthReason,
+    action?: string
+  ): void {
+    const normalizedAction = normalizeManagementAuthAction(action);
+    if (app && typeof app.debug === "function") {
+      app.debug(`[management-api] denied action=${normalizedAction} reason=${reason}`);
+    }
+    if (!app || typeof app.error !== "function") {
+      return;
+    }
+    const now = Date.now();
+    const line =
+      `[management-api] denied request from ${printableAddress(address)} ` +
+      `action=${normalizedAction} reason=${reason}`;
+    const entry = authDenialLogMap.get(key);
+    if (entry && now - entry.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS) {
+      entry.suppressed++;
+      return;
+    }
+    if (!entry && (untrackedDenialLogActive(now) || !makeRoomForDenialLog(now))) {
+      logUntrackedDenial(line, now);
+      return;
+    }
+    const suppressed = entry ? entry.suppressed : 0;
+    authDenialLogMap.set(key, { lastLogged: now, suppressed: 0 });
+    app.error(
+      line +
+        (suppressed > 0
+          ? ` (${suppressed} more denied from this source since the last report)`
+          : "")
+    );
+  }
   let stopMonitoringTimers: (() => void) | null = null;
 
   /**
@@ -494,6 +729,56 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   }
 
   /**
+   * Address identifying the caller for rate limiting and failed-auth
+   * accounting, or null when none can be determined.
+   */
+  function resolveClientIp(req: RouteRequest): string | null {
+    const remoteAddress =
+      req.socket && typeof req.socket.remoteAddress === "string" ? req.socket.remoteAddress : null;
+
+    // Choosing the rate-limit bucket key is security-relevant: whoever can
+    // pick their own key can request without limit, which lifts the only
+    // brake on management-token guessing and grows `rateLimitMap` by an entry
+    // per distinct value.
+    //
+    // Never read `X-Forwarded-For` leftmost-first. That entry is supplied by
+    // the *client* — proxies only append — so it is attacker-chosen.
+    //
+    // `req.ip` is only trustworthy when `trust proxy` is BOUNDED (a hop
+    // count, a CIDR/named subnet, an array or a predicate). In that case
+    // Express walks the header right-to-left, stops at the first untrusted
+    // hop, and that address really does identify the peer.
+    //
+    // With `trust proxy: true` Express takes the leftmost entry verbatim, so
+    // `req.ip` is exactly the attacker-controlled value. There is no way to
+    // recover a trustworthy per-client identity in that configuration, so
+    // fall back to the transport-level peer address: behind a real proxy that
+    // collapses every client into one shared bucket, which throttles more
+    // aggressively than intended but cannot be bypassed.
+    const trustSetting =
+      req.app && typeof req.app.get === "function" ? req.app.get("trust proxy") : undefined;
+    const trustProxyEnabled = !!trustSetting;
+    const trustProxyUnbounded = trustSetting === true || trustSetting === "true";
+
+    if (trustProxyUnbounded && !warnedUnboundedTrustProxy) {
+      warnedUnboundedTrustProxy = true;
+      if (app && typeof app.error === "function") {
+        app.error(
+          "[management-api] 'trust proxy' is set to true (unbounded). X-Forwarded-For cannot be " +
+            "trusted to identify a client, so rate limiting falls back to the connecting address " +
+            "and may be shared across clients. Configure a hop count or trusted proxy list instead."
+        );
+      }
+    }
+
+    const clientIp =
+      trustProxyEnabled && !trustProxyUnbounded
+        ? req.ip || remoteAddress || null
+        : remoteAddress || req.ip || null;
+    return typeof clientIp === "string" && clientIp.length > 0 ? clientIp : null;
+  }
+
+  /**
    * Starts the rate limit cleanup interval
    */
   function startRateLimitCleanup() {
@@ -507,6 +792,28 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
           rateLimitMap.delete(key);
         }
       }
+      for (const [key, data] of authFailureMap.entries()) {
+        if (now > data.resetTime) {
+          authFailureMap.delete(key);
+        }
+      }
+      if (authFailureOverflow && now > authFailureOverflow.resetTime) {
+        authFailureOverflow = null;
+      }
+      for (const [key, data] of authDenialLogMap.entries()) {
+        // An entry with suppressed denials stays until the next denial from
+        // that source reports the count.
+        if (data.suppressed === 0 && now - data.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS) {
+          authDenialLogMap.delete(key);
+        }
+      }
+      if (
+        authDenialLogOverflow &&
+        now - authDenialLogOverflow.lastLogged >= AUTH_DENIAL_LOG_INTERVAL_MS
+      ) {
+        reportSuppressedDenials(authDenialLogOverflow.suppressed, "from untracked sources");
+        authDenialLogOverflow = null;
+      }
     }, RATE_LIMIT_WINDOW);
   }
 
@@ -519,9 +826,14 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     }
     rateLimitCleanupInterval = null;
     rateLimitMap.clear();
+    authFailureMap.clear();
+    authFailureOverflow = null;
+    authDenialLogMap.clear();
+    authDenialLogOverflow = null;
+    // Kept after the call: routes are registered once but the plugin stops and
+    // starts many times, and every stop must flush pending threshold saves.
     if (stopMonitoringTimers) {
       stopMonitoringTimers();
-      stopMonitoringTimers = null;
     }
   }
 
@@ -731,6 +1043,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
         droppedDeltaBatches: metrics.droppedDeltaBatches || 0,
         droppedDeltaCount: metrics.droppedDeltaCount || 0,
         abandonedSequences: metrics.abandonedSequences || 0,
+        unknownSourceRefs: metrics.unknownSourceRefs || 0,
         packetsAbandoned: metrics.packetsAbandoned || 0,
         rejectedControlPackets: metrics.rejectedControlPackets || 0,
         // Counted since the beginning and read by nothing until now. Each is
@@ -933,50 +1246,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
      */
     const rateLimitMiddleware: RouteHandler = (req, res, next) => {
       const headers = req.headers || {};
-      const remoteAddress =
-        req.socket && typeof req.socket.remoteAddress === "string"
-          ? req.socket.remoteAddress
-          : null;
-
-      // Choosing the rate-limit bucket key is security-relevant: whoever can
-      // pick their own key can request without limit, which lifts the only
-      // brake on management-token guessing and grows `rateLimitMap` by an entry
-      // per distinct value.
-      //
-      // Never read `X-Forwarded-For` leftmost-first. That entry is supplied by
-      // the *client* — proxies only append — so it is attacker-chosen.
-      //
-      // `req.ip` is only trustworthy when `trust proxy` is BOUNDED (a hop
-      // count, a CIDR/named subnet, an array or a predicate). In that case
-      // Express walks the header right-to-left, stops at the first untrusted
-      // hop, and that address really does identify the peer.
-      //
-      // With `trust proxy: true` Express takes the leftmost entry verbatim, so
-      // `req.ip` is exactly the attacker-controlled value. There is no way to
-      // recover a trustworthy per-client identity in that configuration, so
-      // fall back to the transport-level peer address: behind a real proxy that
-      // collapses every client into one shared bucket, which throttles more
-      // aggressively than intended but cannot be bypassed.
-      const trustSetting =
-        req.app && typeof req.app.get === "function" ? req.app.get("trust proxy") : undefined;
-      const trustProxyEnabled = !!trustSetting;
-      const trustProxyUnbounded = trustSetting === true || trustSetting === "true";
-
-      if (trustProxyUnbounded && !warnedUnboundedTrustProxy) {
-        warnedUnboundedTrustProxy = true;
-        if (app && typeof app.error === "function") {
-          app.error(
-            "[management-api] 'trust proxy' is set to true (unbounded). X-Forwarded-For cannot be " +
-              "trusted to identify a client, so rate limiting falls back to the connecting address " +
-              "and may be shared across clients. Configure a hop count or trusted proxy list instead."
-          );
-        }
-      }
-
-      const clientIp =
-        trustProxyEnabled && !trustProxyUnbounded
-          ? req.ip || remoteAddress || null
-          : remoteAddress || req.ip || null;
+      const clientIp = resolveClientIp(req);
 
       // Deterministic fallback key when IP cannot be determined.
       // Include a few stable request traits to reduce cross-client bucket sharing.
@@ -1033,7 +1303,10 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
 
       const statusInstances = allBundles.map((bundle: InstanceBundle) => {
         const status = bundle.state.instanceStatus || "unknown";
-        const healthy = typeof status === "string" ? !/error|fail|stopped/i.test(status) : false;
+        // Same source as GET /connections. The text heuristic read
+        // "UDP socket not initialized - cannot send data" and never-started
+        // instances as healthy.
+        const healthy = bundle.state.isHealthy === true;
         const bundleMetrics: Partial<Metrics> =
           bundle.metricsApi && bundle.metricsApi.metrics ? bundle.metricsApi.metrics : {};
         return {

@@ -19,6 +19,7 @@ import { confirmHelloAcknowledged } from "./lifecycle";
 import { handleHelloAck, handleFleetData } from "./fleet";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
+import { resetSourceElision } from "../../../codec/source-elision";
 
 /**
  * Hostname -> the addresses it resolves to.
@@ -222,6 +223,7 @@ export async function handleControlPacket(
       app.debug(`Dropped control packet from unexpected source ${rinfo.address}:${rinfo.port}`);
       return;
     }
+    mut.monitoringHooks?.packetCapture?.capture(msg, "recv", rinfo);
 
     // The server binds control-packet auth tags to THIS client's epoch (it
     // learned it from our HELLO), so verification uses our own epoch.
@@ -255,8 +257,12 @@ export async function handleControlPacket(
       // the server cannot expand (it drops them), and pathThrottle would
       // discard values it had already let through this interval. Both turn the
       // replay into a no-op for exactly the stable paths it exists to restore.
+      // The server also sends this when it gives up on a missing packet, or
+      // receives a source reference it cannot resolve, so the next update
+      // carries each structured source object again.
       resetValueDedupState(ctx.dedupState);
       resetPathThrottleState(ctx.throttleState);
+      resetSourceElision(ctx.state);
       invokeRequestHandler(ctx, mut.fullStatusRequestHandler, "FULL_STATUS_REQUEST");
     } else if (parsed.type === PacketType.HELLO_ACK) {
       handleHelloAck(ctx, parsed);

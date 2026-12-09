@@ -213,3 +213,76 @@ describe("reliability settings are offered on the side that reads them", () => {
     expect(Object.keys(serverReliability.properties)).toContain("maxNakRounds");
   });
 });
+
+// validateConnectionConfig requires integer ports and a complete bonding link,
+// so the form must reject 4446.5 and an incomplete link before the save does.
+describe("port fields and bonding links match the validator", () => {
+  const { buildWebappConnectionSchema } = require("../lib/shared/connection-schema");
+
+  test("udpPort, testPort and bonding link ports are integers", () => {
+    const v1 = buildWebappConnectionSchema(true, 1).properties;
+    const v3 = buildWebappConnectionSchema(true, 3).properties;
+    expect(v3.udpPort.type).toBe("integer");
+    expect(v1.testPort.type).toBe("integer");
+    expect(v3.bonding.properties.primary.properties.port.type).toBe("integer");
+    expect(v3.bonding.properties.backup.properties.port.type).toBe("integer");
+  });
+
+  test("bonding links need address and port only when bonding is enabled", () => {
+    // The validator the configuration panel uses.
+    const validator = require("@rjsf/validator-ajv8").default;
+    const bonding = buildWebappConnectionSchema(true, 3).properties.bonding;
+    const validate = (data) => validator.isValid(bonding, data, bonding);
+    const incomplete = { primary: { port: 5000 }, backup: { address: "10.0.0.2" } };
+
+    expect(validate({ enabled: false, ...incomplete })).toBe(true);
+    expect(validate(incomplete)).toBe(true);
+    expect(validate({ enabled: true, ...incomplete })).toBe(false);
+    const blank = { primary: { address: " ", port: 5000 }, backup: { address: "\t", port: 5001 } };
+    expect(validate(blank)).toBe(true);
+    expect(validate({ enabled: true, ...blank })).toBe(false);
+    expect(
+      validate({
+        enabled: true,
+        primary: { address: "10.0.0.1", port: 5000 },
+        backup: { address: "10.0.0.2", port: 5001 }
+      })
+    ).toBe(true);
+  });
+
+  test("the plugin schema requires complete bonding links only on reliable connections", () => {
+    const validator = require("@rjsf/validator-ajv8").default;
+    const { buildConnectionItemSchema } = require("../lib/shared/connection-schema");
+    const { validateConnectionConfig } = require("../lib/connection-config");
+    const item = buildConnectionItemSchema();
+    const connection = (protocolVersion) => ({
+      name: "boat",
+      serverType: "client",
+      udpPort: 4446,
+      udpAddress: "10.0.0.9",
+      secretKey: "0123456789abcdef0123456789abcdef",
+      protocolVersion,
+      ...(protocolVersion === 1 ? { testAddress: "127.0.0.1", testPort: 80 } : {}),
+      bonding: { enabled: true, primary: { interface: "10.0.0.5" } }
+    });
+
+    // v1 ignores bonding, so both the validator and the schema accept it.
+    expect(validateConnectionConfig(connection(1))).toBeNull();
+    expect(validator.isValid(item, connection(1), item)).toBe(true);
+    expect(validateConnectionConfig(connection(3))).not.toBeNull();
+    expect(validator.isValid(item, connection(3), item)).toBe(false);
+
+    const blank = (protocolVersion) => ({
+      ...connection(protocolVersion),
+      bonding: {
+        enabled: true,
+        primary: { address: " ", port: 5000 },
+        backup: { address: "10.0.0.2", port: 5001 }
+      }
+    });
+    expect(validateConnectionConfig(blank(1))).toBeNull();
+    expect(validator.isValid(item, blank(1), item)).toBe(true);
+    expect(validateConnectionConfig(blank(3))).not.toBeNull();
+    expect(validator.isValid(item, blank(3), item)).toBe(false);
+  });
+});

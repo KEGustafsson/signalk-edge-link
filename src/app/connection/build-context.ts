@@ -70,9 +70,10 @@ function createInitialState(
 ): InstanceState {
   return {
     instanceId,
-    instanceName: options.name || instanceId,
+    instanceName: typeof options.name === "string" && options.name ? options.name : instanceId,
     instanceStatus: "",
     isHealthy: false,
+    statusSeq: 0,
     options,
     socketUdp: null,
     readyToSend: false,
@@ -193,6 +194,7 @@ function createStatusHelper(
   const { app, instanceId, onStatusChange } = args;
   function setStatus(msg: string, healthyOverride?: boolean): void {
     state.instanceStatus = msg;
+    state.statusSeq++;
     state.isHealthy =
       typeof healthyOverride === "boolean"
         ? healthyOverride
@@ -333,19 +335,20 @@ function buildServices(ctx: ConnectionContext, metaCache: MetaCache): Connection
   const boundProcessDelta = (delta: Delta): void => processDelta(ctx, delta);
   state.processDelta = boundProcessDelta;
 
-  const { handleSubscriptionChange, invalidateGeneration } = createSubscriptionManager({
-    state,
-    app,
-    instanceId,
-    recordError,
-    processDelta: boundProcessDelta,
-    setStatus: ctx.setStatus,
-    metaCache,
-    parseMetaConfig,
-    restartMetadataTimer,
-    scheduleMetadataSnapshot,
-    replayValuesSnapshot
-  });
+  const { handleSubscriptionChange, invalidateGeneration, loadInitial, isInitialLoadPending } =
+    createSubscriptionManager({
+      state,
+      app,
+      instanceId,
+      recordError,
+      processDelta: boundProcessDelta,
+      setStatus: ctx.setStatus,
+      metaCache,
+      parseMetaConfig,
+      restartMetadataTimer,
+      scheduleMetadataSnapshot,
+      replayValuesSnapshot
+    });
 
   return {
     scheduleDeltaTimer,
@@ -363,7 +366,9 @@ function buildServices(ctx: ConnectionContext, metaCache: MetaCache): Connection
     restartSourceSnapshotTimer,
     handleSubscriptionChange,
     parseMetaConfig,
-    invalidateSubscriptionGeneration: invalidateGeneration
+    invalidateSubscriptionGeneration: invalidateGeneration,
+    loadInitialSubscription: loadInitial,
+    isSubscriptionLoadPending: isInitialLoadPending
   };
 }
 
@@ -415,12 +420,14 @@ export function buildConnectionContext(args: BuildContextArgs): ConnectionContex
     v1Pipeline: null,
     socketRecoveryBackoffMs: SOCKET_RECOVERY_BASE_MS,
     startingSocketError: null,
+    startFailure: null,
     fullStatusCascadeHandler: null
   };
 
   attachCoreHelpers(ctx);
   ctx.services = buildServices(ctx, new MetaCache());
   ctx.configHandlers = createConfigHandlers(ctx, ctx.services.scheduleDeltaTimer);
+  ctx.state.rescheduleDeltaTimer = ctx.services.scheduleDeltaTimer;
 
   return ctx;
 }

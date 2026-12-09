@@ -159,6 +159,17 @@ export const OUTBOUND_DEDUPE_MAX_ENTRIES = 5000;
 // boats observed with N2K source-address rotation churn.
 export const SOURCE_REGISTRY_MAX_RECORDS = 5000;
 export const SOURCE_REGISTRY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// A structured `source` longer than this as JSON is always sent as an object
+// and never referenced by digest (codec/source-elision.ts); typical NMEA 2000
+// sources are a few hundred characters. The receiver's digest cache is capped
+// in entries and in total length across all clients, each entry counting its
+// key (client, digest) plus the source's JSON.
+export const SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH = 2048;
+export const SOURCE_REF_CACHE_MAX_ENTRIES = 5000;
+export const SOURCE_REF_CACHE_MAX_JSON_LENGTH = 4 * 1024 * 1024;
+// Minimum time between the FULL_STATUS_REQUESTs a server sends one client
+// session because a source reference it received was unknown.
+export const SOURCE_REF_RESEND_REQUEST_INTERVAL_MS = 1000;
 
 // Source snapshot replication (per-peer source tree)
 export const SOURCE_SNAPSHOT_INTERVAL_MS = 60_000;

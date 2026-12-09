@@ -14,6 +14,7 @@ jest.mock("../../lib/values-snapshot", () => ({ collectValuesSnapshot: jest.fn((
 const { collectSourceSnapshot } = require("../../lib/source-snapshot");
 const { collectValuesSnapshot } = require("../../lib/values-snapshot");
 const { createSourceSnapshotService } = require("../../lib/domain/source-snapshot-service");
+const { sourceElisionStateFor } = require("../../src/codec/source-elision");
 
 function makeState(overrides = {}) {
   return {
@@ -168,6 +169,51 @@ describe("domain/source-snapshot-service", () => {
       service.handleFullStatusRequest();
 
       expect(cascade).toHaveBeenCalledTimes(1);
+    });
+
+    test("marks sent structured sources for resend, even when the replay is rate-limited", () => {
+      const state = makeState({ processDelta: jest.fn() });
+      const { service } = makeService({ state });
+      const elision = sourceElisionStateFor(state);
+
+      service.handleFullStatusRequest();
+      elision.sent.set("k", { repr: "{}", tsMs: 5, atMs: 0 });
+      service.handleFullStatusRequest();
+      // Marked for resend; the retained source and timestamp are kept.
+      expect(elision.sent.get("k")).toEqual({ repr: "{}", tsMs: 5, atMs: -Infinity });
+    });
+  });
+
+  describe("source elision reset on replay", () => {
+    test("replayValuesSnapshot marks sent structured sources for resend", () => {
+      collectValuesSnapshot.mockReturnValue([{ d: 1 }]);
+      const state = makeState({ processDelta: jest.fn() });
+      const { service } = makeService({ state });
+      const elision = sourceElisionStateFor(state);
+      elision.sent.set("k", { repr: "{}", tsMs: 5, atMs: 0 });
+
+      service.replayValuesSnapshot("socket recovery");
+      expect(elision.sent.get("k")).toEqual({ repr: "{}", tsMs: 5, atMs: -Infinity });
+    });
+
+    test.each([
+      ["the snapshot is empty", () => collectValuesSnapshot.mockReturnValue([])],
+      [
+        "collecting fails",
+        () =>
+          collectValuesSnapshot.mockImplementation(() => {
+            throw new Error("tree unavailable");
+          })
+      ]
+    ])("marks sent structured sources for resend when %s", (_label, arrange) => {
+      arrange();
+      const state = makeState({ processDelta: jest.fn() });
+      const { service } = makeService({ state });
+      const elision = sourceElisionStateFor(state);
+      elision.sent.set("k", { repr: "{}", tsMs: 5, atMs: 0 });
+
+      service.replayValuesSnapshot("socket recovery");
+      expect(elision.sent.get("k")).toEqual({ repr: "{}", tsMs: 5, atMs: -Infinity });
     });
   });
 

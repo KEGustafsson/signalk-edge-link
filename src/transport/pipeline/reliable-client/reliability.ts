@@ -15,6 +15,9 @@ import type { ClientContext } from "./context";
 import { udpSendAsync } from "./lifecycle";
 
 import { serialAhead } from "../../../foundation/serial";
+import { resetValueDedupState } from "../../../codec/value-dedup";
+import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
+import { resetSourceElision } from "../../../codec/source-elision";
 
 /** Returns true when seq is strictly ahead of reference in uint32 sequence space. */
 export const isSeqAhead = serialAhead;
@@ -62,6 +65,11 @@ export function pruneRetransmitQueue(ctx: ClientContext, reason: string): void {
     const dropped = retransmitQueue.getSize();
     retransmitQueue.clear();
     metrics.queueDepth = 0;
+    // The drained packets were never acknowledged, as for a single drop
+    // (onPacketDropped): resend absolute values and structured sources.
+    resetValueDedupState(ctx.dedupState);
+    resetPathThrottleState(ctx.throttleState);
+    resetSourceElision(ctx.state);
     app.debug(
       `Force-drained retransmit queue: dropped=${dropped} (${reason}, ackIdle=${ackIdleMs}ms)`
     );
@@ -123,6 +131,7 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
         break;
       }
       await udpSendAsync(ctx, retransmitPacket, mut.lastAckRinfo.address, mut.lastAckRinfo.port);
+      mut.monitoringHooks?.packetCapture?.capture(retransmitPacket, "send", mut.lastAckRinfo);
       metrics.retransmissions = (metrics.retransmissions ?? 0) + 1;
       if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
         mut.monitoringHooks.packetLossTracker.record(true);
@@ -292,6 +301,10 @@ export async function receiveNAK(
     for (const { sequence, packet: retransmitPacket, attempt } of toRetransmit) {
       app.debug(`Retransmitting seq=${sequence}, attempt=${attempt}`);
       await udpSendAsync(ctx, retransmitPacket, udpAddress, udpPort);
+      mut.monitoringHooks?.packetCapture?.capture(retransmitPacket, "send", {
+        address: udpAddress,
+        port: udpPort
+      });
       metrics.retransmissions = (metrics.retransmissions ?? 0) + 1;
       if (mut.monitoringHooks && mut.monitoringHooks.packetLossTracker) {
         mut.monitoringHooks.packetLossTracker.record(true);

@@ -237,6 +237,165 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
     expect(typesAfter.filter((t) => t === 0x08)).toHaveLength(1);
   });
 
+  describe("abandoned gaps", () => {
+    // NAK rounds run on fake timers so the test does not depend on how long
+    // the process sleeps. setImmediate stays real: the request is sent once
+    // the turn of the event loop that gave up on the gap ends.
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+
+    /** Send `count` deltas, deliver only `delivered`, and run the NAK rounds
+     *  out. Returns the number of FULL_STATUS_REQUESTs the server sent. */
+    async function abandonGaps(count, delivered) {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+      const { wire, client, clientState, server, serverState } = makeWiredPair();
+      try {
+        for (let value = 1; value <= count; value++) {
+          await client.sendDelta([sampleDelta(value)], secretKey, "127.0.0.1", 9200);
+        }
+        expect(wire.length).toBe(count);
+        const requests = () =>
+          serverState.socketUdp.send.mock.calls.filter((c) => c[0][3] === 0x08).length;
+
+        // The other packets are lost, and so are the NAKs the server sends.
+        for (const i of delivered) {
+          await server.receivePacket(wire[i], secretKey, rinfo);
+        }
+        await flush();
+        expect(requests()).toBe(0);
+
+        // nakTimeout 10 ms × 5 NAK rounds, then the gap is abandoned.
+        for (let round = 0; round < 10; round++) {
+          jest.advanceTimersByTime(10);
+          await flush();
+        }
+        return requests();
+      } finally {
+        client.stop();
+        server.stop();
+        clientState.stopped = true;
+        jest.useRealTimers();
+      }
+    }
+
+    test("an abandoned gap asks the client to resend its state", async () => {
+      // Regression: when every NAK for a packet is lost, the server gives up
+      // on it and the cumulative ACK moves past it, so the client treats it
+      // as delivered. Its values are missing on the server, and a later dedup
+      // sentinel would expand to the value before them, so the server asks
+      // the client to clear its baseline and replay.
+      expect(await abandonGaps(3, [0, 2])).toBe(1);
+    });
+
+    test("one loss burst sends one request, not one per lost packet", async () => {
+      expect(await abandonGaps(12, [0, 11])).toBe(1);
+    });
+  });
+
+  describe("structured source references", () => {
+    const { createSourceRegistry } = require("../../lib/source-replication");
+    const A = { label: "gw", type: "NMEA2000", src: "3", pgn: 129025 };
+    const B = { label: "gw", type: "NMEA2000", src: "3", pgn: 129026 };
+
+    function sourced(source, value) {
+      const d = sampleDelta(value);
+      d.updates[0].source = source;
+      return d;
+    }
+
+    function setup() {
+      const pair = makeWiredPair({ useMsgpack: true });
+      pair.serverState.sourceRegistry = createSourceRegistry({ debug: jest.fn() });
+      const record = () =>
+        pair.serverState.sourceRegistry
+          .snapshot()
+          .sources.find((r) => r.raw.$source === "test.source");
+      const requests = () =>
+        pair.serverState.socketUdp.send.mock.calls.filter((c) => c[0][3] === 0x08);
+      const send = async (source, value) => {
+        await pair.client.sendDelta([sourced(source, value)], secretKey, "127.0.0.1", 9200);
+        return pair.wire.splice(0);
+      };
+      return { ...pair, record, requests, send };
+    }
+
+    test("a repeated source crosses as a reference and is restored exactly", async () => {
+      const { server, serverApp, record, requests, send } = setup();
+      for (const packet of [...(await send(A, 1)), ...(await send(A, 2))]) {
+        await server.receivePacket(packet, secretKey, rinfo);
+      }
+      expect(record().raw.source).toEqual(A);
+      expect(requests()).toHaveLength(0);
+      expect(dispatched(serverApp)).toHaveLength(2);
+    });
+
+    test("a batch with an unknown reference still records a source object it carries", async () => {
+      // One delta: an update referring to A, whose object was lost, then an
+      // update with the same $source carrying B. Only the first is unknown.
+      const { client, server, record, wire } = setup();
+      await client.sendDelta([sourced(A, 1)], secretKey, "127.0.0.1", 9200);
+      wire.length = 0; // lost
+      const batch = sourced(A, 2);
+      batch.updates.push(sourced(B, 3).updates[0]);
+      await client.sendDelta([batch], secretKey, "127.0.0.1", 9200);
+      await deliver(server, wire);
+      expect(record().raw.source).toEqual(B);
+    });
+
+    test("a lost source and a lost request never resolve to the previous source", async () => {
+      // CodeRabbit regression: the packet that carried B is lost, the server
+      // never NAKs it in time (or every NAK is lost), and the cumulative ACK
+      // moves past it. The client then sends B only by reference.
+      const { client, server, serverApp, serverMetrics, record, requests, send } = setup();
+      for (const packet of await send(A, 1)) {
+        await server.receivePacket(packet, secretKey, rinfo);
+      }
+      const recordWithA = record();
+      expect(recordWithA.raw.source).toEqual(A);
+
+      await send(B, 2); // lost
+      const now = Date.now();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        for (const packet of await send(B, 3)) {
+          await server.receivePacket(packet, secretKey, rinfo);
+        }
+        // The values still reach Signal K, but the update is not attributed
+        // to A: the registry is left as it was, and B is requested.
+        expect(dispatched(serverApp).map((d) => d.updates[0].values[0].value)).toEqual([1, 3]);
+        expect(record()).toEqual(recordWithA);
+        expect(requests()).toHaveLength(1);
+
+        // That request is lost too. While references to B keep arriving, the
+        // request is repeated once the rate limit allows.
+        for (const packet of await send(B, 4)) {
+          await server.receivePacket(packet, secretKey, rinfo);
+        }
+        expect(requests()).toHaveLength(1);
+        clock.mockReturnValue(now + 1000);
+        for (const packet of await send(B, 5)) {
+          await server.receivePacket(packet, secretKey, rinfo);
+        }
+        expect(requests()).toHaveLength(2);
+        expect(record()).toEqual(recordWithA);
+        expect(serverMetrics.metrics.unknownSourceRefs).toBe(3);
+      } finally {
+        clock.mockRestore();
+      }
+
+      // The repeated request arrives: the next update carries B itself.
+      const request = requests()[1][0];
+      await client.handleControlPacket(request, { address: "127.0.0.1", port: 9200 });
+      for (const packet of await send(B, 6)) {
+        await server.receivePacket(packet, secretKey, rinfo);
+      }
+      expect(record().raw.source).toEqual(B);
+    });
+  });
+
   test("a server configured with a different key decodes nothing", async () => {
     const { wire, client } = makeWiredPair();
     await client.sendDelta([sampleDelta(9)], secretKey, "127.0.0.1", 9200);

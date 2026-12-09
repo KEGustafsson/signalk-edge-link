@@ -45,6 +45,9 @@ export interface ManagerContext {
    * clear these so repeated reconfiguration cannot accumulate them.
    */
   startRetryTimers: Set<ReturnType<typeof setTimeout>>;
+  /** True while registered instances are being stopped as a group; status
+   *  aggregation is suppressed meanwhile. */
+  tearingDown: boolean;
 }
 
 /** Cancel every pending start-retry timer (safe no-op when none exist). */
@@ -60,8 +63,10 @@ function superseded(ctx: ManagerContext, generation: number): boolean {
   return ctx.startGeneration !== generation;
 }
 
-function generateInstanceId(name: string | undefined, usedIds: Set<string>): string {
-  const base = slugify(name || "connection");
+function generateInstanceId(name: unknown, usedIds: Set<string>): string {
+  // Same base as deriveConnectionIds (routes): a non-string name is
+  // "connection". Only an invalid config can carry one.
+  const base = slugify(typeof name === "string" && name ? name : "connection");
   if (!usedIds.has(base)) return base;
   let n = 1;
   while (usedIds.has(`${base}-${n}`)) n++;
@@ -80,7 +85,8 @@ function parseConnectionList(
   if (Array.isArray(options.connections) && options.connections.length > 0) {
     return options.connections as ConnectionConfig[];
   }
-  if (options.serverType) {
+  // Presence, not truthiness: legacy `serverType: false` means client.
+  if (options.serverType !== undefined) {
     return [{ ...options, name: String(options.name || "default") } as ConnectionConfig];
   }
   ctx.app.error("No connections configured. Add at least one connection.");
@@ -88,14 +94,22 @@ function parseConnectionList(
   return null;
 }
 
+/** Sanitized connection list with each entry's validation error (or null). */
+interface PreparedConnections {
+  connections: ConnectionConfig[];
+  errors: Array<string | null>;
+}
+
 /**
- * Sanitize, port-collision-check, and validate the connection list. Returns the
- * sanitized list, or `null` (with an error status set) on the first problem.
+ * Sanitize, port-collision-check, and validate the connection list. Returns
+ * `null` (with an error status set) on duplicate server ports, which involve
+ * more than one connection. A per-connection validation error is returned
+ * alongside the list so the other connections can still start.
  */
 function prepareConnectionList(
   ctx: ManagerContext,
   connectionList: ConnectionConfig[]
-): ConnectionConfig[] | null {
+): PreparedConnections | null {
   // Same normalization-aware check the routes use, rather than a weaker local
   // re-implementation that missed string-typed serverType spellings.
   const portError = validateUniqueServerPorts(connectionList);
@@ -107,15 +121,29 @@ function prepareConnectionList(
 
   const sanitized = connectionList.map((c) => sanitizeConnectionConfig(c) as ConnectionConfig);
 
-  for (let i = 0; i < sanitized.length; i++) {
-    const err = validateConnectionConfig(sanitized[i], `connections[${i}].`);
+  // Runtime files live under instances/id_<connectionId>, so two started
+  // connections sharing a connectionId would read and write the same files.
+  // The first valid occurrence starts; later ones are registered invalid.
+  const firstIndexById = new Map<string, number>();
+  const errors = sanitized.map((cfg, i) => {
+    let err = validateConnectionConfig(cfg, `connections[${i}].`);
+    const id = typeof cfg.connectionId === "string" ? cfg.connectionId.trim() : "";
+    if (!err && id) {
+      const first = firstIndexById.get(id);
+      if (first === undefined) {
+        firstIndexById.set(id, i);
+      } else {
+        err =
+          `connections[${i}].connectionId '${id}' duplicates connections[${first}]; ` +
+          "give it a unique connectionId";
+      }
+    }
     if (err) {
       ctx.app.error(`Connection ${i + 1} validation failed: ${err}`);
-      ctx.setError(`Configuration error in connection ${i + 1}: ${err}`);
-      return null;
     }
-  }
-  return sanitized;
+    return err;
+  });
+  return { connections: sanitized, errors };
 }
 
 function logLegacyProtocolUsage(ctx: ManagerContext, connectionList: ConnectionConfig[]): void {
@@ -130,25 +158,32 @@ function logLegacyProtocolUsage(ctx: ManagerContext, connectionList: ConnectionC
 }
 
 /**
- * Create one instance per connection and register it. Returns the instances
- * this attempt owns, so a superseded attempt can roll back exactly what it
- * created rather than whatever happens to be in the shared registry.
+ * Create one instance per connection and register it. Returns the valid
+ * instances this attempt owns, so a superseded attempt can roll back exactly
+ * what it created rather than whatever happens to be in the shared registry.
+ * An invalid connection is registered too, never started, with its validation
+ * error as status, so /status and /connections show it.
  */
 function createInstances(
   ctx: ManagerContext,
-  connectionList: ConnectionConfig[]
+  { connections, errors }: PreparedConnections
 ): Map<string, ConnectionApi> {
   const usedIds = new Set<string>();
   const owned = new Map<string, ConnectionApi>();
-  for (const cfg of connectionList) {
+  connections.forEach((cfg, i) => {
     const instanceId = generateInstanceId(cfg.name, usedIds);
     usedIds.add(instanceId);
     const conn = createConnection(ctx.app, cfg, instanceId, ctx.pluginId, (_id, _msg) =>
       ctx.updateAggregatedStatus()
     );
-    owned.set(instanceId, conn);
     ctx.instances.set(instanceId, conn);
-  }
+    const err = errors[i];
+    if (err) {
+      conn.setConfigError(`Configuration error: ${err}`);
+    } else {
+      owned.set(instanceId, conn);
+    }
+  });
   return owned;
 }
 
@@ -193,7 +228,12 @@ export function safeStopInstance(ctx: ManagerContext, inst: ConnectionApi): void
 
 /** Stop and clear every registered instance. */
 function teardownAll(ctx: ManagerContext): void {
-  for (const inst of ctx.instances.values()) safeStopInstance(ctx, inst);
+  ctx.tearingDown = true;
+  try {
+    for (const inst of ctx.instances.values()) safeStopInstance(ctx, inst);
+  } finally {
+    ctx.tearingDown = false;
+  }
   ctx.instances.clear();
 }
 
@@ -263,11 +303,16 @@ export async function start(ctx: ManagerContext, options: Record<string, unknown
   const parsed = parseConnectionList(ctx, options);
   if (!parsed) return;
 
-  const connectionList = prepareConnectionList(ctx, parsed);
-  if (!connectionList) return;
+  const prepared = prepareConnectionList(ctx, parsed);
+  if (!prepared) return;
 
-  logLegacyProtocolUsage(ctx, connectionList);
-  const owned = createInstances(ctx, connectionList);
+  // Only valid entries: an invalid one may hold a name that cannot be
+  // printed, and it is registered with its error below anyway.
+  logLegacyProtocolUsage(
+    ctx,
+    prepared.connections.filter((_cfg, i) => !prepared.errors[i])
+  );
+  const owned = createInstances(ctx, prepared);
 
   const failures = await startAllInstances(ctx, owned, generation);
 
@@ -292,7 +337,12 @@ export async function start(ctx: ManagerContext, options: Record<string, unknown
     if (failures.length === owned.size) {
       const first = failures[0].err;
       ctx.app.error("Failed to start one or more connections — no instance is running");
-      ctx.setError(`Startup failed: ${first instanceof Error ? first.message : String(first)}`);
+      if (owned.size === ctx.instances.size) {
+        ctx.setError(`Startup failed: ${first instanceof Error ? first.message : String(first)}`);
+      } else {
+        // Invalid connections are registered too; list every cause.
+        ctx.updateAggregatedStatus();
+      }
     } else {
       ctx.app.error(
         `Failed to start ${failures.length} of ${owned.size} connections — ` +

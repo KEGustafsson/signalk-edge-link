@@ -98,7 +98,8 @@ export const commonConnectionProperties: Record<string, SchemaFragment> = {
     ]
   },
   udpPort: {
-    type: "number",
+    // "integer": validateConnectionConfig rejects a fractional port on save.
+    type: "integer",
     title: "UDP Port",
     description: "UDP port for data transmission (must match on both ends).",
     default: 4446,
@@ -270,7 +271,7 @@ export const v1ClientPingProperties: Record<string, SchemaFragment> = {
     default: "127.0.0.1"
   },
   testPort: {
-    type: "number",
+    type: "integer",
     title: "Connectivity Test Port (v1 only)",
     description: "Port used for reachability checks (e.g. 53, 80, or 443). v1 only.",
     default: 80,
@@ -649,7 +650,7 @@ export const bondingProperty: SchemaFragment = {
       properties: {
         address: { type: "string", title: "Server Address", default: "127.0.0.1" },
         port: {
-          type: "number",
+          type: "integer",
           title: "UDP Port",
           default: 4446,
           minimum: 1024,
@@ -669,7 +670,7 @@ export const bondingProperty: SchemaFragment = {
       properties: {
         address: { type: "string", title: "Server Address", default: "127.0.0.1" },
         port: {
-          type: "number",
+          type: "integer",
           title: "UDP Port",
           default: 4447,
           minimum: 1024,
@@ -796,6 +797,46 @@ export const alertThresholdsProperty: SchemaFragment = {
   }
 };
 
+// validateConnectionConfig requires a given bonding link's address and port
+// only on a reliable (v2+) connection with bonding enabled: a link object
+// replaces the udpAddress/udpPort fallback whole. v1 ignores bonding, and a
+// disabled bonding block may keep an incomplete link.
+const bondingEnabledCondition: SchemaFragment = {
+  properties: { enabled: { const: true } },
+  required: ["enabled"]
+};
+// The validator trims the address, so a blank one is missing too. A fresh
+// object per link: the plugin schema must not reference one object twice.
+const requiredBondingLink = (): SchemaFragment => ({
+  properties: { address: { pattern: "\\S" } },
+  required: ["address", "port"]
+});
+const bondingLinksRequired: SchemaFragment = {
+  properties: {
+    primary: requiredBondingLink(),
+    backup: requiredBondingLink()
+  }
+};
+
+/** Bonding as the webapp offers it: only on reliable connections. */
+const reliableBondingProperty: SchemaFragment = {
+  ...bondingProperty,
+  if: bondingEnabledCondition,
+  then: bondingLinksRequired
+};
+
+/** The same requirement on a connection whose protocol version may be v1. */
+const clientBondingLinkRequirement: SchemaFragment = {
+  if: {
+    properties: {
+      protocolVersion: { anyOf: [{ type: "number", minimum: 2 }, { const: "advanced" }] },
+      bonding: bondingEnabledCondition
+    },
+    required: ["protocolVersion", "bonding"]
+  },
+  then: { properties: { bonding: bondingLinksRequired } }
+};
+
 // ── Builder consumed by the backend (`plugin.schema` in src/index.ts) ─────────
 
 /**
@@ -841,7 +882,8 @@ export function buildConnectionItemSchema(): SchemaFragment {
             // validateConnectionConfig — they are exposed in the schema so
             // legacy v1 clients can still set them, but they are not required
             // because reliable v3 clients omit them entirely.
-            required: ["udpAddress"]
+            required: ["udpAddress"],
+            ...clientBondingLinkRequirement
           }
         ]
       }
@@ -918,7 +960,7 @@ export function buildWebappConnectionSchema(
     if (isReliableProtocol) {
       props.reliability = clientReliabilityProperty;
       props.congestionControl = congestionControlProperty;
-      props.bonding = bondingProperty;
+      props.bonding = reliableBondingProperty;
       props.alertThresholds = alertThresholdsProperty;
       props.fleetSharing = clientFleetSharingProperty;
     } else {

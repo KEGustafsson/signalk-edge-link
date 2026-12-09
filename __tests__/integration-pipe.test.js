@@ -31,6 +31,7 @@ jest.mock("ping-monitor", () => {
 
 const createMetrics = require("../lib/metrics");
 const createPipeline = require("../lib/pipeline");
+const { resetSourceElision } = require("../lib/codec/source-elision");
 const createRoutes = require("../lib/routes");
 const { SMART_BATCH_INITIAL_ESTIMATE, calculateMaxDeltasPerBatch } = require("../lib/constants");
 
@@ -231,6 +232,8 @@ describe("Integration: Input → Backend → Frontend Pipe", () => {
 
       capturedPackets = [];
       state.options.usePathDictionary = false;
+      // Same payload as the first send: let it carry the structured source too.
+      resetSourceElision(state);
       await pipeline.packCrypt([navigationDelta], state.options.secretKey, "10.0.0.1", 4446);
       const withoutDict = capturedPackets[0].length;
 

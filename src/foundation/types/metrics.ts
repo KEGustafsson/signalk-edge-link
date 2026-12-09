@@ -136,6 +136,9 @@ export interface Metrics {
   packetsAbandoned?: number;
   /** Receive-side gaps given up on after exhausting NAK rounds. */
   abandonedSequences?: number;
+  /** Received updates whose source reference named a source this server did
+   *  not hold; each left out of the source registry. */
+  unknownSourceRefs?: number;
   rateLimitedPackets?: number;
   droppedDeltaBatches?: number;
   droppedDeltaCount?: number;

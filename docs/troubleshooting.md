@@ -233,7 +233,7 @@ curl -s -X POST -H "$T" $H/capture/stop
 curl -sf -H "$T" -o capture.pcap $H/capture/export || echo 'export failed'
 ```
 
-Capture works on the first connection only, and only when it is an Advanced (v3) client; otherwise `/capture/start` returns `503 Packet capture not initialized`. Captures contain sensitive data; see [security.md](security.md#packet-capture-is-sensitive-data).
+Capture works on the first connection only, and only when it is an Advanced (v3) client; otherwise `/capture/start` returns `503 Packet capture not initialized`. What is recorded and how to decode the pcap in Wireshark: [api-reference.md](api-reference.md#packet-capture-endpoints). `POST /capture/clear` empties the buffer. Captures contain sensitive data; see [security.md](security.md#packet-capture-is-sensitive-data).
 
 ---
 

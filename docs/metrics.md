@@ -63,6 +63,7 @@ Each table gives the JSON field (from `GET /metrics` unless stated) and the matc
 | `stats.dataPacketsReceived`      | `signalk_edge_link_data_packets_received_total` | Data packets accepted (excludes duplicates)                                        |
 | `stats.packetsAbandoned`         | —                                               | Packets the sender dropped from its retransmit queue (unrecoverable)               |
 | `stats.abandonedSequences`       | —                                               | Receive-side gaps given up on after exhausting NAK rounds (unrecoverable)          |
+| `stats.unknownSourceRefs`        | —                                               | Received updates whose `source` reference named an object the server did not hold  |
 | `stats.rejectedControlPackets`   | —                                               | ACK/NAK/request packets dropped because the source did not match a configured peer |
 | `stats.replayedPackets`          | —                                               | Datagrams the anti-replay guard refused                                            |
 | `stats.epochAuthMismatches`      | —                                               | Packets refused for lacking the epoch flag; usually an `epochBoundAuth` mismatch   |
@@ -79,7 +80,8 @@ Each table gives the JSON field (from `GET /metrics` unless stated) and the matc
 - `fullStatusCascadeFired` counts snapshot requests a proxy's client instance passed on to the clients behind it. It starts at zero, so check it after a known snapshot request: if it stays at zero then, the node terminates snapshot requests instead of passing them on.
 - Rising `naksSent` means the server sees sequence gaps in received DATA: a loss signal, which also occurs when both directions work. It does not by itself show one-way UDP.
 - `duplicatePackets > 0` is normal on unreliable links; duplicates are discarded.
-- `packetsAbandoned` / `abandonedSequences` above zero mean data was permanently lost: the window advanced past a gap the sender could no longer fill.
+- `packetsAbandoned` / `abandonedSequences` above zero mean data was permanently lost: the window advanced past a gap the sender could no longer fill. The server then sends the client one `FULL_STATUS_REQUEST` for the sequences of a loss burst it gave up on together, so the client replays its values (at most once per 10 s) and, on a proxy, passes the request on (`fullStatusCascadeFired`).
+- `unknownSourceRefs` rises briefly after a server restart or a lost packet that carried a `source` object: those updates are kept out of the source registry until the client, asked by a `FULL_STATUS_REQUEST`, sends the object again. A count that keeps rising has several possible causes: the requests do not reach the client (check the same things as for `rejectedControlPackets`); the packets carrying the full objects keep being lost (check `abandonedSequences`); or the server's shared source cache is full, so other clients' sources evict an object before its next reference arrives (many clients with many distinct sources).
 - `rejectedControlPackets` rising on a client means control packets from a source other than `udpAddress` (or, with bonding, the primary and backup addresses) are dropped before parsing. On its own it does not prove ACKs are lost; if `queueDepth` also climbs and RTT stops updating, the server's replies are among them, so check `udpAddress` and the bonding addresses against the host the server replies from.
 
 ---
@@ -181,7 +183,7 @@ Each link also reports `address` and `port`.
 
 ## Fleet Sharing Metrics
 
-`GET /metrics` reports the first connection only; `GET /connections/:id/metrics` reports a given connection. Both include a `fleet` object once fleet sharing has started on that connection ([configuration](configuration-reference.md#fleet-sharing-advancedv3-only), [protocol](protocol-v3-spec.md)); before that, and on connections with fleet sharing off, `fleet` is `null`. When sharing stops (connection stopped, or socket recovery in progress), the counters stay so Prometheus counters do not reset. A server's `state` then reads `disabled`; a client keeps its last `state` until its fleet stream changes. Server and client fields share the object; each side increments only its own. Prometheus exports every numeric field as `signalk_edge_link_fleet_*` (`members`, `contextsKnown` and `minRateFactor` as gauges, the rest as `_total` counters), and `state` as the `fleet_active` gauge (1 when `active`), with only the `mode` and `instance` labels — no vessel, context or path labels. Fleet series appear only while `fleet` is non-null.
+`GET /metrics` reports the first connection only; `GET /connections/:id/metrics` reports a given connection. Both include a `fleet` object once fleet sharing has started on that connection ([configuration](configuration-reference.md#fleet-sharing-advancedv3-only), [protocol](protocol-v3-spec.md)); before that, and on connections with fleet sharing off, `fleet` is `null`. When sharing stops (connection stopped, or socket recovery in progress), the counters stay so Prometheus counters do not reset. A server's `state` then reads `disabled`; a client keeps its last `state` until its fleet stream changes. Server and client fields share the object; each side increments only its own. Prometheus exports every numeric field as `signalk_edge_link_fleet_*` (`members`, `contextsKnown` and `minRateFactor` as gauges, the rest as `_total` counters), and `state` as the `fleet_active` gauge (1 when `active`), with only the `mode`, `instance` and `connection` labels — no vessel, context or path labels. Fleet series appear only while `fleet` is non-null.
 
 | Field                | Side   | Prometheus                                           | Description                                                                                                                                                                                                                                                                                                                                             |
 | -------------------- | ------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -222,15 +224,15 @@ FLEET_DATA reaches a vessel only while its NAT mapping is open. The client's out
 
 `GET /status` and `GET /metrics` include a `managementAuth` block **only when a management token is configured** (`managementApiToken` or `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`); in open-access mode it is omitted, and `/prometheus` likewise omits `signalk_edge_link_management_auth_requests_total`.
 
-| Field      | Description                                                                                                                                                           |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `total`    | Management auth decisions since route registration                                                                                                                    |
-| `allowed`  | Decisions that allowed the request                                                                                                                                    |
-| `denied`   | Decisions that rejected the request                                                                                                                                   |
-| `byReason` | Counts by reason: `open_access`, `valid_token`, `missing_token`, `invalid_token`, `token_required_unconfigured`, `config_read_error`                                  |
-| `byAction` | Per route action (`status.read`, `metrics.read`, ...; see [api-reference.md](api-reference.md#endpoint-index)): `total`, `allowed`, `denied`, `reasons`, `byDecision` |
+| Field      | Description                                                                                                                                                                                                                                                                 |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `total`    | Management auth decisions since route registration                                                                                                                                                                                                                          |
+| `allowed`  | Decisions that allowed the request                                                                                                                                                                                                                                          |
+| `denied`   | Decisions that rejected the request                                                                                                                                                                                                                                         |
+| `byReason` | Counts by reason: `open_access`, `valid_token`, `missing_token`, `invalid_token`, `token_required_unconfigured`, `config_read_error`, `auth_rate_limited` (failed-auth budget exhausted, [management-tools.md](management-tools.md#failed-token-budget-and-denial-logging)) |
+| `byAction` | Per route action (`status.read`, `metrics.read`, ...; see [api-reference.md](api-reference.md#endpoint-index)): `total`, `allowed`, `denied`, `reasons`, `byDecision`                                                                                                       |
 
-Prometheus: `signalk_edge_link_management_auth_requests_total{decision, reason, action}` (counter). These series carry no `mode` or `instance` label. Token values, transport secrets, client addresses, user agents and raw request paths are never recorded.
+Prometheus: `signalk_edge_link_management_auth_requests_total{decision, reason, action}` (counter). These series carry no `mode`, `instance` or `connection` label. Token values, transport secrets, client addresses, user agents and raw request paths are never recorded.
 
 ---
 
@@ -247,7 +249,8 @@ Alerts run on Advanced (v3) client instances. A metric alerts when its value is 
 | `queueDepth`     | 100             | 500              |
 
 - Notifications (only with `enableNotifications: true`) go to `notifications.signalk-edge-link.<instanceId>.<metric>` (`notifications.signalk-edge-link.<metric>` without an instance ID), with state `warn` for warning and `alert` for critical, and `normal` when the condition clears.
-- Notifications per metric are limited to one per 60 s cooldown; while a level is notified, a change to a different level, up or down, is sent immediately. After a clear the cooldown still runs, so a new alert inside it waits until it expires. A clear is sent only for a metric that was notified.
+- Notifications per metric are limited to one per 60 s cooldown. A level more severe than any already notified in the current cooldown is sent immediately (warning → critical, or an alert after a clear that is above the level cleared); critical → warning, and a re-alert at a level already notified, wait until the cooldown expires. A clear is sent only for a metric that was notified.
+- Stopping, restarting, renaming or deleting the instance, which includes the restart after `enableNotifications` is turned off, sends a `normal` clear for every metric still notified.
 - `activeAlerts` in `GET /monitoring/alerts` and the gauge follow the live condition regardless of cooldown.
 - Prometheus: `signalk_edge_link_alert_<metric>` gauge, 0=ok, 1=warning, 2=critical. One series per metric in `alertThresholds` (plus any active alert), published even when not alerting, so `== 0` rules work. `<metric>` has characters outside `[a-zA-Z0-9_]` replaced by `_`.
 
@@ -297,7 +300,7 @@ When an instance ID is configured, the paths are namespaced as `networking.edgeL
 | `alert_<metric>`                                            | [Alerts](#alerts)                                               |
 | Management auth                                             | [Management API Auth Telemetry](#management-api-auth-telemetry) |
 
-Every series except the management-auth one carries a `mode` label (`"client"` or `"server"`), plus an `instance` label when an instance ID is configured. Smart-batching series are client only; RTT, jitter and link-quality series are omitted until the link has a timed RTT; loss and retransmit-rate series are omitted only while their own value is absent; bonding series appear only with bonding enabled.
+Every series except the management-auth one carries a `mode` label (`"client"` or `"server"`), plus `connection` and `instance` labels, both set to the instance ID, when one is configured. Query by `connection`: Prometheus attaches its own `instance` label (the scrape target) to every series, so with the default `honor_labels: false` the plugin's `instance` is stored as `exported_instance`. `instance` is kept for existing dashboards. Each metric family is one contiguous block, with its `# HELP` and `# TYPE` once, followed by the samples of every instance. Smart-batching series are client only; RTT, jitter and link-quality series are omitted until the link has a timed RTT; loss and retransmit-rate series are omitted only while their own value is absent; bonding series appear only with bonding enabled.
 
 ### Prometheus scrape configuration
 
@@ -316,7 +319,7 @@ scrape_configs:
       - targets: ["signalk-server:3000"]
 ```
 
-Drop the `authorization` block only on an install with no token; [security.md](security.md) explains why that state is not recommended. No Grafana dashboard JSON is bundled; build one from these series.
+Leave `honor_labels` at its default (`false`) so the target's `instance` label is kept, and select a connection with the `connection` label, for example `signalk_edge_link_rtt_milliseconds{connection="vessel-client"}`. Drop the `authorization` block only on an install with no token; [security.md](security.md) explains why that state is not recommended. No Grafana dashboard JSON is bundled; build one from these series.
 
 ---
 

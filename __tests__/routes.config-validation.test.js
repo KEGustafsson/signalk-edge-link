@@ -126,7 +126,7 @@ describe("validateRuntimeConfigBody", () => {
     ["sentence_filter.json", { excludedSentences: ["GSV"] }],
     ["delta_timer.json", {}],
     ["subscription.json", {}],
-    ["sentence_filter.json", {}]
+    ["sentence_filter.json", { excludedSentences: [] }]
   ])("accepts valid payloads for %s", (filename, body) => {
     expect(validateRuntimeConfigBody(filename, body)).toBeNull();
   });

@@ -30,14 +30,23 @@ Once a token is configured, every route requires it, including the read-only one
 
 ### HTTP error codes
 
-| Code | Meaning                                                               |
-| ---- | --------------------------------------------------------------------- |
-| 401  | Invalid or missing token                                              |
-| 403  | Token required but not configured (`requireManagementApiToken: true`) |
-| 429  | Rate limit exceeded (120 req/min/IP)                                  |
-| 503  | Plugin not started                                                    |
+| Code | Meaning                                                                                                                                  |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 401  | Invalid or missing token                                                                                                                 |
+| 403  | Token required but not configured (`requireManagementApiToken: true`)                                                                    |
+| 429  | Rate limit exceeded (120 req/min/IP), or 10 wrong tokens from one source within 60 s ([budget](#failed-token-budget-and-denial-logging)) |
+| 503  | Plugin not started                                                                                                                       |
 
 Full list: [api-reference.md](api-reference.md#conventions).
+
+### Failed-token budget and denial logging
+
+How these protect the management API is in [security.md](security.md#management-api-security). The limits:
+
+- A source that presents 10 wrong tokens within 60 s gets `429 Too many failed authentication attempts, please try again later` on every management request for the rest of that 60 s window, a correct token included. Any spelling of an IPv4-mapped address (`::ffff:192.0.2.7`, `0:0:0:0:0:ffff:c000:207`) counts as its IPv4 address. The same address resolution as the general 120 requests/min limit applies, including the `trust proxy` handling. These refusals count in the auth telemetry as reason `auth_rate_limited`.
+- Failed-auth counts are kept for at most 10,000 sources. While all 10,000 counts are within their window, every other source shares one budget of 10 wrong tokens per 60 s, and once that is spent each of them gets the same `429` until it resets. While that shared budget is within its window, those sources keep counting against it even if other counts expire.
+- A denied request is logged as `[management-api] denied request from <address> action=<action> reason=<reason>`, at most once per minute per source; the next line for that source adds how many denials it left out. Log spacing is kept for at most 10,000 sources and a source's record is never dropped within its minute; a record dropped after it, to make room, first logs `[management-api] <n> more denied from <source> since the last report` if it left denials out.
+- While all 10,000 log records are within their minute, every other source shares one line per minute, which adds how many denials from untracked sources it left out. While that shared line is within its minute, those sources stay on it even if other records expire.
 
 ---
 
@@ -64,13 +73,19 @@ window.__EDGE_LINK_AUTH__ = {
 
 `edge-link-cli` (run as `npm run cli --`) wraps the instance, bonding and status endpoints. Common options:
 
-| Option                 | Default                                           |
-| ---------------------- | ------------------------------------------------- |
-| `--baseUrl=<url>`      | `http://localhost:3000/plugins/signalk-edge-link` |
-| `--token=<token>`      | `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`              |
-| `--format=json\|table` | `json` (list/show/status commands)                |
+| Option                 | Default                                                     |
+| ---------------------- | ----------------------------------------------------------- |
+| `--baseUrl=<url>`      | `http://localhost:3000/plugins/signalk-edge-link`           |
+| `--token=<token>`      | `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`                        |
+| `--token-file <path>`  | Read the token from a file; whitespace around it is removed |
+| `--token -`            | Read the token from standard input                          |
+| `--format=json\|table` | `json` (list/show/status commands)                          |
+
+Prefer the `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` environment variable or `--token-file`: a token passed as `--token=<token>` is visible to other local users in the process list and stays in shell history. `--token` and `--token-file` cannot be combined, and either option without a value, an empty token file or empty standard input is an error; the environment variable is read only when neither option is given. The `<id>` of `instances show|update|delete` is the first argument that is not an option or an option's value, so options may come before or after it.
 
 The CLI sends the token in both `X-Edge-Link-Token` and `Authorization: Bearer`, and warns on stderr when sending it over `http://` to a non-local host.
+
+Exit codes: `0` on success, `1` on an error (bad arguments, a failed request), and `2` from `status` when `healthyInstances` is less than `totalInstances`, so a cron job or health check can act on it.
 
 ```bash
 # Instances (GET/POST/PUT/DELETE /instances)
@@ -84,8 +99,12 @@ npm run cli -- instances delete vessel-client
 npm run cli -- bonding status --format=table
 npm run cli -- bonding update --patch '{"rttThreshold":300}'
 
-# Aggregated status (GET /status)
+# Aggregated status (GET /status); exit code 2 when an instance is unhealthy
 npm run cli -- status --format=table
+
+# Token from a file or standard input instead of the command line
+npm run cli -- status --token-file ~/.config/edge-link/token
+pass show edge-link/token | npm run cli -- status --token -
 ```
 
 `instances update` accepts only the fields listed for [`PUT /instances/:id`](api-reference.md#post-instances-put-instancesid-delete-instancesid); `bonding update` accepts only the fields listed for [`POST /bonding`](api-reference.md#bonding-endpoints).

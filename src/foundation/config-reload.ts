@@ -28,7 +28,6 @@ export interface DebounceHandlerOpts {
   };
   instanceId: string;
   app: SignalKApp;
-  readFallback?: unknown;
 }
 
 /**
@@ -40,7 +39,8 @@ export interface DebounceHandlerOpts {
  */
 export interface DebouncedConfigHandler {
   (): void;
-  flush(): Promise<void>;
+  /** Resolves false when the load failed (already logged), true otherwise. */
+  flush(): Promise<boolean>;
 }
 
 /** Mutable serialization state shared between the producer and queued callers. */
@@ -55,40 +55,34 @@ interface SerializationState {
  * success so a failed apply does not silently swallow the next identical event.
  */
 async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
-  const { name, getFilePath, processConfig, state, instanceId, app, readFallback } = opts;
+  const { name, getFilePath, processConfig, state, instanceId, app } = opts;
   if (state.stopped) {
     return;
   }
   const filePath = getFilePath();
-  let content: string | null;
-  if (readFallback !== undefined) {
-    // Only a genuinely absent file may fall back. Swallowing every read error
-    // here is dangerous for the subscription handler, whose fallback is
-    // `subscribe: [{ path: "*" }]`: a transient EACCES/EIO, or the brief ENOENT
-    // window of an editor's delete-then-create (which fires a `rename` watcher
-    // event), would silently switch a curated path list to the full Signal K
-    // firehose on a metered link.
-    content = filePath
-      ? await readFile(filePath, "utf-8").catch((err: NodeJS.ErrnoException) => {
-          if (err && err.code === "ENOENT") {
-            return null;
-          }
-          app.error(
-            `[${instanceId}] Failed to read ${name} file (${err?.code ?? "unknown"}): ${err?.message ?? String(err)} — keeping previous configuration`
-          );
-          throw err;
-        })
-      : null;
-  } else {
-    content = filePath ? await readFile(filePath, "utf-8") : null;
+  if (!filePath) {
+    throw new Error(`${name} file path is not set — keeping previous configuration`);
   }
+  // Every read failure, a missing file included, keeps the previous
+  // configuration. There is no fallback content: for subscription.json a
+  // missing file (a deleted file, or the gap of an editor's delete-then-
+  // create) would otherwise switch a curated path list to every path.
+  const content = await readFile(filePath, "utf-8").catch((err: NodeJS.ErrnoException) => {
+    throw new Error(
+      `Failed to read ${name} file (${err?.code ?? "unknown"}): ${err?.message ?? String(err)} — keeping previous configuration`
+    );
+  });
 
   if (state.stopped) {
     return;
   }
 
-  const hashSource = content || JSON.stringify(readFallback) || "";
-  const contentHash = crypto.createHash(CONTENT_HASH_ALGORITHM).update(hashSource).digest("hex");
+  // A zero-byte file is what power loss or a full disk leaves behind.
+  if (content.trim() === "") {
+    throw new Error(`${name} file is empty — keeping previous configuration`);
+  }
+
+  const contentHash = crypto.createHash(CONTENT_HASH_ALGORITHM).update(content).digest("hex");
 
   if (contentHash === state.configContentHashes[name]) {
     app.debug(`[${instanceId}] ${name} file unchanged, skipping`);
@@ -98,7 +92,7 @@ async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
   // Parse failure propagates: we do not advance the hash (the update below is
   // gated on success), so a subsequent file event with corrected content is not
   // silently skipped.
-  const parsed: unknown = content ? JSON.parse(content) : readFallback;
+  const parsed: unknown = JSON.parse(content);
 
   // Processing failure propagates too: leaving the previous hash intact lets a
   // retry re-detect the same content as still-pending.
@@ -116,13 +110,14 @@ async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
  * spawns the drain loop; later callers set `rerunRequested` and await the
  * in-flight pass. A naive "attach + recreate" pattern would let two callers
  * both spawn a fresh loop and reintroduce overlap.
+ *
+ * A joining caller settles with the drain loop's outcome: the loop runs one
+ * more pass for its request, so a failure of that pass is its failure too.
  */
 async function runLoad(opts: DebounceHandlerOpts, ser: SerializationState): Promise<void> {
   if (ser.runInFlight) {
     ser.rerunRequested = true;
-    await ser.runInFlight.catch(() => {
-      /* errors surface through the caller's .catch */
-    });
+    await ser.runInFlight;
     return;
   }
   ser.runInFlight = (async () => {
@@ -157,10 +152,19 @@ async function runLoad(opts: DebounceHandlerOpts, ser: SerializationState): Prom
 export function createDebouncedConfigHandler(opts: DebounceHandlerOpts): DebouncedConfigHandler {
   const { name, state, instanceId, app } = opts;
   const ser: SerializationState = { runInFlight: null, rerunRequested: false };
+  // The originating call and every call that joined its drain loop reject with
+  // the same error object; log it once.
+  const reported = new WeakSet<object>();
 
   const reportError = (err: unknown): void => {
     if (state.stopped) {
       return;
+    }
+    if (typeof err === "object" && err !== null) {
+      if (reported.has(err)) {
+        return;
+      }
+      reported.add(err);
     }
     const msg = err instanceof Error ? err.message : String(err);
     app.error(`[${instanceId}] Error handling ${name} change: ${msg}`);
@@ -173,12 +177,14 @@ export function createDebouncedConfigHandler(opts: DebounceHandlerOpts): Debounc
     }, FILE_WATCH_DEBOUNCE_DELAY);
   } as DebouncedConfigHandler;
 
-  handleChange.flush = async function flush(): Promise<void> {
+  handleChange.flush = async function flush(): Promise<boolean> {
     clearTimeout(state.configDebounceTimers[name]);
     try {
       await runLoad(opts, ser);
+      return true;
     } catch (err: unknown) {
       reportError(err);
+      return false;
     }
   };
 

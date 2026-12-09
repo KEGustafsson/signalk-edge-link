@@ -82,7 +82,9 @@ function validateRuntimeConfigBody(filename: string, body: Record<string, unknow
       }
     }
   } else if (filename === "sentence_filter.json") {
-    if (body.excludedSentences !== undefined && !Array.isArray(body.excludedSentences)) {
+    // The reload handler rejects a file without the array, so `{}` would be
+    // saved and then logged as invalid on every reload.
+    if (!Array.isArray(body.excludedSentences)) {
       return "excludedSentences must be an array";
     }
     if (Array.isArray(body.excludedSentences)) {
@@ -97,4 +99,33 @@ function validateRuntimeConfigBody(filename: string, body: Record<string, unknow
   return null;
 }
 
-export { validateRuntimeConfigBody };
+/**
+ * Reports connections that share a `connectionId`. Two stored connections with
+ * one id make every later redacted-secret restore ambiguous, so the save that
+ * would create them is refused instead.
+ */
+function findDuplicateConnectionIds(connections: unknown[]): string | null {
+  const firstIndexById = new Map<string, number>();
+  for (let index = 0; index < connections.length; index++) {
+    const entry = connections[index];
+    const raw =
+      entry && typeof entry === "object"
+        ? (entry as Record<string, unknown>).connectionId
+        : undefined;
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id) {
+      continue;
+    }
+    const first = firstIndexById.get(id);
+    if (first !== undefined) {
+      return (
+        `connections[${first}] and connections[${index}] share connectionId '${id}'; ` +
+        "remove the copy or give it a new connectionId and its own secretKey"
+      );
+    }
+    firstIndexById.set(id, index);
+  }
+  return null;
+}
+
+export { validateRuntimeConfigBody, findDuplicateConnectionIds };

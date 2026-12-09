@@ -32,6 +32,7 @@ import type {
 import { SNAPSHOT_REPLAY_CHUNK_SIZE, SOURCE_SNAPSHOT_INTERVAL_MS } from "../foundation/constants";
 import { collectSourceSnapshot } from "../codec/source-snapshot";
 import { collectValuesSnapshot } from "../codec/values-snapshot";
+import { resetSourceElision } from "../codec/source-elision";
 
 /** Minimum gap between server-initiated full-status replays. Prevents a
  *  restarting or misconfigured server from flooding the link. */
@@ -70,6 +71,9 @@ interface SnapshotServiceContext {
  *  Rate-limited to prevent replay floods across rapid server restarts. */
 function handleFullStatusRequest(ctx: SnapshotServiceContext): void {
   const { state, app, instanceId, metrics, getFullStatusCascadeHandler } = ctx.deps;
+  // The server lost its state; it needs each structured source again even
+  // when the replay below is rate-limited.
+  resetSourceElision(state);
   const now = Date.now();
   if (now - state.lastFullStatusRequestAt < FULL_STATUS_REQUEST_RATE_LIMIT_MS) {
     app.debug(`[${instanceId}] FULL_STATUS_REQUEST rate-limited, skipping`);
@@ -163,6 +167,11 @@ function replayValuesSnapshot(ctx: SnapshotServiceContext, reason: string): void
   if (state.stopped || !state.readyToSend || !state.processDelta) {
     return;
   }
+  // Replays run where the receiver may have restarted (subscribe, socket
+  // recovery, FULL_STATUS_REQUEST): send every structured source again, even
+  // when there is nothing to replay or collecting fails, so the next live
+  // update carries its source.
+  resetSourceElision(state);
   let snapshot: Delta[];
   try {
     snapshot = collectValuesSnapshot(appProxy);

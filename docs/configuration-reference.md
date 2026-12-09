@@ -95,20 +95,20 @@ Under `reliability` on a server connection.
 
 Under `reliability` on a client connection. `retransmitMinAge` must be ≤ `retransmitMaxAge`.
 
-| Field                     | Type    | Default  | Range          | Notes                                                                 |
-| ------------------------- | ------- | -------- | -------------- | --------------------------------------------------------------------- |
-| `retransmitQueueSize`     | number  | `5000`   | 100–50000      | Packets held for retransmission.                                      |
-| `maxRetransmits`          | number  | `3`      | 1–20           | Attempts before a packet is dropped from the queue.                   |
-| `retransmitMaxAge`        | number  | `120000` | 1000–300000 ms | Hard upper age limit for queue entries.                               |
-| `retransmitMinAge`        | number  | `10000`  | 200–30000 ms   | Entries younger than this are never expired.                          |
-| `retransmitRttMultiplier` | number  | `12`     | 2–20           | Per-entry expiry = current RTT × this.                                |
-| `ackIdleDrainAge`         | number  | `20000`  | 500–30000 ms   | After this long without an ACK, entries expire more aggressively.     |
-| `forceDrainAfterAckIdle`  | boolean | `false`  | —              | Clears the queue after `forceDrainAfterMs` without an ACK.            |
-| `forceDrainAfterMs`       | number  | `45000`  | 2000–120000 ms | ACK silence that triggers the force drain.                            |
-| `recoveryBurstEnabled`    | boolean | `true`   | —              | When ACKs resume after an outage, retransmits queued packets quickly. |
-| `recoveryBurstSize`       | number  | `100`    | 10–1000        | Packets per recovery burst.                                           |
-| `recoveryBurstIntervalMs` | number  | `200`    | 50–5000 ms     | Time between recovery bursts.                                         |
-| `recoveryAckGapMs`        | number  | `4000`   | 500–120000 ms  | ACK silence needed before recovery bursts start.                      |
+| Field                     | Type    | Default  | Range          | Notes                                                                                                                                                       |
+| ------------------------- | ------- | -------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retransmitQueueSize`     | number  | `5000`   | 100–50000      | Packets held for retransmission.                                                                                                                            |
+| `maxRetransmits`          | number  | `3`      | 1–20           | Attempts before a packet is dropped from the queue.                                                                                                         |
+| `retransmitMaxAge`        | number  | `120000` | 1000–300000 ms | Hard upper age limit for queue entries.                                                                                                                     |
+| `retransmitMinAge`        | number  | `10000`  | 200–30000 ms   | Entries younger than this are never expired.                                                                                                                |
+| `retransmitRttMultiplier` | number  | `12`     | 2–20           | Per-entry expiry = current RTT × this.                                                                                                                      |
+| `ackIdleDrainAge`         | number  | `20000`  | 500–30000 ms   | After this long without an ACK, entries expire more aggressively.                                                                                           |
+| `forceDrainAfterAckIdle`  | boolean | `false`  | —              | Clears the queue after `forceDrainAfterMs` without an ACK; as for any packet dropped unacknowledged, the next values and `source` objects are sent in full. |
+| `forceDrainAfterMs`       | number  | `45000`  | 2000–120000 ms | ACK silence that triggers the force drain.                                                                                                                  |
+| `recoveryBurstEnabled`    | boolean | `true`   | —              | When ACKs resume after an outage, retransmits queued packets quickly.                                                                                       |
+| `recoveryBurstSize`       | number  | `100`    | 10–1000        | Packets per recovery burst.                                                                                                                                 |
+| `recoveryBurstIntervalMs` | number  | `200`    | 50–5000 ms     | Time between recovery bursts.                                                                                                                               |
+| `recoveryAckGapMs`        | number  | `4000`   | 500–120000 ms  | ACK silence needed before recovery bursts start.                                                                                                            |
 
 ---
 
@@ -146,7 +146,7 @@ Under `bonding`. Behavior: [bonding.md](bonding.md). Primary and backup must dif
 | `failover.failbackDelay`       | number  | `30000`         | 5000–300000 ms  | Wait after the primary recovers before switching back. |
 | `failover.heartbeatTimeout`    | number  | `5000`          | 1000–30000 ms   | A link with no response for this long is marked DOWN.  |
 
-If `primary` or `backup` is missing at runtime, the client uses `udpAddress:udpPort` for the primary and `udpAddress:udpPort+1` for the backup. With `udpPort` 65535 that backup port does not exist, so validation then requires `backup.address` and `backup.port`.
+If `primary` or `backup` is missing at runtime, the client uses `udpAddress:udpPort` for the primary and `udpAddress:udpPort+1` for the backup. A `primary` or `backup` object that is present replaces that fallback whole, so with `enabled: true` validation requires both its `address` (non-empty) and `port`; `interface` stays optional. With `udpPort` 65535 the fallback backup port does not exist, so validation then requires `backup.address` and `backup.port`.
 
 ---
 
@@ -231,10 +231,10 @@ A complete pair is in [`samples/v3-fleet-sharing.json`](../samples/v3-fleet-shar
 Client connections keep three JSON files that the dashboard and the API (`GET`/`POST /config/:filename`, see [api-reference.md](api-reference.md)) can change without a plugin restart. The plugin watches them (300 ms debounce) and reloads on change. Location:
 
 ```text
-<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<instanceId>/
+<signalk-data-dir>/plugin-config-data/signalk-edge-link/instances/<dir>/
 ```
 
-`<instanceId>` is the slug of the connection `name`. A missing file is created with the default content: `{ "deltaTimer": 1000 }`, `{ "context": "*", "subscribe": [{ "path": "*" }] }` and `{ "excludedSentences": ["GSV"] }`. The JSON blocks below are examples; the tables give the defaults.
+For a connection with a `connectionId`, `<dir>` is derived from that ID ([`runtimeDirName`](../src/app/config/watcher.ts)), so renaming or reordering connections keeps their files once they are in that directory. When several connections in the stored config share a `connectionId`, the first valid one starts and each later one is listed, not started, with a configuration error that names the duplicate. A connection without a `connectionId` uses its instance ID: the slug of its `name`, with a suffix `-1`, `-2`, … when a connection earlier in the list already has that ID. The suffix therefore depends on the other connections and their order: if `Engine` is listed first and uses `engine`, renaming a later `Aux` to `engine` gives it `engine-1`. A rename or reorder that keeps the instance ID (for example `Engine` to `engine` in the same place) keeps the same directory and files; one that changes it switches to the directory of the new instance ID, which may already exist and hold another connection's earlier files. On the first start with a `connectionId`, an existing `instances/<instanceId>/` directory for the connection's current name is copied to `instances/<dir>/` and left in place. It is copied rather than moved because the instance ID follows the name and position: after a reorder it can name the directory of a connection without a `connectionId`, which finds its files there again once the order is restored. The copy appears in `instances/<dir>/` complete or not at all; if it fails, the error is logged, the old directory is used for that run and the copy is retried at the next start. Once `instances/<dir>/` exists it always takes precedence: the `instances/<instanceId>/` directory is not copied again or merged, and edits made only there are not picked up. It can be deleted once no connection without a `connectionId` uses that name. Keep the connection's instance ID (its name and position) until that copy has succeeded: a connection whose instance ID changes before then copies the directory of its new instance ID instead (if one exists), otherwise starts with a new directory. The directory also holds `replay_epoch.json` and `fleet-learned.json`. Only a file missing from the resulting directory is created, with the default content: `{ "deltaTimer": 1000 }`, `{ "context": "*", "subscribe": [{ "path": "*" }] }` and `{ "excludedSentences": ["GSV"] }`. A file that exists but is empty or not valid JSON is never replaced by the default: a running connection keeps its previous configuration and logs an error. A file that goes missing while the connection runs is treated the same way, until it is created again. If `subscription.json` cannot be loaded when a client starts (it is missing because its default could not be written, or it is empty, not valid JSON or unreadable), nothing is subscribed; a missing file is never replaced by an in-memory subscription to every path, so live updates are not sent (a values-snapshot replay, such as after UDP socket recovery or a receiver's full-status request, still sends the values from the current tree that pass the outbound filters), the connection reports the unhealthy status `subscription.json invalid or unreadable — no live updates are subscribed`, and the file is re-read on every change and every 30 s until it loads. The JSON blocks below are examples; the tables give the defaults.
 
 ### delta_timer.json
 
@@ -274,7 +274,7 @@ Which Signal K paths are sent, and metadata streaming.
 
 ### sentence_filter.json
 
-Drops deltas from the listed NMEA 0183 sentence types before sending.
+Client connections drop updates whose `source.sentence` is one of the listed sentence types before sending. The match is on `source.sentence` alone, whatever the source's `type`; updates without a structured `source` (only `$source`, which names the talker but not the sentence) or without a `sentence` are not affected. Dropped updates are counted in a debug log line at most every 10 s.
 
 ```json
 { "excludedSentences": ["GSV", "GSA", "VTG", "GLL"] }

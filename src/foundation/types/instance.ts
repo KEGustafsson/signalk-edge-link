@@ -26,6 +26,9 @@ export interface InstanceState {
   instanceStatus: string;
   /** True while the connection is operating normally and sending/receiving data. */
   isHealthy: boolean;
+  /** Incremented on every status change; `start()` compares it to tell a status
+   *  set by the current start attempt from one left by an earlier attempt. */
+  statusSeq: number;
   /** Active configuration for this instance; null when the plugin is stopped. */
   options: ConnectionConfig | null;
   /** Bound UDP socket; null before `start()` or after `stop()`. */
@@ -64,6 +67,9 @@ export interface InstanceState {
   subscriptionFile: string | null;
   /** Path to the NMEA sentence filter file; null if not set. */
   sentenceFilterFile: string | null;
+  /** Directory holding this connection's runtime files (client mode, set at
+   *  start); keyed by connectionId when the connection has one. */
+  runtimeDir?: string | null;
   /** NMEA sentence types excluded from forwarding. */
   excludedSentences: string[];
   /** Timestamp (ms since epoch) of the last successfully received packet. */
@@ -95,6 +101,8 @@ export interface InstanceState {
   socketRecoveryInProgress: boolean;
   /** Batch-flush timer handle; null when not armed. */
   deltaTimer: ReturnType<typeof setTimeout> | null;
+  /** Re-arms the batch-flush timer with the current `deltaTimerTime`. */
+  rescheduleDeltaTimer?: () => void;
   /** Active v2/v3 client pipeline instance; null in server mode or before start. */
   pipeline: ClientPipelineApi | null;
   /** Active v2/v3 server pipeline instance; null in client mode or before start. */
@@ -160,6 +168,8 @@ export interface InstanceBundle {
   name: string;
   state: InstanceState;
   metricsApi: MetricsApi;
+  /** Apply a saved runtime file now; see ConnectionApi.reloadRuntimeFile. */
+  reloadRuntimeFile?: (filename: string) => Promise<boolean>;
 }
 
 /** Instance registry for looking up active plugin instances. */

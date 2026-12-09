@@ -129,8 +129,153 @@ export function stripOwnDataFromDelta(delta: Delta | null | undefined): Delta | 
   return { ...delta, updates: surviving };
 }
 
-function isValidValuePath(path: unknown): path is string {
-  return typeof path === "string" && path.trim().length > 0;
+/** Deepest object/array nesting accepted in a value. A received value nested
+ *  thousands of levels deep passed sanitize and made every later
+ *  JSON.stringify / recursive walk throw RangeError. */
+export const MAX_VALUE_DEPTH = 32;
+/** Most object/array/leaf nodes accepted in one value. */
+export const MAX_VALUE_NODES = 10_000;
+
+const UNSAFE_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+
+function hasUnsafeSegment(path: string): boolean {
+  // Cheap substring pre-check: the split only runs for the rare path that
+  // contains one of the names at all.
+  if (!path.includes("__proto__") && !path.includes("constructor") && !path.includes("prototype")) {
+    return false;
+  }
+  return path.split(".").some((segment) => UNSAFE_PATH_SEGMENTS.has(segment));
+}
+
+/**
+ * A value path is a non-blank string without prototype-bearing segments, or
+ * exactly "" with a plain-object value: the Signal K root-attribute form
+ * (`{path: "", value: {name, mmsi, ...}}`) that AIS static data uses.
+ */
+function isValidValuePath(path: unknown, value: unknown): path is string {
+  if (typeof path !== "string") {
+    return false;
+  }
+  if (path === "") {
+    return isObject(value);
+  }
+  return path.trim().length > 0 && !hasUnsafeSegment(path);
+}
+
+/** Outcome of walking a value: acceptable as-is, acceptable once non-finite
+ *  numbers become null, or rejected. */
+type ValueCheck = "ok" | "normalize" | "reject";
+
+interface WalkBudget {
+  nodes: number;
+}
+
+function checkValue(value: unknown, depth: number, budget: WalkBudget): ValueCheck {
+  if (++budget.nodes > MAX_VALUE_NODES) {
+    return "reject";
+  }
+  switch (typeof value) {
+    case "string":
+    case "boolean":
+      return "ok";
+    case "number":
+      return Number.isFinite(value) ? "ok" : "normalize";
+    case "object":
+      return value === null ? "ok" : checkContainer(value, depth, budget);
+    default:
+      // undefined, bigint, symbol, function: JSON drops or throws on them.
+      return "reject";
+  }
+}
+
+function checkContainer(value: object, depth: number, budget: WalkBudget): ValueCheck {
+  if (depth >= MAX_VALUE_DEPTH) {
+    return "reject";
+  }
+  let result: ValueCheck = "ok";
+  if (Array.isArray(value)) {
+    if (value.length > MAX_VALUE_NODES) return "reject";
+    for (let i = 0; i < value.length; i++) {
+      // JSON and msgpack both encode an undefined element (or hole) as null,
+      // which the receiver counts as a node, so count it here as well.
+      if (value[i] === undefined) {
+        if (++budget.nodes > MAX_VALUE_NODES) return "reject";
+        continue;
+      }
+      const r = checkValue(value[i], depth + 1, budget);
+      if (r === "reject") return r;
+      if (r === "normalize") result = r;
+    }
+    return result;
+  }
+  for (const key of Object.keys(value)) {
+    if (UNSAFE_PATH_SEGMENTS.has(key)) {
+      return "reject";
+    }
+    const entry = (value as Record<string, unknown>)[key];
+    // An undefined property is dropped by JSON and by the msgpack encoder
+    // (ignoreUndefined), so it is not a reason to reject the whole value.
+    if (entry === undefined) continue;
+    const r = checkValue(entry, depth + 1, budget);
+    if (r === "reject") return r;
+    if (r === "normalize") result = r;
+  }
+  return result;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isObject(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Replace NaN/±Infinity with null, the way JSON.stringify encodes them, so a
+ *  msgpack link delivers the same value a JSON link does. Only arrays and
+ *  plain objects are rebuilt; any other object (a Date, a class instance) is
+ *  returned as is, so it encodes the same as on the path that skips this. */
+function normalizeNonFinite(value: unknown): unknown {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (Array.isArray(value)) {
+    return value.map(normalizeNonFinite);
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      out[key] = normalizeNonFinite(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Validate one value entry. Returns the entry unchanged, a copy with
+ * non-finite numbers replaced by null, or null to drop it. An entry without a
+ * value (or with `value: undefined`) is dropped: Signal K requires `value`,
+ * and JSON would strip it to a bare `{path}`. `value: null` is valid.
+ */
+function sanitizeValueEntry(rawValue: unknown): DeltaValue | null {
+  if (!isObject(rawValue) || !isValidValuePath(rawValue.path, rawValue.value)) {
+    return null;
+  }
+  const value = rawValue.value;
+  if (value === undefined) {
+    return null;
+  }
+  // Scalars are the common case; skip the walk for them.
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return rawValue as unknown as DeltaValue;
+  }
+  const check = checkValue(value, 0, { nodes: 0 });
+  if (check === "reject") {
+    return null;
+  }
+  if (check === "normalize") {
+    return { ...(rawValue as unknown as DeltaValue), value: normalizeNonFinite(value) };
+  }
+  return rawValue as unknown as DeltaValue;
 }
 
 /** Result of sanitizing a single update for Signal K. */
@@ -165,17 +310,20 @@ function sanitizeUpdateForSignalK(rawUpdate: unknown): SanitizeUpdateResult {
   let validCount = 0;
   for (let i = 0; i < rawValues.length; i++) {
     const rawValue = rawValues[i];
-    if (!isObject(rawValue) || !isValidValuePath(rawValue.path)) {
+    const entry = sanitizeValueEntry(rawValue);
+    if (entry === null || entry !== rawValue) {
       if (values === null) {
-        // First rejection: materialize the values accepted so far.
+        // First rejection or rewrite: materialize the values accepted so far.
         values = rawValues.slice(0, i) as unknown as DeltaValue[];
       }
       updateChanged = true;
-      continue;
+      if (entry === null) {
+        continue;
+      }
     }
     validCount++;
     if (values !== null) {
-      values.push(rawValue as unknown as DeltaValue);
+      values.push(entry);
     }
   }
 
@@ -197,6 +345,11 @@ function sanitizeUpdateForSignalK(rawUpdate: unknown): SanitizeUpdateResult {
  */
 export function sanitizeDeltaForSignalK(delta: Delta | null | undefined): Delta | null {
   if (!delta || !Array.isArray(delta.updates)) {
+    return null;
+  }
+  // A missing context means "self" to Signal K; any non-string one is garbage
+  // that downstream string handling (fleet scope, meta keys) would mishandle.
+  if (delta.context !== undefined && typeof delta.context !== "string") {
     return null;
   }
 

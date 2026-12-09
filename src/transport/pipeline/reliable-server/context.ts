@@ -13,6 +13,7 @@
 
 import * as crypto from "node:crypto";
 import { normalizeKey } from "../../../codec/crypto";
+import { createSourceRefCache, type SourceRefCache } from "../../../codec/source-elision";
 import { PacketBuilder, PacketParser } from "../../../codec/packet-codec";
 import { SequenceTracker } from "../../reliability/sequence";
 import { ReplayWindow } from "../../reliability/replay-window";
@@ -74,6 +75,12 @@ export interface ClientSession {
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */
   valueDedupState: ValueDedupState | null;
+  /** When this session was last asked to resend its sources because a
+   *  source reference it sent was unknown (0: never). */
+  lastSourceRefRequestAt: number;
+  /** A FULL_STATUS_REQUEST for abandoned gaps is queued for this turn of the
+   *  event loop, so one loss burst sends one request. */
+  gapResyncPending: boolean;
   /** Fleet sharing state while this session is accepted (protocol-v3-spec
    *  §15); null or absent otherwise. */
   fleet?: FleetSessionState | null;
@@ -173,6 +180,9 @@ export interface ServerContext {
    * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
    */
   handshakedAddresses: Map<string, number>;
+  /** Structured sources received, by (client, digest), to resolve the
+   *  references senders put in their place (codec/source-elision.ts). */
+  sourceRefs: SourceRefCache;
   /** Fleet sharing state; null when `fleetSharing.enabled` is off. */
   fleet: FleetServerState | null;
   mut: ServerMutableState;
@@ -421,6 +431,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
     replayGuards: new Map<string, ReplayGuard>(),
     handshakedAddresses: new Map<string, number>(),
+    sourceRefs: createSourceRefCache(),
     fleet: createFleetServerState({ state }),
     mut: createMutableState()
   };

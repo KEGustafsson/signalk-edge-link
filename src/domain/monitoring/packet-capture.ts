@@ -10,6 +10,7 @@
  * @module lib/packet-capture
  */
 
+import net from "node:net";
 import { HEADER_SIZE, getTypeName } from "../../codec/packet-codec";
 import {
   PACKET_CAPTURE_MAX_PACKETS,
@@ -26,6 +27,64 @@ const PCAP_THISZONE = 0;
 const PCAP_SIGFIGS = 0;
 const PCAP_SNAPLEN = 65535;
 const PCAP_LINKTYPE_USER0 = 147; // User-defined (DLT_USER0) - for custom protocols
+
+/**
+ * Fixed-size pseudo-header written before each packet's bytes:
+ *   0     direction: 0 = sent, 1 = received
+ *   1     peer address family: 4, 6, or 0 when unknown
+ *   2-3   peer UDP port, big-endian
+ *   4-19  peer address: IPv6 in 16 bytes, IPv4 in bytes 4-7, zero when unknown
+ * Fixed so Wireshark's DLT_USER table can skip it with "Header size" 20.
+ */
+const PCAP_PSEUDO_HEADER_SIZE = 20;
+
+function buildPseudoHeader(direction: string, address: string, port: number): Buffer {
+  const header = Buffer.alloc(PCAP_PSEUDO_HEADER_SIZE);
+  header[0] = direction === "recv" ? 1 : 0;
+  header.writeUInt16BE(Number.isInteger(port) && port >= 0 && port <= 0xffff ? port : 0, 2);
+  const zoneIndex = address.indexOf("%");
+  let addr = zoneIndex >= 0 ? address.slice(0, zoneIndex) : address;
+  if (/^::ffff:/i.test(addr) && net.isIPv4(addr.slice(7))) {
+    addr = addr.slice(7);
+  }
+  if (net.isIPv4(addr)) {
+    header[1] = 4;
+    addr.split(".").forEach((octet, i) => {
+      header[4 + i] = Number(octet);
+    });
+  } else if (net.isIPv6(addr)) {
+    header[1] = 6;
+    ipv6ToBytes(addr).copy(header, 4);
+  }
+  return header;
+}
+
+/** Expand a valid IPv6 literal (with optional embedded IPv4 tail) to 16 bytes. */
+function ipv6ToBytes(addr: string): Buffer {
+  const toWords = (part: string): number[] => {
+    if (!part) return [];
+    const words: number[] = [];
+    for (const group of part.split(":")) {
+      if (group.includes(".")) {
+        const [a, b, c, d] = group.split(".").map(Number);
+        words.push((a << 8) | b, (c << 8) | d);
+      } else {
+        words.push(parseInt(group, 16));
+      }
+    }
+    return words;
+  };
+  const [head, tail] = addr.split("::");
+  const headWords = toWords(head);
+  const tailWords = tail === undefined ? [] : toWords(tail);
+  const words =
+    tail === undefined
+      ? headWords
+      : [...headWords, ...new Array(8 - headWords.length - tailWords.length).fill(0), ...tailWords];
+  const out = Buffer.alloc(16);
+  words.forEach((word, i) => out.writeUInt16BE(word, i * 2));
+  return out;
+}
 
 // ── Packet Capture ──
 
@@ -71,17 +130,24 @@ class PacketCapture {
    * @param {string} direction - "send" or "recv"
    * @param {Object} [meta] - Optional metadata {address, port}
    */
-  capture(data: Buffer, direction: string, meta: { address?: string; port?: number } = {}): void {
+  capture(
+    data: Buffer,
+    direction: string,
+    meta: { address?: string; port?: number } | null = {}
+  ): void {
     if (!this.enabled) {
       return;
     }
 
+    // A caller's peer reference can be cleared across an await; record the
+    // packet without a peer rather than throw in the send path.
+    const peer = meta || {};
     const entry = {
       timestamp: Date.now(),
       data: Buffer.from(data), // Copy to prevent mutation
       direction,
-      address: meta.address || "",
-      port: meta.port || 0,
+      address: peer.address || "",
+      port: peer.port || 0,
       length: data.length
     };
 
@@ -116,10 +182,10 @@ class PacketCapture {
     let totalSize = 24;
 
     for (const pkt of this.packets) {
-      // Add direction marker (1 byte: 0=send, 1=recv) as prefix
-      const dirByte = Buffer.alloc(1);
-      dirByte[0] = pkt.direction === "recv" ? 1 : 0;
-      const packetData = Buffer.concat([dirByte, pkt.data]);
+      const packetData = Buffer.concat([
+        buildPseudoHeader(pkt.direction, pkt.address, pkt.port),
+        pkt.data
+      ]);
 
       // Per-packet header (16 bytes)
       const recordHeader = Buffer.alloc(16);

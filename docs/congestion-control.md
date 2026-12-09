@@ -89,7 +89,7 @@ curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://local
 
 ## Manual Override
 
-`POST /delta-timer` with `value` (100–10000 ms) sets the send interval and puts the controller in manual mode, where it stops adjusting. `{"mode": "auto"}` resumes automatic mode. Manual mode is held in memory only.
+`POST /delta-timer` with `value` (100–10000 ms) sets the send interval, restarts the running batch timer with it, and puts the controller in manual mode, where it stops adjusting. `{"mode": "auto"}` resumes automatic mode; with `congestionControl.enabled` off it answers `409`, since nothing would adjust the timer. Manual mode is held in memory only.
 
 ```bash
 # Lock the timer to 500 ms → {"deltaTimer": 500, "mode": "manual"}

@@ -34,7 +34,9 @@ function validateStartPreconditions(ctx: ConnectionContext): void {
 
   const fail = (msg: string): never => {
     app.error(`[${instanceId}] ${msg}`);
+    ctx.startFailure = msg;
     ctx.setStatus(msg, false);
+    ctx.recordError("general", msg);
     lifecycle.forceStop();
     state.stopped = true;
     throw new Error(`[${instanceId}] ${msg}`);
@@ -51,6 +53,31 @@ function validateStartPreconditions(ctx: ConnectionContext): void {
   }
 }
 
+/** Status text for a failed start: the unhealthy status this start attempt
+ *  set (e.g. a bind error), else the error message without its `[instanceId]`
+ *  prefix. A status older than `statusSeqAtStart` is a previous attempt's
+ *  failure and must not be reported as this one's cause. `useStatus` is false
+ *  for a socket error recorded during startup: it set no status, so a later
+ *  one (e.g. a failed initial subscription load) is not its cause. */
+function startFailureText(
+  ctx: ConnectionContext,
+  err: unknown,
+  statusSeqAtStart: number,
+  useStatus: boolean
+): string {
+  const { state, instanceId } = ctx;
+  if (
+    useStatus &&
+    state.statusSeq !== statusSeqAtStart &&
+    state.instanceStatus &&
+    !state.isHealthy
+  ) {
+    return state.instanceStatus;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).replace(`[${instanceId}] `, "");
+  return `Failed to start: ${msg}`;
+}
+
 /** Start the connection (bind socket, begin handshake, transition to Ready). */
 export async function start(ctx: ConnectionContext): Promise<void> {
   const { options, lifecycle, state } = ctx;
@@ -62,9 +89,11 @@ export async function start(ctx: ConnectionContext): Promise<void> {
   }
   ctx.socketRecoveryBackoffMs = SOCKET_RECOVERY_BASE_MS;
   ctx.startingSocketError = null;
+  ctx.startFailure = null;
   state.stopped = false;
   state.options = options;
   state.isServerMode = isServer(ctx);
+  const statusSeqAtStart = state.statusSeq;
 
   // Throws (after forcing Stopped) on an invalid key or port, so nothing
   // below runs for a config that cannot start.
@@ -81,6 +110,7 @@ export async function start(ctx: ConnectionContext): Promise<void> {
     OUTBOUND_DEDUPE_CLEANUP_INTERVAL_MS
   );
 
+  let recordedSocketError: Error | null = null;
   try {
     if (isServer(ctx)) {
       await startServer(ctx);
@@ -91,15 +121,18 @@ export async function start(ctx: ConnectionContext): Promise<void> {
     // not touch a socket the startup path still owns); surface it now instead
     // of declaring Ready on a possibly dead socket.
     if (ctx.startingSocketError) {
-      const socketError = ctx.startingSocketError;
+      recordedSocketError = ctx.startingSocketError;
       ctx.startingSocketError = null;
-      throw socketError;
+      throw recordedSocketError;
     }
     if (!lifecycle.isShuttingDown()) {
       lifecycle.transition("Ready", (msg) => ctx.app.error(msg));
       state.readyToSend = true;
     }
   } catch (err) {
+    // Keep the cause (e.g. "Failed to start – port N already in use") as the
+    // status; stop() would otherwise overwrite it with "Stopped".
+    ctx.startFailure = startFailureText(ctx, err, statusSeqAtStart, err !== recordedSocketError);
     // Full teardown before rethrowing: startServer()/startClient() may have
     // allocated sockets, timers, heartbeat, or pipeline state before failing.
     // stop() is idempotent, so it is safe even from a partial start and even
@@ -262,5 +295,11 @@ export function stop(ctx: ConnectionContext): void {
   runTeardownPhase(ctx, "pipeline", () => teardownPipelines(ctx));
   runTeardownPhase(ctx, "monitoring/socket", () => teardownMonitoringAndSocket(ctx));
 
-  ctx.setStatus("Stopped", false);
+  if (ctx.startFailure) {
+    // resetMetrics() above cleared lastError; record the cause again.
+    ctx.recordError("general", ctx.startFailure);
+    ctx.setStatus(ctx.startFailure, false);
+  } else {
+    ctx.setStatus("Stopped", false);
+  }
 }

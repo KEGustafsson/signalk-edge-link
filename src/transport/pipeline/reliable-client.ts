@@ -24,6 +24,7 @@ import { PacketBuilder, PacketParser } from "../../codec/packet-codec";
 import { RetransmitQueue } from "../reliability/retransmit-queue";
 import { resetValueDedupState } from "../../codec/value-dedup";
 import { resetPathThrottleState } from "../../codec/delta-sanitizer";
+import { resetSourceElision } from "../../codec/source-elision";
 import { MetricsPublisher } from "../metrics/publisher";
 import { CongestionControl } from "../congestion";
 import { BondingManager } from "../bonding";
@@ -176,7 +177,9 @@ function buildClientContext(
   // every later sentinel for those paths expands to a stale value. The
   // throttle deadband state has the same failure mode — a value recorded as
   // "sent" that never arrived would suppress every later value within the
-  // deadband of it — so it resets alongside.
+  // deadband of it — so it resets alongside. A structured source the packet
+  // carried may not have arrived either, so the next update carries each one
+  // again instead of a reference the receiver may be unable to resolve.
   const dedupState = createDedupState();
   const throttleState = createThrottleState();
 
@@ -188,6 +191,7 @@ function buildClientContext(
     onPacketDropped: (sequence, reason) => {
       resetValueDedupState(dedupState);
       resetPathThrottleState(throttleState);
+      resetSourceElision(state);
       app.debug(`v2 dedup/throttle baseline reset: seq=${sequence} ${reason} without delivery`);
     }
   });
@@ -341,6 +345,9 @@ function buildControlApi(ctx: ClientContext) {
  * its subscription and delta-timer files; null when the app has no data dir.
  */
 function learnedContextsFile(app: SignalKApp, state: InstanceState): string | null {
+  if (state.runtimeDir) {
+    return path.join(state.runtimeDir, "fleet-learned.json");
+  }
   if (typeof app.getDataDirPath !== "function" || !state.instanceId) {
     return null;
   }
