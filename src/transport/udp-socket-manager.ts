@@ -34,8 +34,11 @@ const resolvedHosts = new Map<string, Set<string>>();
 /** Hostnames with a lookup in flight, so callers issue one at a time. */
 const pendingHostLookups = new Set<string>();
 /**
- * When each hostname was last looked up, successfully or not. Without it a
- * name that fails to resolve would start a lookup per call, i.e. per packet.
+ * performance.now() of each hostname's last lookup, successful or not. Without
+ * it a name that fails to resolve would start a lookup per call, i.e. per
+ * packet. Monotonic: with Date.now() a wall clock stepped back would hold off
+ * the refresh, and sends would stay on a stale address, for the size of the
+ * step.
  */
 const hostLookupAttemptedAt = new Map<string, number>();
 
@@ -58,11 +61,12 @@ export function refreshHostResolution(host: string, onFailure?: (message: string
     return;
   }
   const lastAttempt = hostLookupAttemptedAt.get(key);
-  if (lastAttempt !== undefined && Date.now() - lastAttempt < HOST_LOOKUP_INTERVAL_MS) {
+  const now = performance.now();
+  if (lastAttempt !== undefined && now - lastAttempt < HOST_LOOKUP_INTERVAL_MS) {
     return;
   }
   pendingHostLookups.add(key);
-  hostLookupAttemptedAt.set(key, Date.now());
+  hostLookupAttemptedAt.set(key, now);
   lookup(key, { all: true }, (err, addresses) => {
     pendingHostLookups.delete(key);
     if (err || !Array.isArray(addresses) || addresses.length === 0) {

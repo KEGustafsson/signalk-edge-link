@@ -114,6 +114,12 @@ export interface ReplayGuard {
    * rejected as a rotated-port replay and silently dropped.
    */
   handshaked: boolean;
+  /**
+   * Order (epoch, then timestamp) of the newest HELLO seen from this peer.
+   * A HELLO `resync` request is honoured only on a HELLO newer than this, so
+   * a replayed one does nothing (hello-resync.ts).
+   */
+  lastHello: { epoch: number; ts: number };
 }
 
 /**
@@ -234,7 +240,8 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
     window: new ReplayWindow(),
     metaWindow: new ReplayWindow(),
     lastSeen: now,
-    handshaked: false
+    handshaked: false,
+    lastHello: { epoch: 0, ts: 0 }
   };
   replayGuards.set(peerKey, guard);
   return guard;

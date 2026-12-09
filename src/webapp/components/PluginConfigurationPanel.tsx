@@ -105,6 +105,32 @@ function defaultServerConnection(name?: string): ConnectionData {
 const REDACTED_SECRET = "[redacted]";
 
 /**
+ * After a save that changed managementApiToken, store it in this browser so
+ * the restarted plugin's requests authenticate. Not when the server reports
+ * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
+ * browser's working token with the saved one would lock the panel out.
+ */
+function adoptSavedToken(token: string, envOverrides: boolean): { stored: boolean; note: string } {
+  if (envOverrides) {
+    return {
+      stored: false,
+      note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token."
+    };
+  }
+  if (storeToken(token)) {
+    const key = readRuntimeAuthConfig().localStorageKey;
+    return {
+      stored: true,
+      note: `The new management token was stored in this browser (localStorage key "${key}") so later requests authenticate. Use "Forget stored token" to remove it.`
+    };
+  }
+  return {
+    stored: false,
+    note: "This browser refused to store the new management token; enter it when prompted."
+  };
+}
+
+/**
  * Rewrite the legacy values the backend accepts (normalizeServerType and the
  * protocolVersion aliases in src/connection-config.ts) into the forms the
  * panel's schema and mode checks understand. Without this `serverType: true`
@@ -1028,17 +1054,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           newToken !== REDACTED_SECRET &&
           managementApiToken !== loadedTokenRef.current
         ) {
-          const key = readRuntimeAuthConfig().localStorageKey;
-          if (storeToken(newToken)) {
-            setHasStoredToken(true);
-            setTokenNote(
-              `The new management token was stored in this browser (localStorage key "${key}") so later requests authenticate. Use "Forget stored token" to remove it.`
-            );
-          } else {
-            setTokenNote(
-              "This browser refused to store the new management token; enter it when prompted."
-            );
-          }
+          const outcome = adoptSavedToken(newToken, body.managementTokenFromEnvironment === true);
+          if (outcome.stored) setHasStoredToken(true);
+          setTokenNote(outcome.note);
           loadedTokenRef.current = managementApiToken;
         }
       } else {

@@ -51,6 +51,9 @@ interface QueueEntry {
    */
   sentAtHr: number;
   attempts: number;
+  /** True once a send of this packet, first or retransmitted, has completed:
+   *  the packet has left this host at least once. */
+  transmitted: boolean;
   /** Add counter matching this entry's live node in the age heap. */
   heapOrder: number;
 }
@@ -67,6 +70,12 @@ interface RetransmitQueueConfig {
    * Acknowledged removals never fire this.
    */
   onPacketDropped?: (sequence: number, reason: DropReason, attempts: number) => void;
+  /**
+   * Called for each packet an ACK removes, with the retransmits it took.
+   * Together with `onPacketDropped` every queued packet reports exactly one
+   * outcome.
+   */
+  onPacketAcknowledged?: (sequence: number, attempts: number) => void;
 }
 
 export type DropReason = "evicted" | "abandoned" | "expired";
@@ -75,6 +84,8 @@ export interface RetransmitPacket {
   sequence: number;
   packet: Buffer;
   attempt: number;
+  /** Whether a send of this packet had completed before this retransmit. */
+  transmitted: boolean;
 }
 
 interface QueueStats {
@@ -93,6 +104,7 @@ export class RetransmitQueue {
   /** Most recent abandoned sequence, for operator diagnostics. */
   lastAbandonedSeq: number | null;
   private onPacketDropped?: (sequence: number, reason: DropReason, attempts: number) => void;
+  private onPacketAcknowledged?: (sequence: number, attempts: number) => void;
   /**
    * Lazy-deletion min-heap over `originalTimestamp`, so `_evictOldest` — which
    * runs on every `add()` once the queue is full, i.e. per outbound packet
@@ -110,6 +122,7 @@ export class RetransmitQueue {
     this.abandonedCount = 0;
     this.lastAbandonedSeq = null;
     this.onPacketDropped = config.onPacketDropped;
+    this.onPacketAcknowledged = config.onPacketAcknowledged;
     this.ageHeap = [];
     this.addCounter = 0;
   }
@@ -126,6 +139,21 @@ export class RetransmitQueue {
       this.onPacketDropped(sequence >>> 0, reason, attempts);
     } catch {
       // A failing observer must not corrupt queue bookkeeping.
+    }
+  }
+
+  /** Remove acknowledged entries and report each one; see onPacketAcknowledged. */
+  private removeAcknowledged(sequences: number[]): void {
+    for (const seq of sequences) {
+      const entry = this.queue.get(seq);
+      this.queue.delete(seq);
+      if (entry && this.onPacketAcknowledged) {
+        try {
+          this.onPacketAcknowledged(seq >>> 0, entry.attempts);
+        } catch {
+          // A failing observer must not corrupt queue bookkeeping.
+        }
+      }
     }
   }
 
@@ -150,6 +178,7 @@ export class RetransmitQueue {
       originalTimestamp: now,
       sentAtHr: now,
       attempts: 0,
+      transmitted: false,
       heapOrder: order
     });
     // Store the raw sequence — it must match the Map key for the stale check.
@@ -204,9 +233,7 @@ export class RetransmitQueue {
         toDelete.push(seq);
       }
     }
-    for (const seq of toDelete) {
-      this.queue.delete(seq);
-    }
+    this.removeAcknowledged(toDelete);
     return toDelete.length;
   }
 
@@ -270,10 +297,7 @@ export class RetransmitQueue {
         toDelete.push(seq);
       }
     }
-    for (const seq of toDelete) {
-      this.queue.delete(seq);
-    }
-
+    this.removeAcknowledged(toDelete);
     return toDelete.length;
   }
 
@@ -321,11 +345,46 @@ export class RetransmitQueue {
       packets.push({
         sequence: seq,
         packet: entry.packet,
-        attempt: entry.attempts
+        attempt: entry.attempts,
+        transmitted: entry.transmitted
       });
     }
 
     return packets;
+  }
+
+  /** Record that a send of `sequence` completed. */
+  markTransmitted(sequence: number): void {
+    const entry = this.queue.get(sequence);
+    if (entry) {
+      entry.transmitted = true;
+    }
+  }
+
+  /**
+   * Restart the RTT and spacing clocks of a packet whose earlier sends all
+   * failed locally, at the moment it is finally sent. Its age for expiry
+   * still counts from when it was queued.
+   */
+  restartSendClock(sequence: number): void {
+    const entry = this.queue.get(sequence);
+    if (entry) {
+      const now = performance.now();
+      entry.sentAtHr = now;
+      entry.lastSentAt = now;
+      entry.timestamp = Date.now();
+    }
+  }
+
+  /** True while any queued sequence is at or before `sequence` (serial order). */
+  hasSequenceAtOrBefore(sequence: number): boolean {
+    const limit = sequence >>> 0;
+    for (const seq of this.queue.keys()) {
+      if (serialAtOrAfter(limit, seq >>> 0)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

@@ -936,6 +936,29 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     });
 
+    test("a token saved under an environment override keeps the browser's working token", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "env-token");
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(
+          makeOk({ success: true, message: "Saved.", managementTokenFromEnvironment: true })
+        );
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "plugin-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() =>
+        expect(screen.getByText(/environment variable takes priority/)).toBeVisible()
+      );
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
+    });
+
     test("saving with the redacted token unchanged stores nothing", async () => {
       apiFetch
         .mockResolvedValueOnce(

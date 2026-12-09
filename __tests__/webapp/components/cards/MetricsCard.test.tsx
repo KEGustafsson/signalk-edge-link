@@ -149,4 +149,36 @@ describe("MetricsCard", () => {
     expect(screen.getByText("Updated 45s ago")).toBeInTheDocument();
     expect(screen.getByText("2h 15m")).toBeInTheDocument();
   });
+
+  test("recovery from a failed poll is announced in a persistent status region", () => {
+    const failedAt = Date.now() - 20000;
+    const { rerender } = render(
+      <MetricsCard
+        metrics={baseMetrics}
+        pollStatus={{
+          lastError: { message: "Metrics unavailable (HTTP 503)", at: failedAt },
+          updatedAt: Date.now() - 45000
+        }}
+      />
+    );
+    const region = screen.getByRole("status");
+
+    const recoveredAt = Date.now();
+    rerender(
+      <MetricsCard metrics={baseMetrics} pollStatus={{ lastError: null, updatedAt: recoveredAt }} />
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // Same element: a live region announces changes only to an existing node.
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region).toHaveTextContent("Polling recovered. Updated just now");
+
+    // The next routine poll drops the recovery note.
+    rerender(
+      <MetricsCard
+        metrics={baseMetrics}
+        pollStatus={{ lastError: null, updatedAt: recoveredAt + 15000 }}
+      />
+    );
+    expect(region).not.toHaveTextContent("Polling recovered");
+  });
 });

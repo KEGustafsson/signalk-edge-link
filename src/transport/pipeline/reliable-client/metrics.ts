@@ -11,7 +11,7 @@
 
 import { METRICS_PUBLISH_INTERVAL } from "../../../foundation/constants";
 import type { ClientContext } from "./context";
-import { calculatePacketLoss, pruneRetransmitQueue } from "./reliability";
+import { ackWaitMs, calculatePacketLoss, pruneRetransmitQueue } from "./reliability";
 import { maybeRehandshake, sendHello } from "./lifecycle";
 import { fleetMaintenance } from "./fleet";
 import { sendDelta } from "./delta-sender";
@@ -177,8 +177,8 @@ function emitTelemetryDelta(ctx: ClientContext, rates: PeriodRates): void {
 }
 
 /** Ms since the last ACK that proved the active link delivers. */
-function ackAgeMs(ctx: ClientContext): number {
-  return Math.max(0, Math.round(performance.now() - ctx.mut.lastAckAt));
+function ackAgeMs(ctx: ClientContext, now: number): number {
+  return Math.max(0, Math.round(now - ctx.mut.lastAckAt));
 }
 
 /**
@@ -187,19 +187,19 @@ function ackAgeMs(ctx: ClientContext): number {
  * never backed off. Outstanding packets unacknowledged for the recovery ACK
  * gap are reported as total loss.
  */
-function feedCongestionWithoutAck(ctx: ClientContext, ackAge: number): void {
-  if (ctx.retransmitQueue.getSize() === 0 || ackAge < ctx.reliability.recoveryAckGapMs) {
+function feedCongestionWithoutAck(ctx: ClientContext, ackWait: number): void {
+  if (ctx.retransmitQueue.getSize() === 0 || ackWait < ctx.reliability.recoveryAckGapMs) {
     return;
   }
   ctx.congestionControl.updateMetrics({ rtt: -1, packetLoss: 1 });
 }
 
-/** Client link status from the handshake, ACK age and bonding state. */
-function linkStatus(ctx: ClientContext, ackAge: number): { message: string; healthy: boolean } {
+/** Client link status from the handshake, ACK wait and bonding state. */
+function linkStatus(ctx: ClientContext, ackWait: number): { message: string; healthy: boolean } {
   const { mut, retransmitQueue } = ctx;
-  if (retransmitQueue.getSize() > 0 && ackAge >= NO_RESPONSE_STATUS_MS) {
+  if (retransmitQueue.getSize() > 0 && ackWait >= NO_RESPONSE_STATUS_MS) {
     return {
-      message: `No response from server for ${Math.round(ackAge / 1000)}s`,
+      message: `No response from server for ${Math.round(ackWait / 1000)}s`,
       healthy: false
     };
   }
@@ -217,15 +217,22 @@ function linkStatus(ctx: ClientContext, ackAge: number): { message: string; heal
 
 /**
  * Publish the link status when it differs from what is shown. Socket
- * recovery owns the status while it runs.
+ * recovery owns the status while it runs, and so does any other component
+ * that set an unhealthy status this publisher did not (a subscription error
+ * or failed subscribe pausing transmission, a subscription.json that never
+ * loaded, a configuration error): it restores a healthy status when it
+ * recovers, and publication resumes from there.
  */
-function publishLinkStatus(ctx: ClientContext, ackAge: number): void {
+function publishLinkStatus(ctx: ClientContext, ackWait: number): void {
   const { state, mut } = ctx;
   if (state.stopped || state.socketRecoveryInProgress) {
     return;
   }
-  const { message, healthy } = linkStatus(ctx, ackAge);
   const shown = typeof state.instanceStatus === "string" ? state.instanceStatus : mut.lastStatus;
+  if (state.isHealthy === false && shown !== mut.lastStatus) {
+    return;
+  }
+  const { message, healthy } = linkStatus(ctx, ackWait);
   if (shown === message) {
     return;
   }
@@ -240,10 +247,13 @@ export function publishMetrics(ctx: ClientContext): void {
   updateBandwidthRates(false);
 
   pruneRetransmitQueue(ctx, "metrics");
-  const ackAge = ackAgeMs(ctx);
-  metrics.ackAgeMs = ackAge;
-  feedCongestionWithoutAck(ctx, ackAge);
-  publishLinkStatus(ctx, ackAge);
+  const nowMono = performance.now();
+  metrics.ackAgeMs = ackAgeMs(ctx, nowMono);
+  // Idle time before the first unanswered packet is not silence
+  // (reliability.ts ackWaitMs, shared with the re-handshake and drains).
+  const ackWait = Math.round(ackWaitMs(ctx));
+  feedCongestionWithoutAck(ctx, ackWait);
+  publishLinkStatus(ctx, ackWait);
   maybeRehandshake(ctx);
   fleetMaintenance(ctx, () => {
     const options = ctx.state.options;

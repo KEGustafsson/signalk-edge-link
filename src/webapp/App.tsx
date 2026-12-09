@@ -9,7 +9,7 @@ import { ServerDashboard } from "./components/ServerDashboard";
 import { ClientDashboard } from "./components/ClientDashboard";
 import { Notification } from "./components/Notification";
 import { ConfigFileEditorCard } from "./components/cards/ConfigFileEditorCard";
-import { getTokenHelpText } from "./utils/apiFetch";
+import { getTokenHelpText, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "./utils/apiFetch";
 import { TokenPrompt } from "./components/TokenPrompt";
 import { onAuthRequired } from "./utils/authToken";
 
@@ -22,9 +22,12 @@ export function App() {
   // Bumped after a token is entered: remounting the dashboard re-runs every
   // initial fetch with the new token instead of retrying each call site.
   const [authEpoch, setAuthEpoch] = useState(0);
-  const [authRequired, setAuthRequired] = useState(false);
+  // The server's reason for the 401/403, or null while no prompt is needed.
+  // A 403 fail-closed lockout names the server setting to change, which a
+  // browser token cannot fix, so that text must reach the prompt.
+  const [authRequired, setAuthRequired] = useState<string | null>(null);
 
-  useEffect(() => onAuthRequired(() => setAuthRequired(true)), []);
+  useEffect(() => onAuthRequired((message) => setAuthRequired(message)), []);
 
   return (
     <div id="app">
@@ -33,12 +36,12 @@ export function App() {
         <p className="subtitle">Configuration and runtime monitoring</p>
       </header>
 
-      {authRequired && (
+      {authRequired !== null && (
         <div className="container">
           <TokenPrompt
-            message="The management API rejected this browser's request (401/403)."
+            message={authPromptMessage(authRequired)}
             onTokenSaved={() => {
-              setAuthRequired(false);
+              setAuthRequired(null);
               setAuthEpoch((n) => n + 1);
             }}
           />
@@ -48,6 +51,16 @@ export function App() {
       <Dashboard key={authEpoch} />
     </div>
   );
+}
+
+const GENERIC_AUTH_PROMPT = "The management API rejected this browser's request (401/403).";
+
+/** The generic text plus the server's own explanation when it gave one. */
+function authPromptMessage(serverMessage: string): string {
+  const detail = serverMessage.trim();
+  return detail && detail !== MANAGEMENT_TOKEN_ERROR_MESSAGE
+    ? `${GENERIC_AUTH_PROMPT} ${detail}`
+    : GENERIC_AUTH_PROMPT;
 }
 
 function Dashboard() {

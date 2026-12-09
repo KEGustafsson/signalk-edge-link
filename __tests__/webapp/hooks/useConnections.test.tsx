@@ -40,6 +40,26 @@ describe("useConnections", () => {
     expect(result.current.connections[0].id).toBe("_legacy");
   });
 
+  test("a failed poll after a confirmed empty list keeps it empty", async () => {
+    (apiFetch as jest.Mock)
+      .mockResolvedValueOnce({ status: 200, ok: true, json: () => Promise.resolve([]) })
+      .mockResolvedValueOnce({
+        status: 503,
+        ok: false,
+        json: () => Promise.resolve({ error: "busy" })
+      });
+
+    const { result } = renderHook(() => useConnections());
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.connections).toEqual([]);
+
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(result.current.connections).toEqual([]);
+  });
+
   test("refetch updates connections", async () => {
     (apiFetch as jest.Mock)
       .mockResolvedValueOnce({

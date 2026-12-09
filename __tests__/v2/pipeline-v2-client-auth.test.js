@@ -107,6 +107,9 @@ describe("pipeline-v2-client authenticated control packets", () => {
     expect(metricsApi.metrics.errorCounts.udpSend).toBe(1);
     expect(metricsApi.metrics.bandwidth.packetsOut).toBe(0);
     expect(metricsApi.metrics.bandwidth.bytesOut).toBe(0);
-    expect(app.error).toHaveBeenCalledWith(expect.stringContaining("left queued for retransmit"));
+    expect(app.error).toHaveBeenCalledWith(
+      expect.stringContaining("send failed, retrying before later DATA")
+    );
+    pipeline.stop();
   });
 });

@@ -134,6 +134,7 @@ describe("Prometheus frozen metric-name surface", () => {
       "signalk_edge_link_metadata_rate_limited_packets_total",
       "signalk_edge_link_metadata_snapshots_sent_total",
       "signalk_edge_link_naks_sent_total",
+      "signalk_edge_link_out_of_range_acks_total",
       "signalk_edge_link_packet_loss_rate",
       "signalk_edge_link_packets_in_total",
       "signalk_edge_link_packets_out_total",

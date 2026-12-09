@@ -102,7 +102,61 @@ describe("ClientDashboard config file loading", () => {
       expect((screen.getByLabelText("Delta Timer (ms):") as HTMLInputElement).value).toBe("2500")
     );
     expect((screen.getByText("Save Delta Timer") as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/Could not load/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Could not load delta_timer\.json/)).not.toBeInTheDocument();
+    // Only the retried file reloads; the others keep their own Retry.
+    expect(screen.getByText(/Could not load subscription\.json/)).toBeVisible();
+    expect(screen.getAllByText("Retry loading")).toHaveLength(2);
+  });
+
+  test("retrying one file keeps another card's unsaved edit", async () => {
+    let sentenceFails = true;
+    (apiFetch as jest.Mock).mockImplementation((url: string) => {
+      if (url.endsWith("delta_timer.json")) {
+        return Promise.resolve(jsonResponse(200, { deltaTimer: 1000 }));
+      }
+      if (url.endsWith("subscription.json")) {
+        return Promise.resolve(jsonResponse(200, { context: "*", subscribe: [] }));
+      }
+      return Promise.resolve(
+        sentenceFails
+          ? jsonResponse(500, { error: "disk error" })
+          : jsonResponse(200, { excludedSentences: ["GSV"] })
+      );
+    });
+    renderDashboard();
+    const timer = (await screen.findByLabelText("Delta Timer (ms):")) as HTMLInputElement;
+    await waitFor(() => expect(timer.value).toBe("1000"));
+    await screen.findByText("Retry loading");
+
+    fireEvent.change(timer, { target: { value: "2500" } });
+    sentenceFails = false;
+    fireEvent.click(screen.getByText("Retry loading"));
+
+    await waitFor(() => expect(screen.queryByText("Retry loading")).not.toBeInTheDocument());
+    expect(timer.value).toBe("2500");
+    const timerGets = (apiFetch as jest.Mock).mock.calls.filter(([url]: [string]) =>
+      url.endsWith("delta_timer.json")
+    );
+    expect(timerGets).toHaveLength(1);
+  });
+
+  test("a subscription.json without context keeps its paths and reads as context *", async () => {
+    (apiFetch as jest.Mock).mockImplementation((url: string) => {
+      if (url.endsWith("subscription.json")) {
+        return Promise.resolve(
+          jsonResponse(200, { subscribe: [{ path: "navigation.position", period: 5000 }] })
+        );
+      }
+      if (url.endsWith("delta_timer.json")) {
+        return Promise.resolve(jsonResponse(200, { deltaTimer: 1000 }));
+      }
+      return Promise.resolve(jsonResponse(200, { excludedSentences: [] }));
+    });
+    renderDashboard();
+
+    expect(await screen.findByDisplayValue("navigation.position")).toBeInTheDocument();
+    expect((screen.getByLabelText("Context:") as HTMLInputElement).value).toBe("*");
+    expect(screen.queryByText(/subscription\.json is missing, empty or invalid/)).toBeNull();
   });
 });
 

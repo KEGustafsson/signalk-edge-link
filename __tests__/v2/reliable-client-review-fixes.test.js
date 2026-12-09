@@ -251,8 +251,34 @@ describe("F22: blackout loss, ACK age and congestion", () => {
       mono += 1000;
     }
     expect(pipeline.getRetransmitQueue().get(FIRST_SEQ).attempts).toBe(3);
+    // The other nine are delivered: one outcome per packet.
+    await deliver(pipeline, ack(FIRST_SEQ + 9));
     tick(pipeline);
     expect(metrics.packetLoss).toBeCloseTo(0.1, 5);
+  });
+
+  test("a NAK for many packets is weighed against their deliveries, not the sends it displaces", async () => {
+    // Regression: sends and losses shared one 50-slot window, so a NAK for
+    // 25 packets pushed out 25 send samples and read as 25/25 = 100% loss.
+    const { pipeline, metrics } = makeClient();
+    await sendDeltas(pipeline, 50);
+    const lost = Array.from({ length: 25 }, (_, i) => FIRST_SEQ + i);
+    await deliver(pipeline, nak(lost));
+    await deliver(pipeline, ack(FIRST_SEQ + 49));
+    tick(pipeline);
+    expect(metrics.packetLoss).toBeCloseTo(0.5, 5);
+  });
+
+  test("a packet counts when it leaves the queue, so a NAK alone reads no loss", async () => {
+    const { pipeline, metrics } = makeClient();
+    await sendDeltas(pipeline, 4);
+    await deliver(pipeline, nak([FIRST_SEQ]));
+    tick(pipeline);
+    // No packet has left the queue yet: no outcome, no spike to 100%.
+    expect(metrics.packetLoss).toBe(0);
+    await deliver(pipeline, ack(FIRST_SEQ + 3));
+    tick(pipeline);
+    expect(metrics.packetLoss).toBeCloseTo(0.25, 5);
   });
 
   test("the metrics tick publishes ACK age and backs congestion control off", async () => {
@@ -471,5 +497,252 @@ describe("F26(b): bonding initialisation retry", () => {
     jest.advanceTimersByTime(10 * 60 * 1000);
     await flush();
     expect(init).toHaveBeenCalledTimes(1);
+  });
+});
+
+function dataSequences(sent) {
+  const parser = new PacketParser({ secretKey: SECRET });
+  return sent
+    .map((buf) => {
+      try {
+        return parser.parseHeader(buf);
+      } catch {
+        return null;
+      }
+    })
+    .filter((p) => p && p.type === PacketType.DATA)
+    .map((p) => p.sequence >>> 0);
+}
+
+function failNextSend(state, times = 1) {
+  for (let i = 0; i < times; i++) {
+    state.socketUdp.send.mockImplementationOnce((_buf, _port, _addr, cb) => {
+      cb(Object.assign(new Error("forced local send failure"), { code: "EIO" }));
+    });
+  }
+}
+
+describe("recovery burst with packets still too recent to retransmit", () => {
+  test("keeps its timer and retransmits the packet once it is old enough", async () => {
+    const { pipeline, sent } = makeClient();
+    mono += 5000; // ACK silence long enough to start a burst
+    await sendDeltas(pipeline, 1); // ...but the queued packet is brand new
+    await deliver(pipeline, ack(FIRST_SEQ - 1));
+    await flush();
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
+
+    mono += 250; // past the 200 ms retransmit spacing
+    jest.advanceTimersByTime(200);
+    await flush();
+
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ]);
+    expect(pipeline.getRetransmitQueue().get(FIRST_SEQ).attempts).toBe(1);
+    pipeline.stop();
+  });
+
+  test("a link-switch recovery retries a packet sent just before the switch", async () => {
+    const { pipeline, sent } = makeClient();
+    await sendDeltas(pipeline, 1);
+    await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await flush();
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
+
+    mono += 250;
+    jest.advanceTimersByTime(200);
+    await flush();
+
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ]);
+    pipeline.stop();
+  });
+
+  test("stops once the packets it was started for have left the queue", async () => {
+    const { pipeline, sent } = makeClient();
+    mono += 5000;
+    await sendDeltas(pipeline, 1);
+    await deliver(pipeline, ack(FIRST_SEQ - 1));
+    await deliver(pipeline, ack(FIRST_SEQ));
+    mono += 250;
+    jest.advanceTimersByTime(200);
+    await flush();
+    // Later DATA, outside the backlog, is not retransmitted by the old burst.
+    await sendDeltas(pipeline, 1);
+    mono += 1000;
+    jest.advanceTimersByTime(1000);
+    await flush();
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+    pipeline.stop();
+  });
+});
+
+describe("DATA whose send fails locally", () => {
+  test("is sent again before any later DATA, in sequence order", async () => {
+    const { pipeline, state, sent, metrics } = makeClient();
+    failNextSend(state);
+    await sendDeltas(pipeline, 1);
+    expect(dataSequences(sent)).toEqual([]);
+
+    await sendDeltas(pipeline, 1);
+
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+    expect(metrics.bandwidth.packetsOut).toBe(2);
+    expect(metrics.bandwidth.bytesOut).toBe(sent.reduce((n, b) => n + b.length, 0));
+    pipeline.stop();
+  });
+
+  test("later DATA waits while the earlier packet still cannot be sent", async () => {
+    const { pipeline, state, sent } = makeClient();
+    failNextSend(state, 2);
+    await sendDeltas(pipeline, 1); // fails
+    await sendDeltas(pipeline, 1); // the retry of the first fails; this one is held
+    expect(dataSequences(sent)).toEqual([]);
+    expect(pipeline.getRetransmitQueue().getSize()).toBe(2);
+
+    jest.advanceTimersByTime(1000);
+    await flush();
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+    pipeline.stop();
+  });
+
+  test("is retried on a timer when no later DATA follows", async () => {
+    const { pipeline, state, sent } = makeClient();
+    failNextSend(state);
+    await sendDeltas(pipeline, 1);
+    jest.advanceTimersByTime(1000);
+    await flush();
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
+    expect(pipeline.getRetransmitQueue().get(FIRST_SEQ).attempts).toBe(0);
+    pipeline.stop();
+  });
+
+  test("stop() drops the held packets and cancels the retry", async () => {
+    const { pipeline, state, sent } = makeClient();
+    failNextSend(state);
+    await sendDeltas(pipeline, 1);
+    pipeline.stop();
+    jest.advanceTimersByTime(10000);
+    await flush();
+    expect(dataSequences(sent)).toEqual([]);
+  });
+});
+
+describe("outbound traffic counters for retransmitted DATA", () => {
+  test("a packet first sent by a retransmit counts once in bytesOut and packetsOut", async () => {
+    const { pipeline, state, sent, metrics } = makeClient();
+    failNextSend(state);
+    await sendDeltas(pipeline, 1);
+    expect(metrics.bandwidth.packetsOut).toBe(0);
+
+    await deliver(pipeline, nak([FIRST_SEQ]));
+
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
+    expect(metrics.bandwidth.packetsOut).toBe(1);
+    expect(metrics.bandwidth.bytesOut).toBe(sent[0].length);
+    expect(metrics.retransmissions).toBe(1);
+    pipeline.stop();
+  });
+
+  test("a retransmit of a packet already sent does not count it again", async () => {
+    const { pipeline, metrics } = makeClient();
+    await sendDeltas(pipeline, 1);
+    await deliver(pipeline, nak([FIRST_SEQ]));
+    expect(metrics.bandwidth.packetsOut).toBe(1);
+    expect(metrics.retransmissions).toBe(1);
+    pipeline.stop();
+  });
+});
+
+describe("bonding retry across a stop and restart", () => {
+  const cfg = {
+    primary: { address: PEER.address, port: PEER.port, interface: "192.0.2.1" },
+    backup: { address: PEER.address, port: PEER.port + 1 }
+  };
+
+  function pendingInit() {
+    let settle;
+    const promise = new Promise((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    return { promise, settle };
+  }
+
+  test("a retry still pending at stop schedules nothing after a restart", async () => {
+    const pending = pendingInit();
+    const init = jest
+      .spyOn(BondingManager.prototype, "initialize")
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValue(undefined);
+    const { pipeline, state } = makeClient();
+    const onReady = jest.fn();
+    pipeline.retryBondingInit(cfg, onReady);
+    jest.advanceTimersByTime(5000);
+    await flush();
+    expect(init).toHaveBeenCalledTimes(1);
+
+    pipeline.stop();
+    state.stopped = false; // a restart resets the shared connection flag
+    pending.settle.reject(new Error("EADDRNOTAVAIL"));
+    await flush();
+    jest.advanceTimersByTime(10 * 60 * 1000);
+    await flush();
+
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(pipeline.getBondingManager()).toBeNull();
+  });
+
+  test("a retry that succeeds after a stop and restart does not report ready", async () => {
+    const pending = pendingInit();
+    jest
+      .spyOn(BondingManager.prototype, "initialize")
+      .mockImplementationOnce(() => pending.promise);
+    const { pipeline, state } = makeClient();
+    const onReady = jest.fn();
+    pipeline.retryBondingInit(cfg, onReady);
+    jest.advanceTimersByTime(5000);
+    await flush();
+
+    pipeline.stop();
+    state.stopped = false;
+    pending.settle.resolve();
+    await flush();
+
+    expect(onReady).not.toHaveBeenCalled();
+    expect(pipeline.getBondingManager()).toBeNull();
+  });
+});
+
+describe("ACK silence is measured from the oldest packet waiting, not a quiet period", () => {
+  test("the first packet after a long quiet period does not trigger a re-handshake", async () => {
+    const { pipeline, sent } = makeClient();
+    await deliver(pipeline, ack(FIRST_SEQ - 1)); // handshake confirmed
+    mono += 60000; // nothing to send for a minute
+    await sendDeltas(pipeline, 1);
+    const hellosBefore = helloPayloads(sent).length;
+
+    tick(pipeline);
+    expect(helloPayloads(sent).length).toBe(hellosBefore);
+
+    // Still unanswered 31 s later, with traffic continuing (the first packet
+    // has expired by now, which does not restart the wait): now it is silence.
+    mono += 31000;
+    await sendDeltas(pipeline, 1);
+    tick(pipeline);
+    expect(helloPayloads(sent).length).toBe(hellosBefore + 1);
+    pipeline.stop();
+  });
+
+  test("a force drain does not take the first packet after a long quiet period", async () => {
+    const { pipeline } = makeClient({
+      reliability: { forceDrainAfterAckIdle: true, forceDrainAfterMs: 45000 }
+    });
+    await deliver(pipeline, ack(FIRST_SEQ - 1));
+    mono += 60000;
+    await sendDeltas(pipeline, 1);
+    expect(pipeline.getRetransmitQueue().getSize()).toBe(1);
+
+    mono += 46000;
+    tick(pipeline);
+    expect(pipeline.getRetransmitQueue().getSize()).toBe(0);
+    pipeline.stop();
   });
 });

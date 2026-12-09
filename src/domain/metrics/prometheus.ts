@@ -199,6 +199,14 @@ function emitNetworkQuality(e: MetricEmitter, metrics: Metrics): void {
   e.gauge("queue_depth", "Retransmit queue depth", metrics.queueDepth || 0);
   e.counter("acks_sent_total", "Total ACKs sent", metrics.acksSent || 0);
   e.counter("naks_sent_total", "Total NAKs sent", metrics.naksSent || 0);
+  e.counter(
+    "out_of_range_acks_total",
+    "ACKs ignored because they acknowledged a sequence this client never sent",
+    metrics.outOfRangeAcks || 0
+  );
+  if (typeof metrics.ackAgeMs === "number") {
+    e.gauge("ack_age_milliseconds", "Time since the last ACK from the server", metrics.ackAgeMs);
+  }
 }
 
 function emitSmartBatching(e: MetricEmitter, metrics: Metrics, state: InstanceState): void {

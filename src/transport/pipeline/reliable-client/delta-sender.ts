@@ -39,6 +39,12 @@ import type { Delta } from "../../../foundation/types";
 import type { ClientContext } from "./context";
 import { udpSendAsync } from "./lifecycle";
 import { pruneRetransmitQueue } from "./reliability";
+import {
+  countFirstTransmission,
+  hasHeldPackets,
+  holdAfterFailure,
+  holdAndFlush
+} from "./local-send";
 
 export function isSingleDeltaPayload(deltaPayload: DeltaPayload): deltaPayload is Delta {
   return !Array.isArray(deltaPayload) && Array.isArray((deltaPayload as Delta).updates);
@@ -265,8 +271,7 @@ function recordDataSend(
   const { metrics } = metricsApi;
 
   recordSentDataPacket(ctx, packet, udpAddress, udpPort);
-  metrics.bandwidth.bytesOut += packet.length;
-  metrics.bandwidth.packetsOut++;
+  countFirstTransmission(ctx, seq, packet, false);
 
   // The queue entry is added before the send (see sendDelta) so a failed send
   // stays recoverable; here we only maintain depth and age-pruning.
@@ -350,23 +355,35 @@ export async function sendDelta(
   // NAKs forever and the client cannot answer, freezing the cumulative ACK.
   // Queued-then-failed is recoverable — the next NAK retransmits it.
   ctx.retransmitQueue.add(seq, packet);
+  // The wait for an ACK starts with the first packet sent while nothing was
+  // unanswered, not at the last ACK before a quiet period.
+  ctx.mut.unansweredSince ??= performance.now();
   metrics.queueDepth = ctx.retransmitQueue.getSize();
   // The deltas now belong to the queue, which retransmits or reports them.
   metrics.deltasSent++;
-  // One `false` per DATA packet: the denominator of calculatePacketLoss.
-  ctx.lossWindow.push(false);
+
+  const target = { address: udpAddress, port: udpPort };
+  const onSent = (sentSeq: number, sentPacket: Buffer, count: number): void => {
+    recordDataSend(ctx, sentSeq, sentPacket, udpAddress, udpPort, count);
+    state.lastPacketTime = Date.now();
+  };
+  // An earlier packet has not left this host yet: go out after it, in order.
+  if (hasHeldPackets(ctx)) {
+    await holdAndFlush(ctx, seq, sentCount, target, onSent);
+    return;
+  }
 
   try {
     await udpSendAsync(ctx, packet, udpAddress, udpPort);
   } catch (error: unknown) {
     // Not rethrown: the batcher would resend these deltas under a new
     // sequence while this copy stays queued, and the server would later
-    // deliver both. NAK and recovery-burst retransmits recover this one.
+    // deliver both. The same packet is retried locally, before later DATA.
     const msg = error instanceof Error ? error.message : String(error);
-    app.error(`v2 DATA seq=${seq} send failed, left queued for retransmit: ${msg}`);
+    app.error(`v2 DATA seq=${seq} send failed, retrying before later DATA: ${msg}`);
+    holdAfterFailure(ctx, seq, sentCount, target, onSent);
     return;
   }
 
-  recordDataSend(ctx, seq, packet, udpAddress, udpPort, sentCount);
-  state.lastPacketTime = Date.now();
+  onSent(seq, packet, sentCount);
 }

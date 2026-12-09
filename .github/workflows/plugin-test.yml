@@ -96,12 +96,15 @@ on:
 permissions:
   contents: read
 
-# Push and pull_request both fire for every commit on a PR branch. Grouping by
-# branch lets the later run cancel the earlier one, so the full OS × Node
-# matrix runs once per commit, and a newer push cancels a superseded run.
-# Manual runs get their own group so they never cancel the automatic one.
+# Keyed on github.ref, so a newer push to a branch, or a newer commit on a
+# pull request, cancels its own superseded run. A push and a pull request
+# never share a group: the push checks out the branch head
+# (refs/heads/<branch>), the pull request its merge with the base
+# (refs/pull/<n>/merge), and those are different validations, so neither may
+# cancel the other. Manual runs get their own group so they never cancel the
+# automatic one.
 concurrency:
-  group: plugin-ci-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'auto' }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: plugin-ci-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'auto' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

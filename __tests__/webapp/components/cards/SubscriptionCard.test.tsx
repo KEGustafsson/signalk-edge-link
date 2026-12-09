@@ -130,6 +130,79 @@ describe("SubscriptionCard", () => {
     }
   });
 
+  test.each([
+    ['"intervalSec": "60"', "meta.intervalSec"],
+    ['"maxPathsPerPacket": "50"', "meta.maxPathsPerPacket"],
+    ['"includePathsMatching": 5', "meta.includePathsMatching"]
+  ])("a metadata field of the wrong type (%s) blocks Save", (field, name) => {
+    const onNotify = jest.fn();
+    render(
+      <SubscriptionCard connId="c1" config={baseConfig} onNotify={onNotify} onSaved={() => {}} />
+    );
+    fireEvent.change(screen.getByLabelText("JSON Editor"), {
+      target: {
+        value: `{"context":"*","subscribe":[{"path":"a"}],"meta":{"enabled":true,${field}}}`
+      }
+    });
+    fireEvent.click(screen.getByText("Save Subscription"));
+
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(name);
+    expect(onNotify).not.toHaveBeenCalledWith(expect.anything(), "success");
+  });
+
+  test("omitted metadata fields still take their defaults", async () => {
+    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+    const onSaved = jest.fn();
+    render(
+      <SubscriptionCard connId="c1" config={baseConfig} onNotify={() => {}} onSaved={onSaved} />
+    );
+    fireEvent.change(screen.getByLabelText("JSON Editor"), {
+      target: {
+        value:
+          '{"context":"*","subscribe":[{"path":"a"}],"meta":{"enabled":true,"includePathsMatching":null}}'
+      }
+    });
+    fireEvent.click(screen.getByText("Save Subscription"));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(JSON.parse((apiFetch as jest.Mock).mock.calls[0][1].body).meta).toEqual({
+      enabled: true,
+      intervalSec: 300,
+      includePathsMatching: null,
+      maxPathsPerPacket: 500
+    });
+  });
+
+  test("JSON that changes no field does not swallow the next form edit", async () => {
+    jest.useFakeTimers();
+    try {
+      (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+      const onSaved = jest.fn();
+      render(
+        <SubscriptionCard connId="c1" config={baseConfig} onNotify={() => {}} onSaved={onSaved} />
+      );
+      // Same context, no subscribe, metadata still off: nothing in the form changes.
+      fireEvent.change(screen.getByLabelText("JSON Editor"), {
+        target: { value: '{"context":"vessels.self"}' }
+      });
+      act(() => {
+        jest.advanceTimersByTime(400);
+      });
+      fireEvent.change(screen.getByLabelText("Context:"), { target: { value: "vessels.other" } });
+      fireEvent.click(screen.getByText("Save Subscription"));
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(JSON.parse((apiFetch as jest.Mock).mock.calls[0][1].body).context).toBe(
+        "vessels.other"
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("path inputs and Remove buttons are labelled per path", () => {
     render(
       <SubscriptionCard

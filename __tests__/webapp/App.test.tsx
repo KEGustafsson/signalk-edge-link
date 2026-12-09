@@ -94,6 +94,39 @@ describe("App", () => {
     window.localStorage.clear();
   });
 
+  test("a 403 lockout shows the server's explanation in the token form", async () => {
+    window.localStorage.clear();
+    const lockout =
+      "Management API token required. Configure managementApiToken in plugin settings or set SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN env var.";
+    (apiFetch as jest.Mock).mockImplementation(() => {
+      const res = {
+        status: 403,
+        ok: false,
+        json: () => Promise.resolve({ error: lockout }),
+        clone: () => res
+      };
+      return Promise.resolve(res);
+    });
+
+    render(<App />);
+    const form = await screen.findByRole("form", { name: "Management token entry" });
+    expect(form).toHaveTextContent(lockout);
+  });
+
+  test("a 401 without a server explanation keeps the generic prompt text", async () => {
+    window.localStorage.clear();
+    (apiFetch as jest.Mock).mockResolvedValue({
+      status: 401,
+      ok: false,
+      json: () => Promise.resolve({})
+    });
+
+    render(<App />);
+    const form = await screen.findByRole("form", { name: "Management token entry" });
+    expect(form).toHaveTextContent("The management API rejected this browser's request (401/403).");
+    expect(form).not.toHaveTextContent("required/invalid");
+  });
+
   describe("connection list refresh", () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());

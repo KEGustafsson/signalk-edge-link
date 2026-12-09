@@ -15,6 +15,17 @@ import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-
 import { wrap, readRuntimeConfigFile } from "./handler-utils";
 
 /**
+ * True when SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN is set, so it overrides the
+ * saved managementApiToken (same rule as getManagementToken in routes.ts).
+ * Tells the panel not to switch the browser to a token the server will not
+ * enforce. Only whether it is set, never its value.
+ */
+function managementTokenFromEnvironment(): boolean {
+  const fromEnv = process.env.SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN;
+  return typeof fromEnv === "string" && fromEnv.trim() !== "";
+}
+
+/**
  * Registers config routes: /paths, /plugin-config (GET+POST), /plugin-schema,
  * /config/:filename (GET+POST)
  *
@@ -412,7 +423,8 @@ function register(router: Router, ctx: RouteContext): void {
           return res.json({
             success: true,
             message: "Configuration saved. Plugin restarting...",
-            restarting: true
+            restarting: true,
+            managementTokenFromEnvironment: managementTokenFromEnvironment()
           });
         }
 
@@ -423,7 +435,8 @@ function register(router: Router, ctx: RouteContext): void {
           return res.json({
             success: true,
             message: "Configuration saved. Restart plugin to apply changes.",
-            restarting: false
+            restarting: false,
+            managementTokenFromEnvironment: managementTokenFromEnvironment()
           });
         }
 

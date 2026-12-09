@@ -52,17 +52,35 @@ describe("udpSendAsync hostname resolution", () => {
     const lookup = jest.spyOn(dns, "lookup").mockImplementation((_host, _opts, cb) => {
       cb(null, [{ address: current, family: 4 }]);
     });
-    const realNow = Date.now;
-    try {
-      expect(sendAddressFor("moving-peer.example")).toBe("192.0.2.10");
-      current = "198.51.100.5";
-      expect(sendAddressFor("moving-peer.example")).toBe("192.0.2.10");
-      Date.now = () => realNow() + HOST_LOOKUP_INTERVAL_MS + 1;
-      expect(sendAddressFor("moving-peer.example")).toBe("198.51.100.5");
-      expect(lookup).toHaveBeenCalledTimes(2);
-    } finally {
-      Date.now = realNow;
-    }
+    const start = performance.now();
+    const now = jest.spyOn(performance, "now").mockReturnValue(start);
+    expect(sendAddressFor("moving-peer.example")).toBe("192.0.2.10");
+    current = "198.51.100.5";
+    expect(sendAddressFor("moving-peer.example")).toBe("192.0.2.10");
+    now.mockReturnValue(start + HOST_LOOKUP_INTERVAL_MS + 1);
+    expect(sendAddressFor("moving-peer.example")).toBe("198.51.100.5");
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  test("a wall clock stepped back does not hold off the refresh", () => {
+    // Regression: the interval was measured on Date.now(), so a backward step
+    // after a lookup suppressed refreshes for the size of the step and sends
+    // stayed on a stale address.
+    let current = "192.0.2.20";
+    const lookup = jest.spyOn(dns, "lookup").mockImplementation((_host, _opts, cb) => {
+      cb(null, [{ address: current, family: 4 }]);
+    });
+    const start = performance.now();
+    const now = jest.spyOn(performance, "now").mockReturnValue(start);
+    const wall = Date.now();
+    const dateNow = jest.spyOn(Date, "now").mockReturnValue(wall);
+    expect(sendAddressFor("stepped-clock.example")).toBe("192.0.2.20");
+
+    current = "198.51.100.20";
+    dateNow.mockReturnValue(wall - 3_600_000);
+    now.mockReturnValue(start + HOST_LOOKUP_INTERVAL_MS + 1);
+    expect(sendAddressFor("stepped-clock.example")).toBe("198.51.100.20");
+    expect(lookup).toHaveBeenCalledTimes(2);
   });
 
   test("literal addresses skip DNS", async () => {

@@ -49,6 +49,7 @@ import { sendDelta } from "./reliable-client/delta-sender";
 import { sendMetadata } from "./reliable-client/metadata-sender";
 import { sendSourceSnapshot } from "./reliable-client/source-snapshot";
 import { receiveACK, receiveNAK, stopRecoveryBurst } from "./reliable-client/reliability";
+import { stopLocalSend } from "./reliable-client/local-send";
 import { handleControlPacket } from "./reliable-client/control-packets";
 import { startMetricsPublishing, stopMetricsPublishing } from "./reliable-client/metrics";
 import {
@@ -191,17 +192,19 @@ function buildClientContext(
   const retransmitQueue = new RetransmitQueue({
     maxSize: reliabilityConfig.retransmitQueueSize ?? 5000,
     maxRetransmits: reliabilityConfig.maxRetransmits ?? 3,
-    onPacketDropped: (sequence, reason, attempts) => {
+    // Each queued packet reports one outcome to calculatePacketLoss when it
+    // leaves the queue. A drop is a loss; during a blackout it is the only
+    // loss signal there is.
+    onPacketDropped: (sequence, reason) => {
       resetValueDedupState(dedupState);
       resetPathThrottleState(throttleState);
       resetSourceElision(state);
-      // A retransmitted entry was already counted as lost on its first
-      // retransmit; one that expires or is evicted untouched never was, and
-      // during a blackout that is the only loss signal there is.
-      if (attempts === 0) {
-        lossWindow.push(true);
-      }
+      lossWindow.push(true);
       app.debug(`v2 dedup/throttle baseline reset: seq=${sequence} ${reason} without delivery`);
+    },
+    // Delivered as first sent, or only after a retransmit (a loss).
+    onPacketAcknowledged: (_sequence, attempts) => {
+      lossWindow.push(attempts > 0);
     }
   });
 
@@ -344,6 +347,8 @@ function buildControlApi(ctx: ClientContext) {
       return stopBonding(ctx);
     },
     stop() {
+      ctx.mut.pipelineStopped = true;
+      stopLocalSend(ctx);
       stopRecoveryBurst(ctx, "pipeline stop");
       stopHelloRetry(ctx);
       stopHeartbeat(ctx);

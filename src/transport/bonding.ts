@@ -493,7 +493,11 @@ export class BondingManager {
 
     this.activeLink = "primary";
     this.links.primary.health.status = LinkStatus.ACTIVE;
-    this.links.backup.health.status = LinkStatus.STANDBY;
+    // A DOWN backup stays DOWN, as failover() keeps a DOWN primary: switching
+    // away from it (the immediate failback) does not mean it recovered. A
+    // heartbeat response marks it STANDBY again.
+    this.links.backup.health.status =
+      this.links.backup.health.status === LinkStatus.DOWN ? LinkStatus.DOWN : LinkStatus.STANDBY;
     this.lastFailbackTime = performance.now();
 
     // Emit Signal K notification

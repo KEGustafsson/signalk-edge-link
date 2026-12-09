@@ -354,11 +354,6 @@ export async function packCrypt(
     const { processed: processedDelta, sentItems } = prepared;
 
     const serialized = deltaBuffer(processedDelta, state.options.useMsgpack);
-    metrics.bandwidth.bytesOutRaw += serialized.length;
-
-    for (const d of sentItems) {
-      trackPathStats(d, serialized.length / sentItems.length);
-    }
 
     const compressed = await compressPayload(
       serialized,
@@ -379,9 +374,15 @@ export async function packCrypt(
     }
 
     await udpSendAsync(ctx, packet, udpAddress, udpPort);
+    // Counted only after the send, raw bytes and per-path stats included: a
+    // failed send counts nothing, and the batcher's retry counts once.
+    metrics.bandwidth.bytesOutRaw += serialized.length;
     metrics.bandwidth.bytesOut += packet.length;
     metrics.bandwidth.packetsOut++;
     metrics.deltasSent++;
+    for (const d of sentItems) {
+      trackPathStats(d, serialized.length / sentItems.length);
+    }
 
     updateSmartBatch(ctx, packet.length, sentItems.length);
 

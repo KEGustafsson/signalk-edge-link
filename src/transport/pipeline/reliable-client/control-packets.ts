@@ -29,7 +29,9 @@ import {
 // literal address, so the two can never compare equal as strings. The resolver
 // in udp-socket-manager, shared with the send path, closes that gap.
 
-/** When each hostname was FIRST asked for, to bound the startup grace below. */
+/** performance.now() when each hostname was FIRST asked for, to bound the
+ *  startup grace below. Monotonic, so a wall clock stepped back cannot extend
+ *  the window in which control packets from any source are accepted. */
 const hostFirstSeenAt = new Map<string, number>();
 /**
  * How long a not-yet-resolved hostname is given the benefit of the doubt.
@@ -122,7 +124,7 @@ function isExpectedPeer(ctx: ClientContext, rinfo: dgram.RemoteInfo): boolean {
   if (configured.size === 0) return true;
 
   const source = normalizeAddress(rinfo.address);
-  const now = Date.now();
+  const now = performance.now();
   let withinResolveGrace = false;
 
   for (const entry of configured) {

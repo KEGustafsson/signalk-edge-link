@@ -1,5 +1,6 @@
 const { execSync } = require("child_process");
 const path = require("path");
+const { readNpmLsTree } = require("./helpers/npm-ls-tree");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -195,25 +196,9 @@ describeAudit("npm audit (dev dependencies bundled into the published webapp)", 
    * reachability has to come from the installed tree instead.
    */
   function reachableFromBundle(pkg) {
-    let tree;
-    try {
-      tree = JSON.parse(
-        execSync(`npm ls ${pkg} --all --json`, {
-          cwd: ROOT,
-          encoding: "utf8",
-          timeout: NPM_TIMEOUT_MS
-        })
-      );
-    } catch (err) {
-      if (!err.stdout) {
-        return false;
-      }
-      try {
-        tree = JSON.parse(err.stdout);
-      } catch {
-        return false;
-      }
-    }
+    // Throws when the tree cannot be read (timeout, no output): an unknown
+    // tree must fail the audit, not drop the package from the offenders.
+    const tree = readNpmLsTree(pkg, { exec: execSync, cwd: ROOT, timeout: NPM_TIMEOUT_MS });
 
     const seen = new Set();
     const walk = (node, underBundle) => {

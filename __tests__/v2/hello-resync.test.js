@@ -1,0 +1,214 @@
+"use strict";
+
+/**
+ * HELLO `resync` from the real client to the real server.
+ *
+ * After a bonding link switch the client re-handshakes on the new link with
+ * `resync: true`. The server session behind that link may still expect a
+ * sequence from before the last switch, while the packets in between were
+ * delivered and acknowledged on the other link. Without the server side of
+ * `resync` that session NAKed them, counted them lost, gave up on them and
+ * asked for a full status replay, and its stale dedup cache could expand a
+ * sentinel to a value from before the switch.
+ */
+
+const createMetrics = require("../../lib/metrics");
+const { createPipelineV2Client } = require("../../lib/pipeline-v2-client");
+const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
+const { PacketBuilder, PacketType } = require("../../lib/packet");
+
+const secretKey = "12345678901234567890123456789012";
+const SERVER = { address: "127.0.0.1", port: 9200 };
+const FIRST_SEQ = 100;
+// The two client links as the server sees them.
+const PRIMARY = { address: "10.0.0.5", port: 33100 };
+const BACKUP = { address: "10.0.0.6", port: 33200 };
+
+function makePair(options = {}) {
+  const wire = [];
+  const shared = {
+    secretKey,
+    udpAddress: SERVER.address,
+    udpPort: SERVER.port,
+    protocolVersion: 3,
+    initialSequence: FIRST_SEQ,
+    ...options
+  };
+  const clientState = {
+    instanceId: "client-resync",
+    options: shared,
+    socketUdp: {
+      send: jest.fn((pkt, _port, _addr, cb) => {
+        wire.push(Buffer.from(pkt));
+        if (cb) {
+          cb(null);
+        }
+      })
+    },
+    deltaTimerTime: 1000,
+    avgBytesPerDelta: 100,
+    maxDeltasPerBatch: 10,
+    stopped: false
+  };
+  const clientApp = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+  const client = createPipelineV2Client(clientApp, clientState, createMetrics());
+
+  const serverApp = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+  const serverState = {
+    instanceId: "server-resync",
+    options: { ...shared, reliability: { nakTimeout: 10 } },
+    socketUdp: { send: jest.fn((_p, _port, _addr, cb) => cb && cb(null)) }
+  };
+  const server = createPipelineV2Server(serverApp, serverState, createMetrics());
+  return { wire, client, clientState, server, serverApp, serverState };
+}
+
+function delta(sog) {
+  return {
+    context: "vessels.self",
+    updates: [
+      {
+        $source: "test.source",
+        timestamp: "2026-07-26T00:00:00.000Z",
+        values: [{ path: "navigation.speedOverGround", value: sog }]
+      }
+    ]
+  };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+/** Deliver every packet on the wire to the server from `link`, then clear it. */
+async function deliverAll(pair, link) {
+  for (const packet of pair.wire) {
+    await pair.server.receivePacket(packet, secretKey, link);
+  }
+  pair.wire.length = 0;
+}
+
+async function send(pair, sog) {
+  await pair.client.sendDelta([delta(sog)], secretKey, SERVER.address, SERVER.port);
+}
+
+/** Acknowledge everything up to `seq` to the client, as the server would. */
+async function ackClient(pair, seq) {
+  const ack = new PacketBuilder({ protocolVersion: 3, secretKey }).buildACKPacket(seq);
+  await pair.client.handleControlPacket(ack, { ...SERVER, family: "IPv4", size: ack.length });
+}
+
+/** Server packets of `type` sent to `link`. */
+function sentTo(pair, link, type) {
+  return pair.serverState.socketUdp.send.mock.calls.filter(
+    (c) => c[0][3] === type && c[2] === link.address && c[1] === link.port
+  );
+}
+
+function sogValues(pair) {
+  return pair.serverApp.handleMessage.mock.calls
+    .map((call) => call[call.length - 1])
+    .flatMap((d) => d.updates.flatMap((u) => u.values))
+    .filter((v) => v.path === "navigation.speedOverGround")
+    .map((v) => v.value);
+}
+
+describe("HELLO resync after a bonding link switch", () => {
+  let pair;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+  });
+
+  afterEach(() => {
+    pair.client.stop();
+    pair.server.stop();
+    pair.clientState.stopped = true;
+    jest.useRealTimers();
+  });
+
+  test("the primary session does not NAK packets delivered on the backup", async () => {
+    pair = makePair();
+    await pair.client.sendHello(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+    await send(pair, 1);
+    await deliverAll(pair, PRIMARY);
+
+    // Failover: the next four packets go over the backup and are ACKed there.
+    for (let sog = 2; sog <= 5; sog++) {
+      await send(pair, sog);
+    }
+    await deliverAll(pair, BACKUP);
+    await ackClient(pair, FIRST_SEQ + 4);
+
+    // Failback: resync HELLO and the next packet on the primary again.
+    await pair.client.resyncAfterLinkSwitch(SERVER.address, SERVER.port);
+    await send(pair, 6);
+    await deliverAll(pair, PRIMARY);
+
+    // Run the NAK rounds out (nakTimeout 10 ms).
+    for (let round = 0; round < 10; round++) {
+      jest.advanceTimersByTime(10);
+      await flush();
+    }
+
+    expect(sentTo(pair, PRIMARY, PacketType.NAK)).toHaveLength(0);
+    expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(0);
+    expect(sogValues(pair)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  test("a sentinel after the resync is never expanded to a value from before it", async () => {
+    pair = makePair({ useValueDedup: true });
+    await pair.client.sendHello(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+    await send(pair, 1);
+    await deliverAll(pair, PRIMARY);
+    await ackClient(pair, FIRST_SEQ);
+
+    // Over the backup the value changes; then the client fails back.
+    await send(pair, 2);
+    await deliverAll(pair, BACKUP);
+    await ackClient(pair, FIRST_SEQ + 1);
+    await pair.client.resyncAfterLinkSwitch(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+
+    // The client restarted its baseline, so it sends 2 in full, then a
+    // sentinel for it. The full value is lost on the primary.
+    await send(pair, 2);
+    pair.wire.length = 0;
+    await send(pair, 2);
+    await deliverAll(pair, PRIMARY);
+
+    // Before the switch the primary session held 1; it must not appear again.
+    expect(sogValues(pair)).toEqual([1, 2]);
+    expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(1);
+  });
+
+  test("a copied resync HELLO does not reset the session again", async () => {
+    pair = makePair();
+    await pair.client.sendHello(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+    await pair.client.resyncAfterLinkSwitch(SERVER.address, SERVER.port);
+    const resyncHello = pair.wire[pair.wire.length - 1];
+    await deliverAll(pair, PRIMARY);
+
+    await send(pair, 1);
+    await deliverAll(pair, PRIMARY);
+    await send(pair, 2);
+    await send(pair, 3);
+    // Packet 2 is lost; packet 3 shows the gap.
+    pair.wire.shift();
+    await deliverAll(pair, PRIMARY);
+
+    // A copy of the earlier resync HELLO must not wipe that gap.
+    await pair.server.receivePacket(resyncHello, secretKey, PRIMARY);
+    for (let round = 0; round < 10; round++) {
+      jest.advanceTimersByTime(10);
+      await flush();
+    }
+
+    expect(sentTo(pair, PRIMARY, PacketType.NAK).length).toBeGreaterThan(0);
+  });
+});

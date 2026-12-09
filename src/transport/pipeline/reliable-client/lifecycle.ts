@@ -22,7 +22,7 @@ import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
 import { handleControlPacket } from "./control-packets";
 import { fleetHelloFields } from "./fleet";
-import { startRecoveryBurstIfNeeded } from "./reliability";
+import { ackWaitMs, startRecoveryBurstIfNeeded } from "./reliability";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { resetSourceElision } from "../../../codec/source-elision";
@@ -225,7 +225,9 @@ export function maybeRehandshake(ctx: ClientContext): void {
   // for. An idle client with an empty queue has nothing to diagnose.
   if (ctx.retransmitQueue.getSize() === 0) return;
 
-  if (performance.now() - mut.lastAckAt < HELLO_REHANDSHAKE_ACK_IDLE_MS) return;
+  // Waiting time, not time since the last ACK: a quiet period before the
+  // first packet after it is not silence from the server.
+  if (ackWaitMs(ctx) < HELLO_REHANDSHAKE_ACK_IDLE_MS) return;
 
   ctx.app.debug(
     `v3 no ACK for ${HELLO_REHANDSHAKE_ACK_IDLE_MS}ms with packets outstanding — re-running HELLO handshake`
@@ -428,22 +430,27 @@ export function retryBondingInit(
   onReady: (manager: BondingManager) => void,
   delayMs = BONDING_INIT_RETRY_BASE_MS
 ): void {
-  const { app, state, mut } = ctx;
+  const { app, mut } = ctx;
   stopBondingRetry(ctx);
-  if (state.stopped) return;
+  // This pipeline's own flag, not `state.stopped`: a stop and restart while
+  // an initialisation is awaited reset the shared flag, and a retry kept here
+  // would run against the old pipeline next to the new one's manager.
+  const stopped = () => mut.pipelineStopped || ctx.state.stopped;
+  if (stopped()) return;
   const timer = setTimeout(async () => {
     if (mut.bondingRetryTimer !== timer) return;
     mut.bondingRetryTimer = null;
-    if (state.stopped) return;
+    if (stopped()) return;
     try {
       const manager = await initBonding(ctx, bondingConfig);
-      if (state.stopped) {
+      if (stopped()) {
         stopBonding(ctx);
         return;
       }
       app.debug("[Bonding] initialised on retry");
       onReady(manager);
     } catch (err: unknown) {
+      if (stopped()) return;
       const next = Math.min(delayMs * 2, BONDING_INIT_RETRY_MAX_MS);
       app.debug(
         `[Bonding] initialisation retry failed (next in ${next}ms): ${err instanceof Error ? err.message : String(err)}`

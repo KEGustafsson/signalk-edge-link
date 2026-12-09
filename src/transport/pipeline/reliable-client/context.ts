@@ -69,8 +69,26 @@ export interface ClientMutableState {
   lastAckedSeq: number | null;
   /** Last ACK proving the active link delivers; `performance.now()` ms. */
   lastAckAt: number;
+  /**
+   * When DATA was first queued while everything sent before it had been
+   * acknowledged; null once an active-link ACK covers everything sent. Start
+   * of the wait that ackWaitMs measures; expiry does not move it.
+   */
+  unansweredSince: number | null;
   lastAckRinfo: { address: string; port: number } | null;
   recoveryDrainTimer: ReturnType<typeof setInterval> | null;
+  /**
+   * Newest sequence sent when the running recovery burst was last requested.
+   * The burst keeps its timer while any sequence up to here is still queued,
+   * including ones still too recent to retransmit; null when no burst runs.
+   */
+  recoveryHorizonSeq: number | null;
+  /**
+   * Set by this pipeline's stop(). Async work started by this pipeline checks
+   * it rather than `state.stopped`, which a restart resets on the shared
+   * connection state while that work may still be pending.
+   */
+  pipelineStopped: boolean;
   /** Heartbeat interval; owned by the pipeline so stop() can clear it. */
   heartbeatTimer: ReturnType<typeof setInterval> | null;
   /** When the last HELLO (initial, retry, or refresh) was sent. */
@@ -187,8 +205,11 @@ export function createMutableState(): ClientMutableState {
     sourceEnvelopeSeq: 0,
     lastAckedSeq: null,
     lastAckAt: performance.now(),
+    unansweredSince: null,
     lastAckRinfo: null,
     recoveryDrainTimer: null,
+    recoveryHorizonSeq: null,
+    pipelineStopped: false,
     heartbeatTimer: null,
     lastHelloSentAt: 0,
     helloRetryTimer: null,

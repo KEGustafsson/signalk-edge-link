@@ -68,6 +68,10 @@ describe("v1 packCrypt send failure", () => {
 
     const { metrics } = metricsApi;
     expect(metrics.bandwidth.bytesOut).toBe(0);
+    // Raw bytes and per-path stats too: counting them before the send made the
+    // compression ratio read 100% after a failed first send.
+    expect(metrics.bandwidth.bytesOutRaw).toBe(0);
+    expect(metrics.pathStats.size).toBe(0);
     expect(metrics.bandwidth.packetsOut).toBe(0);
     expect(metrics.deltasSent).toBe(0);
     expect(state.lastPacketTime).toBe(0);
@@ -89,6 +93,29 @@ describe("v1 packCrypt send failure", () => {
 
     expect(state.socketUdp.send).toHaveBeenCalledTimes(1);
     expect(metricsApi.metrics.bandwidth.packetsOut).toBe(1);
+  });
+
+  test("a retried batch counts its raw bytes once", async () => {
+    const app = makeApp();
+    const metricsApi = createMetrics();
+    const state = makeState();
+    const pipe = createPipeline(app, state, metricsApi);
+
+    await expect(pipe.packCrypt([delta], SECRET, "127.0.0.1", 4446)).rejects.toThrow();
+    state.socketUdp = okSocket();
+    await pipe.packCrypt([delta], SECRET, "127.0.0.1", 4446);
+
+    const sentOnce = createMetrics();
+    const reference = makeState();
+    reference.socketUdp = okSocket();
+    await createPipeline(makeApp(), reference, sentOnce).packCrypt(
+      [delta],
+      SECRET,
+      "127.0.0.1",
+      4446
+    );
+    expect(metricsApi.metrics.bandwidth.bytesOutRaw).toBe(sentOnce.metrics.bandwidth.bytesOutRaw);
+    expect(metricsApi.metrics.bandwidth.bytesOutRaw).toBeGreaterThan(0);
   });
 
   test("the batcher retries a failed v1 send instead of dropping the batch silently", async () => {

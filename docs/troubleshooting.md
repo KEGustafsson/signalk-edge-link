@@ -39,7 +39,7 @@ T="X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN"
 A v3 client connection reports its link in the connection status:
 
 - `Waiting for server`: no control packet from the server yet. Check that the server is running, `udpPort`, firewalls and `secretKey` on both ends.
-- `No response from server for <N>s` (unhealthy): packets are outstanding and no ACK has arrived for 10 s or more. Same checks; the status returns to `Connected` on the next ACK.
+- `No response from server for <N>s` (unhealthy): packets are outstanding and, for 10 s or more counted from the first of them sent after the last acknowledged delivery, the server has not acknowledged them on the active link; idle time before that packet does not count. Same checks. The status clears once the active link delivers again; an ACK that arrives only on the standby link does not count. It then shows the connection's current state, which with bonding can be the line below rather than `Connected`.
 - `Connected on one link; bonding unavailable (retrying): <error>` (unhealthy): see [bonding.md](bonding.md#configuration).
 
 A failed connection is retried on its own, with backoff from 30 s to 300 s, while the other connections keep running. The usual causes are a `udpPort` already in use or a network interface that is not up yet.

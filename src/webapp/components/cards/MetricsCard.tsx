@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { MetricsData } from "../../types";
 import { formatTimestampAge } from "../../utils";
 import { MetricsPollStatus } from "../../hooks/useMetricsPolling";
@@ -11,7 +11,23 @@ interface Props {
 }
 
 function PollStatus({ status, hasData }: { status?: MetricsPollStatus; hasData: boolean }) {
+  const failing = Boolean(status?.lastError);
+  const updatedAt = status?.updatedAt ?? null;
+  // The poll that cleared an error. Removing the alert announces nothing, so
+  // the status region below says so until the next successful poll.
+  const hadError = useRef(false);
+  const [recoveredAt, setRecoveredAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (failing) {
+      hadError.current = true;
+    } else if (hadError.current) {
+      hadError.current = false;
+      setRecoveredAt(updatedAt);
+    }
+  }, [failing, updatedAt]);
+
   if (!status) return null;
+  const recovered = !failing && recoveredAt !== null && recoveredAt === updatedAt;
   return (
     <>
       {status.lastError && (
@@ -20,9 +36,12 @@ function PollStatus({ status, hasData }: { status?: MetricsPollStatus; hasData: 
           {hasData ? " The figures below are from the last successful poll." : ""}
         </div>
       )}
-      {hasData && status.updatedAt !== null && (
-        <p className="metrics-data-age">Updated {formatTimestampAge(status.updatedAt)}</p>
-      )}
+      {/* Always mounted: a live region only announces changes to a region
+          that already exists. Routine polls keep the text unchanged. */}
+      <p className="metrics-data-age" role="status">
+        {recovered ? "Polling recovered. " : ""}
+        {hasData && updatedAt !== null ? `Updated ${formatTimestampAge(updatedAt)}` : ""}
+      </p>
     </>
   );
 }

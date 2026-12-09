@@ -19,13 +19,16 @@ on:
   schedule:
     - cron: "0 6 * * 1"
 
-# Cancel superseded runs for the same branch so rapid pushes don't pile up
-# redundant CI. The key is the branch name, not github.ref: a push to dev and
-# the dev -> main pull request have different refs but test the same commit,
-# so keying on the ref ran the whole job twice. The scheduled audit uses a
-# distinct group key so it is never cancelled by branch activity.
+# Cancel superseded runs of the same ref so rapid pushes don't pile up
+# redundant CI. The key is github.ref, so a push and a pull request never
+# share a group: a push checks out the branch head (refs/heads/<branch>), a
+# pull request its merge with the base (refs/pull/<n>/merge), and those are
+# different validations; neither may cancel the other. A newer push to a
+# branch, or a newer commit on a pull request, still cancels its own older
+# run. The scheduled audit uses a distinct group key so it is never cancelled
+# by branch activity.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || format('{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
 jobs:

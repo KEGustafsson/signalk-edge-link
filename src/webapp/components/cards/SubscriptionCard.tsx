@@ -54,6 +54,23 @@ interface ParsedSubscription {
   meta: { enabled: boolean; intervalSec: number; pathsRegex: string; maxPerPacket: number };
 }
 
+/**
+ * Defaults apply only to an omitted field. A field given with the wrong type
+ * (`"intervalSec": "60"`) must block Save: replacing it with the default
+ * would pass the range checks and store a value the operator never wrote.
+ */
+function checkMetaTypes(meta: Record<string, unknown>): void {
+  for (const field of ["intervalSec", "maxPathsPerPacket"]) {
+    if (meta[field] !== undefined && typeof meta[field] !== "number") {
+      throw new Error(`JSON editor: "meta.${field}" must be a number`);
+    }
+  }
+  const regex = meta.includePathsMatching;
+  if (regex !== undefined && regex !== null && typeof regex !== "string") {
+    throw new Error('JSON editor: "meta.includePathsMatching" must be a string or null');
+  }
+}
+
 /** Parse the JSON editor text. Throws with an operator-facing message. */
 function parseSubscriptionText(text: string): ParsedSubscription {
   let parsed: unknown;
@@ -84,6 +101,7 @@ function parseSubscriptionText(text: string): ParsedSubscription {
     }
   }
   const meta = (obj.meta ?? {}) as Record<string, unknown>;
+  checkMetaTypes(meta);
   return {
     context: typeof obj.context === "string" && obj.context ? obj.context : null,
     paths,
@@ -95,6 +113,33 @@ function parseSubscriptionText(text: string): ParsedSubscription {
       maxPerPacket: typeof meta.maxPathsPerPacket === "number" ? meta.maxPathsPerPacket : 500
     }
   };
+}
+
+interface FormValues {
+  context: string;
+  metaEnabled: boolean;
+  metaIntervalSec: number;
+  metaPathsRegex: string;
+  metaMaxPerPacket: number;
+}
+
+/**
+ * True when applying `p` changes a form field, so React re-renders. Uses
+ * Object.is like React's state bail-out. A parsed `paths` array is always a
+ * new array, so it always re-renders.
+ */
+function formUpdateFromJson(p: ParsedSubscription, cur: FormValues): boolean {
+  if (p.paths) return true;
+  if (p.context && !Object.is(p.context, cur.context)) return true;
+  if (!Object.is(p.meta.enabled, cur.metaEnabled)) return true;
+  return (
+    p.meta.enabled &&
+    !(
+      Object.is(p.meta.intervalSec, cur.metaIntervalSec) &&
+      Object.is(p.meta.pathsRegex, cur.metaPathsRegex) &&
+      Object.is(p.meta.maxPerPacket, cur.metaMaxPerPacket)
+    )
+  );
 }
 
 export function SubscriptionCard({
@@ -175,10 +220,25 @@ export function SubscriptionCard({
     setMetaMaxPerPacket(config.meta?.maxPathsPerPacket ?? 500);
   }, [config]);
 
+  // Current form values for applyParsed, which runs from a timer or a click.
+  const formRef = useRef({
+    context,
+    metaEnabled,
+    metaIntervalSec,
+    metaPathsRegex,
+    metaMaxPerPacket
+  });
+  useEffect(() => {
+    formRef.current = { context, metaEnabled, metaIntervalSec, metaPathsRegex, metaMaxPerPacket };
+  }, [context, metaEnabled, metaIntervalSec, metaPathsRegex, metaMaxPerPacket]);
+
   // Push parsed editor text into the form fields. Leaves fields the text does
   // not mention unchanged, as the debounced sync always has.
   const applyParsed = useCallback((p: ParsedSubscription) => {
-    editingJsonRef.current = true;
+    // Suppress the next serialization only when a field actually changes:
+    // otherwise no re-render consumes the flag, and the operator's next form
+    // edit would not reach the textarea that Save posts.
+    if (formUpdateFromJson(p, formRef.current)) editingJsonRef.current = true;
     if (p.preserved) preservedOptionsRef.current = p.preserved;
     if (p.context) setContext(p.context);
     if (p.paths) setPaths(p.paths);

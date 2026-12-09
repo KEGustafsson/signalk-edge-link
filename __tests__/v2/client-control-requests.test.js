@@ -123,7 +123,8 @@ describe("client control-request dispatch", () => {
         const done = typeof _opts === "function" ? _opts : cb;
         done(null, [{ address: current, family: 4 }]);
       });
-      const realNow = Date.now;
+      const realNow = performance.now.bind(performance);
+      const clock = jest.spyOn(performance, "now");
       try {
         const { pipeline } = makeClient("moves.example");
         const handler = jest.fn();
@@ -137,7 +138,7 @@ describe("client control-request dispatch", () => {
 
         // The peer moves; the old address must stop being accepted...
         current = "198.51.100.5";
-        Date.now = () => realNow() + 120_000;
+        clock.mockImplementation(() => realNow() + 120_000);
         await pipeline.handleControlPacket(
           builder().buildMetaRequestPacket({ secretKey: SECRET }),
           { address: "192.0.2.10", port: 4446 }
@@ -151,7 +152,7 @@ describe("client control-request dispatch", () => {
         );
         expect(handler).toHaveBeenCalledTimes(2);
       } finally {
-        Date.now = realNow;
+        clock.mockRestore();
         spy.mockRestore();
       }
     });
@@ -163,7 +164,8 @@ describe("client control-request dispatch", () => {
         const done = typeof _opts === "function" ? _opts : cb;
         done(Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" }), []);
       });
-      const realNow = Date.now;
+      const realNow = performance.now.bind(performance);
+      const clock = jest.spyOn(performance, "now");
       try {
         const { pipeline } = makeClient("never-resolves.example");
         const handler = jest.fn();
@@ -175,14 +177,51 @@ describe("client control-request dispatch", () => {
         );
         expect(handler).toHaveBeenCalledTimes(1); // inside the grace
 
-        Date.now = () => realNow() + 120_000;
+        clock.mockImplementation(() => realNow() + 120_000);
         await pipeline.handleControlPacket(
           builder().buildMetaRequestPacket({ secretKey: SECRET }),
           { address: "203.0.113.9", port: 4446 }
         );
         expect(handler).toHaveBeenCalledTimes(1); // grace expired: refused
       } finally {
-        Date.now = realNow;
+        clock.mockRestore();
+        spy.mockRestore();
+      }
+    });
+
+    // Regression: the grace was measured on Date.now(), so a wall clock
+    // stepped back extended the window that accepts any source.
+    test("a wall clock stepped back does not extend the resolve grace", async () => {
+      const dns = require("dns");
+      const spy = jest.spyOn(dns, "lookup").mockImplementation((_host, _opts, cb) => {
+        const done = typeof _opts === "function" ? _opts : cb;
+        done(Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" }), []);
+      });
+      const realNow = performance.now.bind(performance);
+      const clock = jest.spyOn(performance, "now");
+      const wall = Date.now();
+      const dateNow = jest.spyOn(Date, "now").mockReturnValue(wall);
+      try {
+        const { pipeline } = makeClient("stepped-back.example");
+        const handler = jest.fn();
+        pipeline.setMetaRequestHandler(handler);
+
+        await pipeline.handleControlPacket(
+          builder().buildMetaRequestPacket({ secretKey: SECRET }),
+          { address: "203.0.113.9", port: 4446 }
+        );
+        expect(handler).toHaveBeenCalledTimes(1); // inside the grace
+
+        dateNow.mockReturnValue(wall - 3_600_000);
+        clock.mockImplementation(() => realNow() + 120_000);
+        await pipeline.handleControlPacket(
+          builder().buildMetaRequestPacket({ secretKey: SECRET }),
+          { address: "203.0.113.9", port: 4446 }
+        );
+        expect(handler).toHaveBeenCalledTimes(1);
+      } finally {
+        dateNow.mockRestore();
+        clock.mockRestore();
         spy.mockRestore();
       }
     });

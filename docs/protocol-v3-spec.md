@@ -144,6 +144,16 @@ identity and no epoch — and resumes ACKing immediately, so no silence-based
 trigger ever fires. HELLO is idempotent server-side, so the refresh bounds
 that identity/anti-replay loss to one cadence interval.
 
+Optional `"resync": true`: sent by a bonded client after a failover or
+failback, on the new link, until the server answers there. The session behind
+that link may still expect a sequence from before the last switch, while the
+packets since then went over the other link. The server honours the field
+only on a HELLO newer, by `epoch` and then `timestamp`, than every earlier
+HELLO from that address and port, so a copied HELLO is ignored. It then drops
+the session's expected sequence, its loss window and its value-dedup cache;
+the next DATA starts a new baseline. The per-peer replay window for DATA is
+not reset. A server built before this field ignores it.
+
 ### METADATA Packet (0x06)
 
 Optional packet type carrying Signal K path metadata (`units`, `description`,

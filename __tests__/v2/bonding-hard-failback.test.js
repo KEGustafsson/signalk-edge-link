@@ -77,6 +77,31 @@ describe("shouldFailback with the backup down", () => {
     bm._checkHealth();
 
     expect(bm.getActiveLinkName()).toBe("primary");
+    // Moving traffic off the backup does not mean it recovered: it stays DOWN
+    // until a heartbeat response says otherwise, as failover() keeps a DOWN
+    // primary.
+    expect(bm.links.backup.health.status).toBe(LinkStatus.DOWN);
+    expect(bm.getLinkHealth().backup.status).toBe(LinkStatus.DOWN);
+    bm.stop();
+  });
+
+  test("a backup that is not down becomes standby on failback", async () => {
+    const bm = new BondingManager(
+      {
+        mode: "main-backup",
+        primary: { address: "10.0.0.1", port: 4446 },
+        backup: { address: "10.0.0.2", port: 4447 }
+      },
+      { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() }
+    );
+    await bm.initialize();
+    bm.stopHealthMonitoring();
+    bm.failover();
+
+    bm.failback();
+
+    expect(bm.links.primary.health.status).toBe(LinkStatus.ACTIVE);
+    expect(bm.links.backup.health.status).toBe(LinkStatus.STANDBY);
     bm.stop();
   });
 });
