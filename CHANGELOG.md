@@ -46,8 +46,11 @@ versions, which keep working without it.
 ### Fixed — security and robustness
 
 - **MessagePack and Brotli decoding are bounded.** A 5-byte MessagePack payload
-  could allocate about 270 MB. Lengths and depth are now limited, and Brotli
-  output is capped at the 512 KB parse limit.
+  could allocate about 270 MB, and 80 bytes of repeated array headers about
+  64 MB. A pass over the payload now rejects any array, map, string, binary
+  or extension length the remaining bytes cannot hold, nesting deeper than
+  32, and truncated input before the decoder allocates. Brotli output is
+  capped at the 512 KB parse limit.
 - **Received values are bounded:** depth 32, 10,000 nodes. `NaN` and infinity
   become `null` on every encoding, and `__proto__`/`constructor`/`prototype`
   path segments are rejected.
