@@ -110,11 +110,22 @@ const REDACTED_SECRET = "[redacted]";
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out.
  */
-function adoptSavedToken(token: string, envOverrides: boolean): { stored: boolean; note: string } {
+function adoptSavedToken(
+  token: string,
+  { envOverrides, restarting }: { envOverrides: boolean; restarting: boolean }
+): { stored: boolean; note: string } {
   if (envOverrides) {
     return {
       stored: false,
       note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token."
+    };
+  }
+  if (!restarting) {
+    // Saved without a restart: the running plugin keeps enforcing its current
+    // token, so storing the new one now would lock this browser out.
+    return {
+      stored: false,
+      note: "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it."
     };
   }
   if (storeToken(token)) {
@@ -1054,7 +1065,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           newToken !== REDACTED_SECRET &&
           managementApiToken !== loadedTokenRef.current
         ) {
-          const outcome = adoptSavedToken(newToken, body.managementTokenFromEnvironment === true);
+          const outcome = adoptSavedToken(newToken, {
+            envOverrides: body.managementTokenFromEnvironment === true,
+            // Only an explicit `restarting: false` (save-only) keeps the old token.
+            restarting: body.restarting !== false
+          });
           if (outcome.stored) setHasStoredToken(true);
           setTokenNote(outcome.note);
           loadedTokenRef.current = managementApiToken;

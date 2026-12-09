@@ -50,16 +50,24 @@ function save(router, headers = {}) {
 }
 
 describe("POST /plugin-config managementTokenFromEnvironment", () => {
-  let saved;
+  // Both auth variables are cleared, so a developer's environment (for
+  // example SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN=true) cannot turn the
+  // open-access saves below into a 403.
+  const AUTH_ENV = [ENV, "SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN"];
+  const savedEnv = {};
   beforeEach(() => {
-    saved = process.env[ENV];
-    delete process.env[ENV];
+    for (const name of AUTH_ENV) {
+      savedEnv[name] = process.env[name];
+      delete process.env[name];
+    }
   });
   afterEach(() => {
-    if (saved === undefined) {
-      delete process.env[ENV];
-    } else {
-      process.env[ENV] = saved;
+    for (const name of AUTH_ENV) {
+      if (savedEnv[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = savedEnv[name];
+      }
     }
   });
 

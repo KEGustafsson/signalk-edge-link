@@ -60,6 +60,11 @@ interface ParsedSubscription {
  * would pass the range checks and store a value the operator never wrote.
  */
 function checkMetaTypes(meta: Record<string, unknown>): void {
+  // `"enabled": "true"` would otherwise read as false and save without
+  // metadata, reporting success; the server rejects it the same way.
+  if (meta.enabled !== undefined && typeof meta.enabled !== "boolean") {
+    throw new Error('JSON editor: "meta.enabled" must be true or false');
+  }
   for (const field of ["intervalSec", "maxPathsPerPacket"]) {
     if (meta[field] !== undefined && typeof meta[field] !== "number") {
       throw new Error(`JSON editor: "meta.${field}" must be a number`);

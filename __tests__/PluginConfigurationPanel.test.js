@@ -959,6 +959,57 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
+    test("a token saved without a restart keeps the browser's working token", async () => {
+      // Save-only: the running plugin keeps enforcing its current token until
+      // it restarts, so the browser must keep sending that one.
+      window.localStorage.setItem(TOKEN_KEY, "running-token");
+      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
+        makeOk({
+          success: true,
+          message: "Configuration saved. Restart plugin to apply changes.",
+          restarting: false,
+          managementTokenFromEnvironment: false
+        })
+      );
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "next-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() =>
+        expect(screen.getByText(/takes effect when the plugin restarts/)).toBeVisible()
+      );
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("running-token");
+    });
+
+    test("a token saved with a restart is stored in the browser", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "running-token");
+      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
+        makeOk({
+          success: true,
+          message: "Configuration saved. Plugin restarting...",
+          restarting: true,
+          managementTokenFromEnvironment: false
+        })
+      );
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "next-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() => expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token"));
+    });
+
     test("saving with the redacted token unchanged stores nothing", async () => {
       apiFetch
         .mockResolvedValueOnce(

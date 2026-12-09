@@ -151,6 +151,39 @@ describe("SubscriptionCard", () => {
     expect(onNotify).not.toHaveBeenCalledWith(expect.anything(), "success");
   });
 
+  test('a non-boolean "meta.enabled" blocks Save instead of dropping the metadata', () => {
+    const onNotify = jest.fn();
+    render(
+      <SubscriptionCard connId="c1" config={baseConfig} onNotify={onNotify} onSaved={() => {}} />
+    );
+    fireEvent.change(screen.getByLabelText("JSON Editor"), {
+      target: {
+        value:
+          '{"context":"*","subscribe":[{"path":"a"}],"meta":{"enabled":"true","intervalSec":60}}'
+      }
+    });
+    fireEvent.click(screen.getByText("Save Subscription"));
+
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("meta.enabled");
+    expect(onNotify).not.toHaveBeenCalledWith(expect.anything(), "success");
+  });
+
+  test('an explicit "meta.enabled": false still saves without metadata', async () => {
+    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+    const onSaved = jest.fn();
+    render(
+      <SubscriptionCard connId="c1" config={baseConfig} onNotify={() => {}} onSaved={onSaved} />
+    );
+    fireEvent.change(screen.getByLabelText("JSON Editor"), {
+      target: { value: '{"context":"*","subscribe":[{"path":"a"}],"meta":{"enabled":false}}' }
+    });
+    fireEvent.click(screen.getByText("Save Subscription"));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(JSON.parse((apiFetch as jest.Mock).mock.calls[0][1].body).meta).toBeUndefined();
+  });
+
   test("omitted metadata fields still take their defaults", async () => {
     (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
     const onSaved = jest.fn();

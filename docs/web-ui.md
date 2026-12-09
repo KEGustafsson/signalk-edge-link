@@ -96,7 +96,7 @@ Cards marked _(v3)_ appear only for Advanced connections.
 
 The three Configuration cards write the runtime files described in [Runtime Configuration Files](configuration-reference.md#runtime-configuration-files-hot-reload); changes apply without a restart.
 
-Each Configuration card loads its file separately. If the request fails (for example HTTP 429 or 500), the card shows the error and a **Retry loading** button, and its Save button stays disabled until the file loads, so defaults cannot overwrite the stored file. If the server returns `{}` (file missing, unreadable or not valid JSON) or a file without the expected fields, the card says so and shows defaults; Save writes them.
+Each Configuration card loads its file separately. If the request fails, the card shows the error and a **Retry loading** button, and its Save button stays disabled until the file loads, so defaults cannot overwrite the stored file. A file that exists but cannot be read, is empty or is not valid JSON is such a failure (the server answers HTTP 500), as are HTTP 429 and network errors. Only a missing file (the server returns `{}`) or a file that loads but lacks the expected fields makes the card say so and show defaults; Save then writes them.
 
 On the Subscription Configuration card, **Save Subscription** reads the JSON editor text at the moment of the click, so an edit typed just before saving is included. If the text is not valid JSON, or `subscribe` is not an array, nothing is saved and the parse error is shown under the editor.
 
