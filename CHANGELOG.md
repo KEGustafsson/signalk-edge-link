@@ -8,8 +8,8 @@ Fixes from a full code review of 4.4.0. The wire format stays compatible with
 4.4.0 and 4.3.0 peers: every new packet field is optional and ignored by older
 versions, which keep working without it. One difference is visible on an older
 Advanced (v3) server: it still dispatches updates whose `source` is a reference
-by `$source`, but its source registry switches their records to a
-`legacy:<$source>` label on each such update (see `docs/GUIDE.md`).
+by `$source`, but its source registry can show `legacy:<$source>` labels and
+count conflicts for their records (see `docs/GUIDE.md`).
 
 ### Fixed — data delivery
 
