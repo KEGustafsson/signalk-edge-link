@@ -289,6 +289,33 @@ describe("I9: bounded fleet sender work", () => {
     expect(values.map((v) => v.value)).toEqual([1]);
   });
 
+  test("a shared walk takes the last value when one live delta repeats a path", () => {
+    const ctx = makeCtx();
+    mockWalk([sogDelta(OTHER, 1, "n2k.115")]);
+    const a = addMember(ctx, 1000, MEMBER);
+    fleet.queueJoinSnapshots(ctx, a, MEMBER);
+    const ts = new Date().toISOString();
+    fleet.onFleetDelta(ctx, {
+      context: OTHER,
+      updates: [
+        {
+          $source: "n2k.200",
+          timestamp: ts,
+          values: [{ path: "navigation.speedOverGround", value: 2 }]
+        },
+        {
+          $source: "n2k.300",
+          timestamp: ts,
+          values: [{ path: "navigation.speedOverGround", value: 3 }]
+        }
+      ]
+    });
+    const b = addMember(ctx, 2000, "vessels.urn:mrn:imo:mmsi:230000003");
+    fleet.queueJoinSnapshots(ctx, b, b.fleet.self);
+    const values = [...b.fleet.pending.values()].filter((v) => v.context === OTHER);
+    expect(values.map((v) => [v.$source, v.value])).toEqual([["n2k.300", 3]]);
+  });
+
   test("a shared walk keeps the other sources of a multi-source path", () => {
     const ctx = makeCtx();
     // An older server with only a values map: the walk returns both sources.

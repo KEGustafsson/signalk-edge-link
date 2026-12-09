@@ -89,6 +89,36 @@ function filterEntries(
 }
 
 /**
+ * `delta` with only the entries whose key is not in `seen`, taking a key's
+ * last entry when the delta repeats it (updates and values are read newest
+ * first); adds the keys it keeps to `seen`. Null if none is left.
+ */
+function latestEntries(delta: Delta, valuesMapPaths: Set<string>, seen: Set<string>): Delta | null {
+  const updates = Array.isArray(delta.updates) ? delta.updates : [];
+  const kept: Delta["updates"] = [];
+  for (let u = updates.length - 1; u >= 0; u--) {
+    const update = updates[u];
+    const values = Array.isArray(update?.values) ? update.values : [];
+    const keptValues: typeof values = [];
+    for (let v = values.length - 1; v >= 0; v--) {
+      const entry = values[v];
+      if (!entry || typeof entry.path !== "string") {
+        continue;
+      }
+      const key = entryKey(valuesMapPaths, delta.context, entry.path, update.$source);
+      if (!seen.has(key)) {
+        seen.add(key);
+        keptValues.unshift(entry);
+      }
+    }
+    if (keptValues.length > 0) {
+      kept.unshift({ ...update, values: keptValues });
+    }
+  }
+  return kept.length > 0 ? { ...delta, updates: kept } : null;
+}
+
+/**
  * A cached walk followed by the live deltas seen since (`tail`), holding what
  * a fresh walk would: the newest value per entry key (see entryKey). A path
  * can change $source several times in the tail, so the tail is filtered too,
@@ -100,18 +130,10 @@ function cachedSnapshot(cache: SnapshotCache): Delta[] {
   if (tail.length === 0) {
     return deltas;
   }
-  // Walk the tail newest first, so the first entry seen for a key is its last.
   const seen = new Set<string>();
   const latestTail: Delta[] = [];
   for (let i = tail.length - 1; i >= 0; i--) {
-    const kept = filterEntries(tail[i], (path, source) => {
-      const key = entryKey(valuesMapPaths, tail[i].context, path, source);
-      if (seen.has(key)) {
-        return false;
-      }
-      seen.add(key);
-      return true;
-    });
+    const kept = latestEntries(tail[i], valuesMapPaths, seen);
     if (kept) {
       latestTail.unshift(kept);
     }
