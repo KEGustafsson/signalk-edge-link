@@ -11,7 +11,7 @@
 
 import { promises as fsPromises, watch, FSWatcher } from "fs";
 import { join } from "path";
-import { createHash } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { loadConfigFileSafe, saveConfigFile } from "../../foundation/config-io";
 import { DEFAULT_DELTA_TIMER, WATCHER_RECOVERY_DELAY } from "../../foundation/constants";
 import type { SignalKApp } from "../../foundation/types";
@@ -264,12 +264,19 @@ async function isDirectory(path: string): Promise<boolean> {
 }
 
 /**
- * Resolve the runtime directory, moving the legacy `instances/<instanceId>`
+ * Resolve the runtime directory, copying the legacy `instances/<instanceId>`
  * directory to the connectionId-keyed one the first time a connection with a
- * connectionId starts. The legacy directory is the one this connection used
- * under its current name, so it is this connection's. If the move fails the
- * legacy directory stays in use for this run and the move is retried at the
- * next start.
+ * connectionId starts.
+ *
+ * The legacy directory is copied, not moved: an instance ID is assigned by
+ * name and position, so after a reorder it can name the directory of another
+ * connection without a connectionId. Leaving it in place lets that connection
+ * find its files again once the order is restored.
+ *
+ * The copy is made in a hidden staging directory and published with one
+ * rename, so the target either holds every file or does not exist. If the
+ * copy fails the legacy directory stays in use for this run and the copy is
+ * retried at the next start.
  */
 async function resolveRuntimeDir(
   instancesDir: string,
@@ -285,20 +292,24 @@ async function resolveRuntimeDir(
   if (!(await isDirectory(legacy))) {
     return target;
   }
+  const staging = join(instancesDir, `.${dirName}.copy-${randomBytes(6).toString("hex")}`);
   try {
-    await fsPromises.rename(legacy, target);
-    app.debug(`[${instanceId}] Moved runtime files instances/${instanceId} → instances/${dirName}`);
+    await fsPromises.cp(legacy, staging, { recursive: true, errorOnExist: true, force: false });
+    await fsPromises.rename(staging, target);
+    app.debug(
+      `[${instanceId}] Copied runtime files instances/${instanceId} → instances/${dirName}`
+    );
     return target;
   } catch (err: unknown) {
+    await fsPromises.rm(staging, { recursive: true, force: true }).catch(() => undefined);
     // A concurrent start of this connection (stop() then start() while the
-    // first start is still here) may have completed the move first; then the
-    // legacy directory is gone and the target holds the files.
+    // first start is still here) may have published its copy first.
     if (await isDirectory(target)) {
       return target;
     }
     const e = err as NodeJS.ErrnoException;
     app.error(
-      `[${instanceId}] Could not move instances/${instanceId} to instances/${dirName} (${e.code ?? e.message}); using instances/${instanceId} for now`
+      `[${instanceId}] Could not copy instances/${instanceId} to instances/${dirName} (${e.code ?? e.message}); using instances/${instanceId} for now`
     );
     return legacy;
   }

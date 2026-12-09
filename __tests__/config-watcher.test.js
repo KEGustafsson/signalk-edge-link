@@ -783,7 +783,9 @@ describe("initializePersistentStorage", () => {
       );
     });
 
-    test("moves the legacy slug directory on first start with a connectionId", async () => {
+    const instanceEntries = () => fs.readdirSync(path.join(tmpDir, "instances")).sort();
+
+    test("copies the legacy slug directory on first start with a connectionId", async () => {
       const legacy = path.join(tmpDir, "instances", "boat");
       await fs.promises.mkdir(legacy, { recursive: true });
       await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
@@ -794,20 +796,45 @@ describe("initializePersistentStorage", () => {
 
       const target = path.join(tmpDir, "instances", "id_skel-abc-1234");
       expect(state.runtimeDir).toBe(target);
-      expect(fs.existsSync(legacy)).toBe(false);
       expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
         curated
       );
       expect(fs.existsSync(path.join(target, "replay_epoch.json"))).toBe(true);
+      // The legacy directory is left as it was, and no staging copy remains.
+      expect(
+        JSON.parse(await fs.promises.readFile(path.join(legacy, "subscription.json")))
+      ).toEqual(curated);
+      expect(instanceEntries()).toEqual(["boat", "id_skel-abc-1234"]);
     });
 
-    test("keeps using the legacy directory when the move fails", async () => {
+    test("a reorder that is undone gives the slug directory back to its connection", async () => {
+      // Regression: inserting a connection with a connectionId ahead of one
+      // without could hand it the other's instance ID "boat". Moving
+      // instances/boat then left the other connection on defaults even after
+      // the original order was restored.
+      const legacy = path.join(tmpDir, "instances", "boat");
+      await fs.promises.mkdir(legacy, { recursive: true });
+      await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
+
+      const inserted = makeState("skel-new-0001");
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state: inserted });
+
+      const restored = makeState(undefined);
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state: restored });
+
+      expect(restored.runtimeDir).toBe(legacy);
+      expect(JSON.parse(await fs.promises.readFile(restored.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+    });
+
+    test("keeps using the legacy directory when the copy cannot be published", async () => {
       const legacy = path.join(tmpDir, "instances", "boat");
       await fs.promises.mkdir(legacy, { recursive: true });
       await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
       const renameSpy = jest
         .spyOn(fs.promises, "rename")
-        .mockRejectedValueOnce(Object.assign(new Error("cross-device"), { code: "EXDEV" }));
+        .mockRejectedValueOnce(Object.assign(new Error("permission denied"), { code: "EACCES" }));
       const app = makeApp();
       const state = makeState("skel-abc-1234");
       try {
@@ -820,19 +847,54 @@ describe("initializePersistentStorage", () => {
       expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
         curated
       );
-      expect(app.error).toHaveBeenCalledWith(expect.stringContaining("(EXDEV)"));
+      expect(app.error).toHaveBeenCalledWith(expect.stringContaining("(EACCES)"));
+      expect(instanceEntries()).toEqual(["boat"]);
     });
 
-    test("uses the moved directory when a concurrent start moved it first", async () => {
+    test("a copy that fails part way leaves no target and no staging directory", async () => {
+      const legacy = path.join(tmpDir, "instances", "boat");
+      await fs.promises.mkdir(legacy, { recursive: true });
+      await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
+      const cpSpy = jest.spyOn(fs.promises, "cp").mockImplementationOnce(async (_src, dest) => {
+        await fs.promises.mkdir(dest, { recursive: true });
+        await fs.promises.writeFile(path.join(dest, "subscription.json"), "{");
+        throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+      });
+      const app = makeApp();
+      const state = makeState("skel-abc-1234");
+      try {
+        await initializePersistentStorage({ instanceId: "boat", app, state });
+      } finally {
+        cpSpy.mockRestore();
+      }
+
+      expect(state.runtimeDir).toBe(legacy);
+      expect(app.error).toHaveBeenCalledWith(expect.stringContaining("(ENOSPC)"));
+      expect(instanceEntries()).toEqual(["boat"]);
+
+      // The next start retries and completes the copy.
+      const retry = makeState("skel-abc-1234");
+      await initializePersistentStorage({ instanceId: "boat", app: makeApp(), state: retry });
+      expect(retry.runtimeDir).toBe(path.join(tmpDir, "instances", "id_skel-abc-1234"));
+      expect(JSON.parse(await fs.promises.readFile(retry.subscriptionFile, "utf-8"))).toEqual(
+        curated
+      );
+    });
+
+    test("uses the published directory when a concurrent start published it first", async () => {
       const legacy = path.join(tmpDir, "instances", "boat");
       await fs.promises.mkdir(legacy, { recursive: true });
       await fs.promises.writeFile(path.join(legacy, "subscription.json"), JSON.stringify(curated));
       const realRename = fs.promises.rename.bind(fs.promises);
-      // The other start's rename wins; this one then finds no source.
-      const renameSpy = jest.spyOn(fs.promises, "rename").mockImplementationOnce(async (a, b) => {
-        await realRename(a, b);
-        throw Object.assign(new Error("no such file"), { code: "ENOENT" });
-      });
+      // The other start publishes its copy first; this rename then finds the
+      // target taken.
+      const renameSpy = jest
+        .spyOn(fs.promises, "rename")
+        .mockImplementationOnce(async (_staging, target) => {
+          await fs.promises.cp(legacy, `${target}.other`, { recursive: true });
+          await realRename(`${target}.other`, target);
+          throw Object.assign(new Error("directory not empty"), { code: "ENOTEMPTY" });
+        });
       const app = makeApp();
       const state = makeState("skel-abc-1234");
       try {
@@ -842,11 +904,11 @@ describe("initializePersistentStorage", () => {
       }
 
       expect(state.runtimeDir).toBe(path.join(tmpDir, "instances", "id_skel-abc-1234"));
-      expect(fs.existsSync(legacy)).toBe(false);
       expect(JSON.parse(await fs.promises.readFile(state.subscriptionFile, "utf-8"))).toEqual(
         curated
       );
       expect(app.error).not.toHaveBeenCalled();
+      expect(instanceEntries()).toEqual(["boat", "id_skel-abc-1234"]);
     });
 
     test("without a connectionId the slug directory is kept", async () => {
