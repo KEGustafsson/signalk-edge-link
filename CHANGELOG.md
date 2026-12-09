@@ -42,6 +42,13 @@ versions, which keep working without it.
 - **A fleet join served from a shared tree walk drops replaced sources.** When
   a path's `$source` changed between the walk and the join, the join sent the
   old source's value next to the new one, and the client kept the stale entry.
+- **A fleet join snapshot larger than the queue limit reaches every path.** The
+  server queued all of a join snapshot at once, so beyond 20000 values it
+  dropped its own oldest entries before any could be sent, and those values
+  stayed missing until they changed. A snapshot now queues values while fewer
+  than 10000 wait and continues, in key order from a current walk of the tree,
+  each time the queue drains to 5000. A value dropped from a full queue by
+  live traffic now makes a snapshot due.
 - **A hub restart no longer silences a member's AIS uplink.** A client drops,
   without learning the vessel, fleet updates carrying a vessel and `$source` it
   uplinked itself in the last 10 minutes (`fleet.ownUplinkDrops`).

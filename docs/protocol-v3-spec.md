@@ -856,7 +856,7 @@ Values are coalesced per `(context, $source, path)` between flushes (`batchInter
 
 Whenever a session starts a new fleet stream (first fleet HELLO, a client restart, or a session re-created after a server restart), the server sends a snapshot of the in-scope values from its Signal K tree. It also sends one after a FLEET_DATA left its retransmit queue unacknowledged (§15.5) and, to every session that kept its stream, after fleet sharing restarts on the server (socket recovery), since live values were not collected in between. A snapshot that falls inside the 10 s limit is deferred, not dropped: the server sends it once the limit has passed, to whichever stream the session then has. When a session joins the fleet, the server also queues that vessel's current values for every other accepted session. Joins within 3 s share one walk of the tree; the live deltas seen since that walk are queued after it, and walk values for a `(context, path)` those deltas carry are left out, so a shared snapshot carries no value older than the tree's current one and no `$source` that has since stopped writing the path. A walk taken before fleet sharing stopped is not shared after it restarts, since no live deltas were seen in between.
 
-At most 20000 values wait per session; when a new key arrives at the limit, the longest-waiting value is dropped. A FLEET_DATA deferred because the bucket did not cover it is remembered by size, and no new packet is encoded until the bucket covers that size.
+At most 20000 values wait per session. When a new live value arrives at the limit, the longest-waiting value is dropped and the session is owed a snapshot (subject to the 10 s limit), so a dropped value that does not change again still reaches the client. A snapshot never drops waiting values: it queues values only while fewer than 10000 wait. A snapshot with more values than fit is queued in key order up to that point, and the rest follows from a current snapshot of the tree each time the queue drains to 5000, so every path is sent with its newest value while the queue stays within its limit. An owed snapshot starts only after such a pass has finished. A FLEET_DATA deferred because the bucket did not cover it is remembered by size, and no new packet is encoded until the bucket covers that size.
 
 ### 15.7 Identity and loop rules
 
@@ -902,6 +902,7 @@ The server keeps a rate factor per session, starting at 1. A FLEET_DATA counted 
 | Contexts remembered as uplinked by a member  | 20000, forgotten after 24 h              | Server |
 | Own uplinked `(context, $source)` remembered | 10000 contexts × 16 sources, 10 min      | Client |
 | Values waiting per session                   | 20000, longest-waiting dropped first     | Server |
+| Snapshot values queued at once               | up to 10000 waiting; resumed at 5000     | Server |
 | Join snapshot shared by joins within         | 3 s                                      | Server |
 | Encrypted `fleet` field, base64 length       | 2048                                     | Both   |
 | Metadata keys remembered per session         | 20000                                    | Server |

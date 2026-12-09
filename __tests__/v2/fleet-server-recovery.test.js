@@ -160,6 +160,68 @@ describe("I9: bounded fleet sender work", () => {
     expect(session.fleet.pending.has("k0")).toBe(false);
   });
 
+  test("a value dropped from the full queue makes a snapshot due", () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    for (let i = 0; i < fleet.FLEET_MAX_PENDING_VALUES; i++) {
+      session.fleet.pending.set(`k${i}`, {});
+    }
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 1));
+    expect(session.fleet.snapshotDue).toBe(true);
+    // Only this session lost a value; the others need nothing.
+    expect(session.fleet.fanOutDue).toBe(false);
+  });
+
+  test("a join snapshot larger than the queue limit reaches every path as the queue drains", async () => {
+    const ctx = makeCtx();
+    const total = fleet.FLEET_MAX_PENDING_VALUES + 5000;
+    const values = [];
+    for (let i = 0; i < total; i++) {
+      values.push({ path: `environment.test.p${i}`, value: i });
+    }
+    jest.spyOn(valuesSnapshot, "collectValuesSnapshot").mockReturnValue([
+      {
+        context: OTHER,
+        updates: [{ $source: "n2k.115", timestamp: new Date().toISOString(), values }]
+      }
+    ]);
+    const session = addMember(ctx, 1000, MEMBER);
+    fleet.queueJoinSnapshots(ctx, session, MEMBER);
+    // The pass stops short of the limit instead of evicting its own values.
+    expect(session.fleet.pending.size).toBeLessThan(fleet.FLEET_MAX_PENDING_VALUES);
+    expect(session.fleet.snapshotDue).toBe(false);
+    // Stand in for flushes: take what is pending as sent, then tick. The real
+    // flush is held off so the tick only does snapshot bookkeeping.
+    session.fleet.flushing = true;
+    const delivered = new Set();
+    for (let round = 0; round < 20 && delivered.size < total; round++) {
+      for (const value of session.fleet.pending.values()) {
+        delivered.add(value.path);
+      }
+      session.fleet.pending.clear();
+      await fleetTick(ctx);
+      expect(session.fleet.pending.size).toBeLessThan(fleet.FLEET_MAX_PENDING_VALUES);
+    }
+    expect(delivered.size).toBe(total);
+    expect(session.fleet.snapshotDue).toBe(false);
+  });
+
+  test("an owed snapshot waits until the pass part-way through has finished", async () => {
+    const ctx = makeCtx();
+    jest.spyOn(valuesSnapshot, "collectValuesSnapshot").mockReturnValue([sogDelta(OTHER, 1)]);
+    const session = addMember(ctx, 1000, MEMBER);
+    session.fleet.flushing = true;
+    session.fleet.snapshotCursor = "";
+    session.fleet.snapshotDue = true;
+    await fleetTick(ctx);
+    // The tick resumed the pass rather than starting a new one.
+    expect(ctx.metrics.fleet.snapshotsSent).toBe(0);
+    expect(session.fleet.snapshotCursor).toBe(null);
+    expect(session.fleet.pending.size).toBe(1);
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.snapshotsSent).toBe(1);
+  });
+
   test("joins close together share one tree walk and still get newer values", () => {
     const ctx = makeCtx();
     const walk = jest

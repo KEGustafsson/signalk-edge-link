@@ -8,7 +8,10 @@
  * tree, inside the same FLEET_DATA update (protocol-v3-spec §15.4). A
  * receiver therefore shows a fleet value with its units without a separate
  * metadata channel or request. Later metadata changes travel as live
- * `updates[].meta` entries (see `enqueueMeta` in `./fleet`).
+ * `updates[].meta` entries (see `collectMeta`).
+ *
+ * Also holds the per-session pending queue's keys and limit, and turns one
+ * live update into pending entries (`collectUpdate`).
  *
  * @module transport/pipeline/reliable-server/fleet-meta
  */
@@ -25,10 +28,18 @@ import type { FleetSessionState, PendingValue } from "./fleet";
  */
 export const FLEET_MAX_PENDING_VALUES = 20000;
 
-/** Before adding `key`, drop the longest-waiting entry if the queue is full. */
+/** Adds one entry to a session's queue, or to a list being collected. */
+export type PutPending = (key: string, value: PendingValue) => void;
+
+/**
+ * Before adding `key`, drop the longest-waiting entry if the queue is full.
+ * The dropped value never reached a packet and may not change again, so a
+ * snapshot (at most one per 10 s) is owed to resend current values.
+ */
 export function makeRoomInPending(fleetSession: FleetSessionState, key: string): void {
   if (fleetSession.pending.size >= FLEET_MAX_PENDING_VALUES && !fleetSession.pending.has(key)) {
     fleetSession.pending.delete(fleetSession.pending.keys().next().value as string);
+    fleetSession.snapshotDue = true;
   }
 }
 
@@ -136,12 +147,46 @@ export function withFirstSightMeta(
   return { values: extra.length > 0 ? [...values, ...extra] : values, added };
 }
 
-/** Queue live `updates[].meta` entries (units, zones, display names). */
-export function enqueueMeta(
+/** Pass one update's in-scope values and metadata for a session to `put`. */
+export function collectUpdate(
   ctx: ServerContext,
   fleetSession: FleetSessionState,
   context: string,
-  update: DeltaUpdate
+  update: DeltaUpdate,
+  put: PutPending
+): void {
+  const serverFilter = ctx.fleet!.config.pathFilter;
+  const sourceRef = typeof update.$source === "string" ? update.$source : undefined;
+  for (const entry of update.values ?? []) {
+    if (!entry || typeof entry.path !== "string" || entry.path.length === 0) {
+      continue;
+    }
+    if (!fleetPathAllowed(entry.path, serverFilter, fleetSession.pathFilter)) {
+      continue;
+    }
+    // A key already waiting keeps its place and only takes the newer value,
+    // so flushes go oldest-waiting first and a path that changes every
+    // interval cannot be pushed behind the others forever.
+    put(pendingKey("value", context, sourceRef, entry.path), {
+      kind: "value",
+      context,
+      $source: sourceRef,
+      source: update.source,
+      timestamp: update.timestamp,
+      path: entry.path,
+      value: entry.value
+    });
+  }
+  collectMeta(ctx, fleetSession, context, update, put);
+}
+
+/** Pass live `updates[].meta` entries (units, zones, display names) to `put`. */
+export function collectMeta(
+  ctx: ServerContext,
+  fleetSession: FleetSessionState,
+  context: string,
+  update: DeltaUpdate,
+  put: PutPending
 ): void {
   const metaEntries = (update as unknown as { meta?: unknown }).meta;
   if (!Array.isArray(metaEntries)) {
@@ -160,10 +205,8 @@ export function enqueueMeta(
     if (!fleetPathAllowed(entry.path, serverFilter, fleetSession.pathFilter)) {
       continue;
     }
-    const key = pendingKey("meta", context, undefined, entry.path);
-    makeRoomInPending(fleetSession, key);
-    // Keeps its place if already waiting (see enqueueUpdate).
-    fleetSession.pending.set(key, {
+    // Keeps its place if already waiting, as in collectUpdate.
+    put(pendingKey("meta", context, undefined, entry.path), {
       kind: "meta",
       context,
       $source: undefined,

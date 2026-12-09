@@ -14,7 +14,8 @@
  *   refused (§15.7).
  *
  * HELLO handling lives in `./fleet-hello`; sending, retransmission and
- * lifecycle in `./fleet-sender`.
+ * lifecycle in `./fleet-sender`; the snapshot tree walk and its bounded
+ * queueing in `./fleet-snapshot`.
  *
  * @module transport/pipeline/reliable-server/fleet
  */
@@ -23,7 +24,6 @@ import type { HelloOrder } from "./fleet-replay";
 import * as crypto from "node:crypto";
 import { RetransmitQueue } from "../../reliability/retransmit-queue";
 import type { FleetIdentity } from "../../../codec/fleet-identity";
-import { collectValuesSnapshot } from "../../../codec/values-snapshot";
 import { resolveSelfContext } from "../../../codec/metadata/collect";
 import {
   FLEET_CAPABILITY,
@@ -34,7 +34,6 @@ import {
 } from "../../../foundation/constants";
 import {
   ensureFleetMetrics,
-  fleetPathAllowed,
   resolveFleetConfig,
   type ResolvedFleetConfig
 } from "../../fleet/common";
@@ -42,7 +41,13 @@ import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/t
 import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer } from "./context";
 import { sendUDP } from "./sessions";
-import { enqueueMeta, makeRoomInPending, pendingKey } from "./fleet-meta";
+import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
+import {
+  FLEET_SNAPSHOT_RESUME_AT,
+  noteLiveDelta,
+  queueSnapshotEntries,
+  takeSnapshot
+} from "./fleet-snapshot";
 
 export { FLEET_MAX_PENDING_VALUES } from "./fleet-meta";
 import { relaysContext } from "./fleet-relay";
@@ -79,6 +84,13 @@ export interface FleetSessionState {
   /** The owed snapshot is a deferred join, so this member's own values also
    *  go to the other members. */
   fanOutDue: boolean;
+  /**
+   * A snapshot pass stopped at FLEET_SNAPSHOT_PENDING_LIMIT: its values with
+   * pending keys after this one (in sort order; "" = from the start) are still
+   * owed, and fleetTick queues them from a current snapshot once the queue
+   * drains to FLEET_SNAPSHOT_RESUME_AT. Null when no pass is part-way.
+   */
+  snapshotCursor: string | null;
   /** Size of the last packet deferred for budget; no new packet is encoded
    *  until the token bucket covers it (0 = none deferred). */
   deferredBytes: number;
@@ -289,42 +301,13 @@ function contextInScope(ctx: ServerContext, session: ClientSession, context: str
   return fleet.config.scope === "all" && !relaysContext(ctx, session, context);
 }
 
-/** Queue one update's in-scope values for a session, newest value wins. */
-function enqueueUpdate(
+/** Pass every in-scope value of `delta` for `session` to `put`. */
+function collectDelta(
   ctx: ServerContext,
-  fleetSession: FleetSessionState,
-  context: string,
-  update: DeltaUpdate
+  session: ClientSession,
+  delta: Delta,
+  put: PutPending
 ): void {
-  const serverFilter = ctx.fleet!.config.pathFilter;
-  const sourceRef = typeof update.$source === "string" ? update.$source : undefined;
-  for (const entry of update.values ?? []) {
-    if (!entry || typeof entry.path !== "string" || entry.path.length === 0) {
-      continue;
-    }
-    if (!fleetPathAllowed(entry.path, serverFilter, fleetSession.pathFilter)) {
-      continue;
-    }
-    const key = pendingKey("value", context, sourceRef, entry.path);
-    makeRoomInPending(fleetSession, key);
-    // A key already waiting keeps its place and only takes the newer value,
-    // so flushes go oldest-waiting first and a path that changes every
-    // interval cannot be pushed behind the others forever.
-    fleetSession.pending.set(key, {
-      kind: "value",
-      context,
-      $source: sourceRef,
-      source: update.source,
-      timestamp: update.timestamp,
-      path: entry.path,
-      value: entry.value
-    });
-  }
-  enqueueMeta(ctx, fleetSession, context, update);
-}
-
-/** Queue every in-scope value of `delta` for `session`. */
-function enqueueDelta(ctx: ServerContext, session: ClientSession, delta: Delta): void {
   const context = delta.context;
   if (typeof context !== "string" || !Array.isArray(delta.updates)) {
     return;
@@ -334,9 +317,56 @@ function enqueueDelta(ctx: ServerContext, session: ClientSession, delta: Delta):
   }
   for (const update of delta.updates as DeltaUpdate[]) {
     if (update && typeof update === "object") {
-      enqueueUpdate(ctx, session.fleet, context, update);
+      collectUpdate(ctx, session.fleet, context, update, put);
     }
   }
+}
+
+/** Queue every in-scope value of `delta` for `session`, newest value wins. */
+function enqueueDelta(ctx: ServerContext, session: ClientSession, delta: Delta): void {
+  const fleetSession = session.fleet;
+  if (!fleetSession) {
+    return;
+  }
+  collectDelta(ctx, session, delta, (key, value) => {
+    makeRoomInPending(fleetSession, key);
+    fleetSession.pending.set(key, value);
+  });
+}
+
+/** Queue a snapshot's in-scope values for `session`; see queueSnapshotEntries. */
+function queueSnapshotValues(
+  ctx: ServerContext,
+  session: ClientSession,
+  snapshot: Delta[],
+  after: string | null
+): void {
+  const entries = new Map<string, PendingValue>();
+  for (const delta of snapshot) {
+    collectDelta(ctx, session, delta, (key, value) => {
+      if (after === null || key > after) {
+        entries.set(key, value);
+      }
+    });
+  }
+  queueSnapshotEntries(session.fleet!, entries, after);
+}
+
+/**
+ * Continue a snapshot pass that stopped at the queue limit, once the queue
+ * has drained to FLEET_SNAPSHOT_RESUME_AT. Values come from a current
+ * snapshot, so each path gets its newest value.
+ */
+export function resumeSnapshot(ctx: ServerContext, session: ClientSession): void {
+  const fleetSession = session.fleet;
+  if (
+    !fleetSession ||
+    fleetSession.snapshotCursor === null ||
+    fleetSession.pending.size > FLEET_SNAPSHOT_RESUME_AT
+  ) {
+    return;
+  }
+  queueSnapshotValues(ctx, session, takeSnapshot(ctx), fleetSession.snapshotCursor);
 }
 
 /** Live delta from the server's Signal K tree: fan out to accepted sessions. */
@@ -344,81 +374,11 @@ export function onFleetDelta(ctx: ServerContext, delta: Delta): void {
   if (!ctx.fleet || !delta) {
     return;
   }
-  const cache = ctx.fleet.snapshotCache;
-  if (cache && Date.now() - cache.at >= SNAPSHOT_REUSE_MS) {
-    ctx.fleet.snapshotCache = null;
-  } else if (cache) {
-    // A join served from the cached snapshot replays these after it, so a
-    // value that changed since the snapshot is not sent stale.
-    cache.tail.push(delta);
-    if (cache.tail.length > SNAPSHOT_TAIL_MAX) {
-      ctx.fleet.snapshotCache = null;
-    }
-  }
+  noteLiveDelta(ctx, delta);
   for (const session of ctx.clientSessions.values()) {
     if (session.fleet) {
       enqueueDelta(ctx, session, delta);
     }
-  }
-}
-
-/** Joins this close together share one walk of the Signal K tree. */
-const SNAPSHOT_REUSE_MS = 3000;
-/** Live deltas kept after a cached snapshot before the cache is dropped. */
-const SNAPSHOT_TAIL_MAX = 5000;
-
-/**
- * A cached walk followed by the live deltas seen since (`tail`). Walk values
- * for a (context, path) the tail also carries are left out: the tail has a
- * newer value, possibly from another $source, and a fresh walk would return
- * only that path's current writer.
- */
-function cachedSnapshot(deltas: Delta[], tail: Delta[]): Delta[] {
-  if (tail.length === 0) {
-    return deltas;
-  }
-  const updated = new Set<string>();
-  for (const delta of tail) {
-    for (const update of Array.isArray(delta.updates) ? delta.updates : []) {
-      for (const entry of Array.isArray(update?.values) ? update.values : []) {
-        if (entry && typeof entry.path === "string") {
-          updated.add(`${delta.context}\u0000${entry.path}`);
-        }
-      }
-    }
-  }
-  const kept: Delta[] = [];
-  for (const delta of deltas) {
-    const updates = delta.updates
-      .map((update) => ({
-        ...update,
-        values: update.values.filter((entry) => !updated.has(`${delta.context}\u0000${entry.path}`))
-      }))
-      .filter((update) => update.values.length > 0);
-    if (updates.length > 0) {
-      kept.push({ ...delta, updates });
-    }
-  }
-  return [...kept, ...tail];
-}
-
-function takeSnapshot(ctx: ServerContext): Delta[] {
-  if (!ctx.app.signalk) {
-    return [];
-  }
-  const fleet = ctx.fleet!;
-  const now = Date.now();
-  const cache = fleet.snapshotCache;
-  if (cache && now - cache.at < SNAPSHOT_REUSE_MS) {
-    return cachedSnapshot(cache.deltas, cache.tail);
-  }
-  try {
-    const deltas = collectValuesSnapshot(ctx.app);
-    fleet.snapshotCache = { at: now, deltas, tail: [] };
-    return deltas;
-  } catch (err: unknown) {
-    ctx.app.debug(`[fleet] snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
-    return [];
   }
 }
 
@@ -462,6 +422,7 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     lastSnapshotAt: 0,
     snapshotDue: false,
     fanOutDue: false,
+    snapshotCursor: null,
     deferredBytes: 0,
     sack: null,
     flushing: false,
@@ -525,9 +486,7 @@ export function queueJoinSnapshots(
   fleetSession.fanOutDue = false;
   fleetSession.lastSnapshotAt = now;
   const snapshot = takeSnapshot(ctx);
-  for (const delta of snapshot) {
-    enqueueDelta(ctx, session, delta);
-  }
+  queueSnapshotValues(ctx, session, snapshot, null);
   if (!fanOut) {
     ensureFleetMetrics(ctx.metrics).snapshotsSent++;
     return;

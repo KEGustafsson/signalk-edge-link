@@ -33,6 +33,7 @@ import {
   queueJoinSnapshots,
   refreshMemberCount,
   requeuePending,
+  resumeSnapshot,
   secretKeyOf,
   sendHelloAck,
   type FleetSessionState,
@@ -324,7 +325,11 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
       await retransmitStale(ctx, session, now);
       if (session.fleet) {
         recoverRate(session.fleet, now);
-        if (
+        if (session.fleet.snapshotCursor !== null) {
+          // A pass part-way through runs to its end before an owed snapshot
+          // starts a new one, so the last keys of a large tree are reached.
+          resumeSnapshot(ctx, session);
+        } else if (
           session.fleet.snapshotDue &&
           now - session.fleet.lastSnapshotAt >= FLEET_SNAPSHOT_MIN_INTERVAL_MS
         ) {
