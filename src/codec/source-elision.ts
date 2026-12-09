@@ -294,12 +294,20 @@ function cacheGet(cache: SourceRefCache, key: string): string | undefined {
   return json;
 }
 
+/** Marks an update whose source reference was unknown; it is passed on
+ *  without a source. A symbol, so encoders and Signal K never see it; object
+ *  spread copies it, so it survives sanitizing. */
+export const UNRESOLVED_SOURCE: unique symbol = Symbol("unresolvedSource");
+
+/** Whether the receiver could not resolve this update's source reference. */
+export function hasUnresolvedSource(update: DeltaUpdate | null | undefined): boolean {
+  return !!update && (update as unknown as Record<symbol, unknown>)[UNRESOLVED_SOURCE] === true;
+}
+
 export interface RestoredSources {
-  /** The delta with every resolvable reference replaced by its source. */
+  /** The delta with every resolvable reference replaced by its source; each
+   *  update whose reference was unknown is marked {@link UNRESOLVED_SOURCE}. */
   delta: Delta;
-  /** `$source` of each update whose reference was unknown; such an update
-   *  is passed on without a source. Null when every reference resolved. */
-  unresolved: Set<string> | null;
   /** Number of updates whose reference was unknown. */
   unresolvedCount: number;
 }
@@ -308,7 +316,7 @@ function restoreUpdate(
   update: DeltaUpdate,
   cache: SourceRefCache,
   clientKey: string,
-  unresolved: string[]
+  counter: { unresolved: number }
 ): DeltaUpdate {
   const source: unknown = update?.source;
   if (isSourceObject(source)) {
@@ -325,8 +333,10 @@ function restoreUpdate(
   if (json !== undefined) {
     return { ...update, source: JSON.parse(json) as DeltaUpdate["source"] };
   }
-  unresolved.push(typeof update.$source === "string" ? update.$source.trim() : "");
-  return withoutSource(update);
+  counter.unresolved++;
+  const marked = withoutSource(update);
+  (marked as unknown as Record<symbol, unknown>)[UNRESOLVED_SOURCE] = true;
+  return marked;
 }
 
 /** Replace each source reference in a received delta with the source object
@@ -338,15 +348,9 @@ export function restoreElidedSources(
   clientKey: string
 ): RestoredSources {
   if (!delta || !Array.isArray(delta.updates)) {
-    return { delta, unresolved: null, unresolvedCount: 0 };
+    return { delta, unresolvedCount: 0 };
   }
-  const unresolved: string[] = [];
-  const restored = mapUpdates(delta, (update) =>
-    restoreUpdate(update, cache, clientKey, unresolved)
-  );
-  return {
-    delta: restored,
-    unresolved: unresolved.length > 0 ? new Set(unresolved) : null,
-    unresolvedCount: unresolved.length
-  };
+  const counter = { unresolved: 0 };
+  const restored = mapUpdates(delta, (update) => restoreUpdate(update, cache, clientKey, counter));
+  return { delta: restored, unresolvedCount: counter.unresolved };
 }

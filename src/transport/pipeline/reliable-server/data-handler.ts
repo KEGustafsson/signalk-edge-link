@@ -161,7 +161,7 @@ function processDelta(
 
   // Replace source references with the source objects they name, before
   // anything reads the sources.
-  const { delta: restoredDelta, unresolved } = restoreSessionSources(
+  const { delta: restoredDelta } = restoreSessionSources(
     ctx,
     deltaMessage,
     session,
@@ -188,7 +188,7 @@ function processDelta(
   if (!Array.isArray(deltaMessage.updates) || deltaMessage.updates.length === 0) {
     return;
   }
-  upsertSourceRegistry(ctx, deltaMessage, session, unresolved);
+  upsertSourceRegistry(ctx, deltaMessage, session);
 
   trackPathStats(deltaMessage, decompressedLength / totalDeltas);
 

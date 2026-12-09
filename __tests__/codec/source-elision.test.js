@@ -6,6 +6,7 @@ const {
   createSourceElisionState,
   createSourceRefCache,
   elideRepeatedSources,
+  hasUnresolvedSource,
   isSourceRef,
   resetSourceElision,
   restoreElidedSources,
@@ -167,8 +168,8 @@ describe("restoreElidedSources", () => {
     const cache = createSourceRefCache();
     // Reordered as a reliable receiver may accept them while filling a gap.
     for (const i of [2, 0, 5, 3, 1, 4]) {
-      const { delta: out, unresolved } = restore(cache, wire[i]);
-      expect(unresolved).toBeNull();
+      const { delta: out, unresolvedCount } = restore(cache, wire[i]);
+      expect(unresolvedCount).toBe(0);
       expect(out.updates[0].source).toEqual([A, A, B, B, A, A][i]);
     }
   });
@@ -178,22 +179,37 @@ describe("restoreElidedSources", () => {
     const cache = createSourceRefCache();
     restore(cache, wire[0]);
     // The packet carrying B is lost, whatever happens to its NAKs or its ACK.
-    const { delta: out, unresolved } = restore(cache, wire[2]);
+    const { delta: out, unresolvedCount } = restore(cache, wire[2]);
     expect(out.updates[0]).not.toHaveProperty("source");
     expect(out.updates[0].$source).toBe("n2k-gateway.3");
     expect(out.updates[0].values).toHaveLength(1);
-    expect([...unresolved]).toEqual(["n2k-gateway.3"]);
+    expect(unresolvedCount).toBe(1);
+    expect(hasUnresolvedSource(out.updates[0])).toBe(true);
+    // The marker is a symbol: no encoder carries it.
+    expect(JSON.stringify(out)).toBe(JSON.stringify(wire[2]).replace(/,?"source":"#[^"]+"/, ""));
 
     // Once B arrives, the same reference resolves.
     restore(cache, delta(B));
     expect(restore(cache, wire[2]).delta.updates[0].source).toEqual(B);
   });
 
+  test("only the update with the unknown reference is marked, not others with its $source", () => {
+    // One delta: a reference to A, whose object was lost, then B itself.
+    const batch = {
+      context: "vessels.self",
+      updates: [delta(refOf(A)).updates[0], delta(B).updates[0]]
+    };
+    const { delta: out, unresolvedCount } = restore(createSourceRefCache(), batch);
+    expect(unresolvedCount).toBe(1);
+    expect(out.updates.map(hasUnresolvedSource)).toEqual([true, false]);
+    expect(out.updates[1].source).toEqual(B);
+  });
+
   test("a reference resolves only to a source from the same client", () => {
     const wire = sendAll([A, A]);
     const cache = createSourceRefCache();
     restore(cache, wire[0], "client-a");
-    expect(restore(cache, wire[1], "client-b").unresolved).not.toBeNull();
+    expect(restore(cache, wire[1], "client-b").unresolvedCount).toBe(1);
     expect(restore(cache, wire[1], "client-a").delta.updates[0].source).toEqual(A);
   });
 
@@ -213,17 +229,17 @@ describe("restoreElidedSources", () => {
     const second = elideRepeatedSources(delta(odd), state, 1);
     const cache = createSourceRefCache();
     restore(cache, wire(first));
-    const { delta: out, unresolved } = restore(cache, wire(second));
-    expect(unresolved).toBeNull();
+    const { delta: out, unresolvedCount } = restore(cache, wire(second));
+    expect(unresolvedCount).toBe(0);
     expect(out.updates[0].source).toEqual(JSON.parse(JSON.stringify(odd)));
   });
 
   test("a string source that is not a reference is left alone", () => {
     const cache = createSourceRefCache();
     const d = delta("gps");
-    const { delta: out, unresolved } = restore(cache, d);
+    const { delta: out, unresolvedCount } = restore(cache, d);
     expect(out).toBe(d);
-    expect(unresolved).toBeNull();
+    expect(unresolvedCount).toBe(0);
   });
 
   test("each hit returns a fresh copy of the stored source", () => {
@@ -243,8 +259,8 @@ describe("restoreElidedSources", () => {
     // A hit makes sources[0] the most recently used.
     restore(cache, delta(refOf(sources[0])));
     restore(cache, delta(sources[2]));
-    expect(restore(cache, delta(refOf(sources[0]))).unresolved).toBeNull();
-    expect(restore(cache, delta(refOf(sources[1]))).unresolved).not.toBeNull();
+    expect(restore(cache, delta(refOf(sources[0]))).unresolvedCount).toBe(0);
+    expect(restore(cache, delta(refOf(sources[1]))).unresolvedCount).toBe(1);
 
     const tiny = createSourceRefCache(100, 150);
     restore(tiny, delta(sources[0]));

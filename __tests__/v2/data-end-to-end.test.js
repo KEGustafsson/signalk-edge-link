@@ -298,6 +298,19 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
       expect(dispatched(serverApp)).toHaveLength(2);
     });
 
+    test("a batch with an unknown reference still records a source object it carries", async () => {
+      // One delta: an update referring to A, whose object was lost, then an
+      // update with the same $source carrying B. Only the first is unknown.
+      const { client, server, record, wire } = setup();
+      await client.sendDelta([sourced(A, 1)], secretKey, "127.0.0.1", 9200);
+      wire.length = 0; // lost
+      const batch = sourced(A, 2);
+      batch.updates.push(sourced(B, 3).updates[0]);
+      await client.sendDelta([batch], secretKey, "127.0.0.1", 9200);
+      await deliver(server, wire);
+      expect(record().raw.source).toEqual(B);
+    });
+
     test("a lost source and a lost request never resolve to the previous source", async () => {
       // CodeRabbit regression: the packet that carried B is lost, the server
       // never NAKs it in time (or every NAK is lost), and the cumulative ACK

@@ -11,7 +11,11 @@
  * @module transport/pipeline/reliable-server/source-refs
  */
 
-import { restoreElidedSources, type RestoredSources } from "../../../codec/source-elision";
+import {
+  hasUnresolvedSource,
+  restoreElidedSources,
+  type RestoredSources
+} from "../../../codec/source-elision";
 import { SOURCE_REF_RESEND_REQUEST_INTERVAL_MS } from "../../../foundation/constants";
 import type { Delta } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
@@ -34,25 +38,23 @@ function stableSourceClientId(session: ClientSession | null, delta: Delta): stri
 
 /**
  * Upsert a delta into the source registry under a stable source-client id.
- * Updates whose source reference could not be resolved are left out: their
- * source is unknown here, and recording them under the source last seen for
- * their `$source` could attribute them to one they were not sent with.
+ * Each update whose source reference could not be resolved is left out: its
+ * source is unknown here, and recording it under the source last seen for its
+ * `$source` could attribute it to one it was not sent with. Other updates in
+ * the same delta, including ones with the same `$source`, are kept.
  */
 export function upsertSourceRegistry(
   ctx: ServerContext,
   deltaMessage: Delta,
-  session: ClientSession | null,
-  unresolved: Set<string> | null
+  session: ClientSession | null
 ): void {
   const { state } = ctx;
   if (!state.sourceRegistry || typeof state.sourceRegistry.upsertFromDelta !== "function") {
     return;
   }
   let delta = deltaMessage;
-  if (unresolved) {
-    const updates = deltaMessage.updates.filter(
-      (update) => !unresolved.has(typeof update?.$source === "string" ? update.$source.trim() : "")
-    );
+  if (deltaMessage.updates.some(hasUnresolvedSource)) {
+    const updates = deltaMessage.updates.filter((update) => !hasUnresolvedSource(update));
     if (updates.length === 0) {
       return;
     }
