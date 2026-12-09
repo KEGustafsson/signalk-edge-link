@@ -140,7 +140,10 @@ function flushHeld(ctx: ClientContext): Promise<void> {
 
 /**
  * Send held packets in order. A packet that left the queue (ACK, expiry,
- * eviction) or was retransmitted meanwhile needs nothing more from here.
+ * eviction) or whose send has completed meanwhile, for example by a NAK
+ * retransmit, needs nothing more from here. A retransmit counts as an
+ * attempt before its send completes, so a failed one keeps the packet held
+ * and ahead of later DATA.
  * Reads the live list, so packets held while a send is awaited are sent in
  * the same pass.
  */
@@ -150,7 +153,7 @@ async function drainHeld(ctx: ClientContext): Promise<void> {
   while (local.held.length > 0 && !ctx.mut.pipelineStopped) {
     const { seq, sentCount } = local.held[0];
     const entry = retransmitQueue.get(seq);
-    if (!entry || entry.attempts > 0 || entry.transmitted || !local.target) {
+    if (!entry || entry.transmitted || !local.target) {
       local.held.shift();
       continue;
     }

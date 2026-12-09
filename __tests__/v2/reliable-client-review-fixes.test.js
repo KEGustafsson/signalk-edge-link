@@ -603,6 +603,27 @@ describe("DATA whose send fails locally", () => {
     pipeline.stop();
   });
 
+  test("a failed recovery-burst send keeps it ahead of later DATA", async () => {
+    // A retransmit counts as an attempt before its send completes; a failed
+    // one must not release the ordering guard.
+    const { pipeline, state, sent } = makeClient();
+    failNextSend(state);
+    await sendDeltas(pipeline, 1); // held
+    await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+    await flush();
+    failNextSend(state);
+    mono += 250;
+    jest.advanceTimersByTime(200); // the burst's retransmit fails too
+    await flush();
+    expect(pipeline.getRetransmitQueue().get(FIRST_SEQ).attempts).toBeGreaterThan(0);
+    expect(dataSequences(sent)).toEqual([]);
+
+    await sendDeltas(pipeline, 1);
+
+    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+    pipeline.stop();
+  });
+
   test("is retried on a timer when no later DATA follows", async () => {
     const { pipeline, state, sent } = makeClient();
     failNextSend(state);
