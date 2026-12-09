@@ -72,6 +72,13 @@ export interface SubscriptionManager {
   loadInitial(): Promise<void>;
   /** True from a failed loadInitial() until a load succeeds or the connection stops. */
   isInitialLoadPending(): boolean;
+  /**
+   * Load subscription.json now and report whether the subscription is in
+   * effect: false when the load failed, and while a failed subscribe() waits
+   * for its retry (that failure is handled, not thrown, so the load itself
+   * succeeds). The retry timer is left as it is.
+   */
+  applySubscription(): Promise<boolean>;
 }
 
 /** Shared mutable context for the subscription manager's module-level helpers. */
@@ -588,6 +595,11 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
     handleSubscriptionChange,
     invalidateGeneration,
     loadInitial,
-    isInitialLoadPending: () => ctx.initialLoadPending
+    isInitialLoadPending: () => ctx.initialLoadPending,
+    async applySubscription(): Promise<boolean> {
+      const loaded = await handleSubscriptionChange.flush();
+      // Both subscribe-failure paths arm this retry until a subscribe succeeds.
+      return loaded && state.subscriptionRetryTimer === null;
+    }
   };
 }

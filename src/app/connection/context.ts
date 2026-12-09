@@ -66,7 +66,7 @@ export interface ConnectionServices
       | "replayValuesSnapshot"
       | "restartSourceSnapshotTimer"
     >,
-    Pick<SubscriptionManager, "handleSubscriptionChange"> {
+    Pick<SubscriptionManager, "handleSubscriptionChange" | "applySubscription"> {
   keepaliveManager: KeepaliveManager;
   metaCache: MetaCache;
   parseMetaConfig: (raw: unknown) => MetaConfig | null;
