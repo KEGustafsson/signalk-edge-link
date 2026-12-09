@@ -123,7 +123,7 @@ With `useValueDedup`, a value equal to the last value the sender sent for the sa
 - it holds no value for that path, or
 - a DATA sequence after the one that carried the cached value and before this packet has not been delivered (still missing, or given up). That packet may have carried a new absolute value, which the sentinel refers to.
 
-In both cases the value is dropped and the server sends FULL_STATUS_REQUEST (at most once per 30 s per session, re-armed when the session's sequence state is reset), which makes the client clear its dedup cache and resend absolute values. An absolute value from a sequence older than the one that wrote the cache is delivered but not cached. The server discards a session's cache whenever its sequence state is reset or reseeded (epoch change, `resync` HELLO, tracker resynchronisation). A genuine value of exactly the shape `{"$$": "dup"}` cannot be distinguished from the sentinel; the sender sends it verbatim and uncached.
+In both cases the value is dropped and the server sends FULL_STATUS_REQUEST (at most once per 30 s per session; a reset of the session's baselines by a restart or an honoured `resync` HELLO lifts that wait, a tracker resynchronisation alone does not), which makes the client clear its dedup cache and resend absolute values. An absolute value from a sequence older than the one that wrote the cache is delivered but not cached. The server discards a session's cache whenever its sequence state is reset or reseeded (epoch change, `resync` HELLO, tracker resynchronisation). A genuine value of exactly the shape `{"$$": "dup"}` cannot be distinguished from the sentinel; the sender sends it verbatim and uncached.
 
 #### DATA test vector
 
@@ -200,10 +200,10 @@ Optional fields (a receiver ignores fields it does not know):
 
 **Header sequence.** The client's packet builder writes its next DATA sequence into the HELLO header. The server uses it as the baseline of the session's receive state:
 
-- On a strictly higher `epoch` (a client restart) the per-peer DATA replay window and the session's sequence tracker are seeded from it, the session's value-dedup cache is dropped and its full-status requests are re-armed. Until a DATA sequence within 1024 ahead of the seed is accepted, the window refuses sequences further ahead, so DATA of the previous epoch that is processed after the HELLO cannot become the baseline. DATA whose decompression was still running when the epoch changed is dropped. On a peer's first handshake, a tracker that already follows DATA within 1024 of the HELLO sequence is kept.
-- A same-epoch HELLO moves an unconfirmed seed forward to its sequence, never back.
+- On a strictly higher `epoch` (a client restart) without an honoured `resync`, the per-peer DATA replay window and the session's sequence tracker are seeded from it, the session's value-dedup cache is dropped and its full-status requests are re-armed. Until a DATA sequence within 1024 ahead of the seed is accepted, the window refuses sequences further ahead, so DATA of the previous epoch that is processed after the HELLO cannot become the baseline. DATA whose decompression was still running when the epoch changed is dropped. On a peer's first handshake, a tracker that already follows DATA within 1024 of the HELLO sequence is kept.
+- A same-epoch HELLO without an honoured `resync` moves an unconfirmed seed forward to its sequence, never back.
 - A session that has had no DATA yet takes the HELLO sequence as its baseline, so a lost first DATA packet is NAKed.
-- An honoured `resync: true` (below) drops the tracker's state without seeding it, also on a HELLO that is the first from its address and port: the client then resends what the old link left unacknowledged, all below this HELLO's sequence, so the next DATA starts the new baseline. The replay window is not reseeded.
+- An honoured `resync: true` (below) drops the tracker's state without seeding it and does not seed the replay window, also on a HELLO that is the first from its address and port (its higher epoch still resets the window): the client then resends what the old link left unacknowledged, all below this HELLO's sequence and possibly more than the window reaches behind a seed, so the next DATA starts the new baseline.
 
 Sent at connection establishment to identify the client and negotiate
 protocol version, retried with exponential backoff until any control packet
@@ -518,7 +518,7 @@ frame. Use v1 (Basic, no reliability layer) only on trusted/private links.
 
 The receiver maintains a `SequenceTracker` that:
 
-1. Takes its baseline from the HELLO sequence, or from the first DATA when no HELLO has set one. A never-seen sequence up to 100 (`maxOutOfOrder`) behind that baseline is still accepted as new: it was sent before the HELLO or overtaken by the first DATA.
+1. Takes its baseline from the HELLO sequence, or from the first DATA when no HELLO has set one. A never-seen sequence before that initial baseline is still accepted as new while it is at most 100 (`maxOutOfOrder`) behind the next expected sequence: it was sent before the HELLO or overtaken by the first DATA. The bound moves with the stream: with baseline 1000, once DATA 1000 has arrived DATA 900 is 101 behind and is dropped as late.
 2. Detects gaps when a higher-than-expected sequence arrives, and NAKs each missing sequence after `nakTimeout`. On the server, later NAKs for the same gap wait max(`nakTimeout`, the client's reported RTT), doubling each round up to 2000 ms; after `maxNakRounds` NAKs (about 3.2 s with the defaults) the gap is given up and the cumulative ACK moves past it (`abandonedSequences`).
 3. Delivers a given-up sequence that arrives later, once (the replay window decides whether it is fresh).
 4. Handles out-of-order delivery by buffering and advancing when contiguous

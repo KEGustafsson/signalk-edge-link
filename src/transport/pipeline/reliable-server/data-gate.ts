@@ -79,11 +79,22 @@ function refusedUnhandshakedPort(
 }
 
 /**
+ * Whether a refusal by the guard's replay window drops the packet: once the
+ * peer has an epoch, and for a guard exempted from the unhandshaked-port rule
+ * (ReplayGuard.grandfathered) until its own HELLO. The exemption lets that
+ * client keep sending; without the window it would also let a copy of its
+ * DATA through after its session expired.
+ */
+function windowEnforced(guard: ReplayGuard): boolean {
+  return guard.epoch > 0 || (guard.grandfathered === true && !guard.handshaked);
+}
+
+/**
  * Persistent anti-replay gate (H3). Unlike the per-session SequenceTracker, the
  * per-peer replay window survives session idle expiry and eviction, so a
  * captured DATA datagram cannot be replayed after the live session is gone.
- * Enforced only once the peer has completed the epoch handshake
- * (guard.epoch > 0); pre-H3 peers keep legacy behavior. A rejected sequence is
+ * Enforced once the peer has completed the epoch handshake (guard.epoch > 0)
+ * and for a grandfathered guard; pre-H3 peers keep legacy behavior. A rejected sequence is
  * handled like a duplicate (ACK to suppress retransmit; never re-injected).
  *
  * @returns true when the packet was a replay and must be dropped.
@@ -103,9 +114,11 @@ export async function rejectReplayedDataPacket(
     return true;
   }
 
-  const guard = existingGuard ?? getReplayGuard(ctx, peerKey);
+  // Past the refusal check: create the guard if needed and mark it recent, so
+  // a client that keeps sending is not the first evicted at the guard cap.
+  const guard = getReplayGuard(ctx, peerKey);
   const fresh = guard.window.accept(parsed.sequence >>> 0);
-  if (fresh || guard.epoch === 0) {
+  if (fresh || !windowEnforced(guard)) {
     return false;
   }
   // Classify before counting: this gate runs ahead of processSequence, so an

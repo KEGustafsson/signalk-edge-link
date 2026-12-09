@@ -221,11 +221,18 @@ function parseHelloInfo(
       markPeerHandshaked(ctx, peerKey, session.address);
       // Advance the per-peer anti-replay epoch (seeds the window from the HELLO
       // sequence on a strictly higher epoch = legitimate restart; ignores
-      // replayed/stale HELLOs).
+      // replayed/stale HELLOs). An honoured resync does not seed it: the
+      // recovery burst that follows resends packets below the HELLO sequence,
+      // possibly more than the window reaches behind a seed.
       const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
       const helloSequence = parsed.sequence >>> 0;
-      const restarted = applyHelloEpoch(ctx, peerKey, info.epoch, helloSequence);
       const resync = takeHelloResync(ctx, peerKey, info);
+      const restarted = applyHelloEpoch(
+        ctx,
+        peerKey,
+        info.epoch,
+        resync ? undefined : helloSequence
+      );
       applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
       checkPathDictionary(ctx, session, info);
       return { info: info as Record<string, unknown>, restarted };

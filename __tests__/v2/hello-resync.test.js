@@ -159,31 +159,46 @@ describe("HELLO resync after a bonding link switch", () => {
     expect(sogValues(pair)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
-  test("a packet lost on the old link is delivered by the recovery burst on a new session", async () => {
+  /**
+   * Lose `lost` packets with the primary link, fail over to the backup, whose
+   * session is new to the server, and run the recovery burst out. The resync
+   * HELLO carries the next sequence; the burst resends the lost packets, all
+   * below it. Returns the values the server dispatched.
+   */
+  async function failoverAfterLosing(lost) {
     pair = makePair();
     await pair.client.sendHello(SERVER.address, SERVER.port);
     await deliverAll(pair, PRIMARY);
     await send(pair, 1);
     await deliverAll(pair, PRIMARY);
     await ackClient(pair, FIRST_SEQ);
-    // The next 120 packets are lost with the primary link.
-    for (let sog = 2; sog <= 121; sog++) {
+    for (let sog = 2; sog <= lost + 1; sog++) {
       await send(pair, sog);
     }
     pair.wire.length = 0;
 
-    // Failover: the backup's session is new to the server. The resync HELLO
-    // carries the next sequence, and the recovery burst resends the lost
-    // packets, all below it and most more than 100 below.
     await pair.client.resyncAfterLinkSwitch(SERVER.address, SERVER.port);
     await deliverAll(pair, BACKUP);
-    for (let round = 0; round < 40; round++) {
+    for (let round = 0; round < 2000 && sogValues(pair).length < lost + 1; round++) {
       jest.advanceTimersByTime(250);
       await flush();
       await deliverAll(pair, BACKUP);
     }
+    return sogValues(pair);
+  }
 
-    expect(sogValues(pair)).toEqual(Array.from({ length: 121 }, (_, i) => i + 1));
+  test("a packet lost on the old link is delivered by the recovery burst on a new session", async () => {
+    // Most of them more than 100 below the HELLO sequence: further behind
+    // than a tracker seeded from it accepts.
+    const values = await failoverAfterLosing(120);
+    expect(values).toEqual(Array.from({ length: 121 }, (_, i) => i + 1));
+  });
+
+  test("a backlog further behind the resync HELLO than the replay window is delivered", async () => {
+    // More than 1024 below the HELLO sequence: a replay window seeded from it
+    // would refuse them.
+    const values = await failoverAfterLosing(1100);
+    expect(values).toEqual(Array.from({ length: 1101 }, (_, i) => i + 1));
   });
 
   test("a sentinel after the resync is never expanded to a value from before it", async () => {

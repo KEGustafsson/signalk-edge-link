@@ -259,8 +259,9 @@ export class PacketBuilder {
       /** Encrypted fleet identity (protocol-v3-spec §15.2). Omitted when the
        *  client does not request fleet sharing, so HELLO bytes are unchanged. */
       fleet?: string;
-      /** Ask the server to reseed this session's sequence state from this
-       *  HELLO's header sequence (e.g. after a bonding link switch). */
+      /** Ask the server to reset this session's sequence and value-dedup
+       *  state so the next DATA establishes the baseline (sent after a
+       *  bonding link switch). */
       resync?: boolean;
       /** PATH_DICTIONARY_ID of the sender's path dictionary, sent when it
        *  encodes paths with the dictionary. */

@@ -238,6 +238,39 @@ describe("F15/F16: unhandshaked ports", () => {
     expect(dispatchedValues(app)).toEqual([1, 2]);
   });
 
+  test("a copy of such a client's DATA is refused after its session is gone", async () => {
+    const app = makeApp();
+    const ctx = makeCtx(app);
+    const b = { address: client.address, port: 2000 };
+    const a = { address: client.address, port: 1000 };
+    const first = await dataPacket(100, 1);
+    await receivePacket(ctx, first, SECRET, b);
+    await receivePacket(ctx, helloPacket(0, { epoch: 5000 }), SECRET, a);
+    await receivePacket(ctx, await dataPacket(101, 2), SECRET, b);
+    // B's session expires; its guard, with epoch 0, stays.
+    ctx.clientSessions.delete(`${b.address}:${b.port}`);
+    const replayed = ctx.metrics.replayedPackets ?? 0;
+
+    await receivePacket(ctx, first, SECRET, b);
+
+    expect(dispatchedValues(app)).toEqual([1, 2]);
+    expect(ctx.metrics.replayedPackets).toBe(replayed + 1);
+  });
+
+  test("accepted DATA keeps its guard recent", async () => {
+    const app = makeApp();
+    const ctx = makeCtx(app);
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      await receivePacket(ctx, helloPacket(0, { epoch: 1000 }), SECRET, client);
+      clock.mockReturnValue(1_060_000);
+      await receivePacket(ctx, await dataPacket(0, 1), SECRET, client);
+      expect(ctx.replayGuards.get(`${client.address}:${client.port}`).lastSeen).toBe(1_060_000);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test("periodic ACKs stop while a session's DATA is refused", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
