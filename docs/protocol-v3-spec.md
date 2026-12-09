@@ -151,7 +151,7 @@ packets since then went over the other link. The server honours the field
 only on a HELLO newer, by `epoch` and then `timestamp`, than every earlier
 HELLO from that address and port, so a copied HELLO is ignored. It then drops
 the session's expected sequence, its loss window and its value-dedup cache,
-and re-arms its one-per-session full-status request for a missing baseline;
+and re-arms its one-per-session full-status requests;
 the next DATA starts a new baseline. The per-peer replay window for DATA is
 not reset. A HELLO with a strictly higher `epoch` (a restarted client) drops
 the same session state whether or not it carries `resync`, since the new
@@ -260,13 +260,16 @@ seconds to protect against malformed or hostile receivers spamming requests.
 
 Control packet. Server → Client. Payload: a 16-byte HMAC-SHA256 tag (see §5).
 
-Sent by the server **at most once per session**, on either trigger:
-when the operator enabled `requestFullStatusOnRestart` and a HELLO (or first
-DATA) from a client arrives, or — independent of that option — when a
-value-dedup sentinel arrives for a path the session has no cached baseline
-for, which is the signature of a receiver that lost its dedup cache (server
-restart, session expiry/eviction) while the sender kept deduping; without the
-replay those paths would stay absent until their values actually changed.
+Sent by the server **at most once per session** for each of two triggers,
+counted separately: when the operator enabled `requestFullStatusOnRestart` and
+a HELLO (or first DATA) from a client arrives, and — independent of that
+option — when a value-dedup sentinel arrives for a path the session has no
+cached baseline for, which is the signature of a receiver that lost its dedup
+cache (server restart, session expiry/eviction) while the sender kept
+deduping; without the replay those paths would stay absent until their values
+actually changed. Because the limits are separate, losing the eager request
+does not stop the sentinel trigger from asking. Both are re-armed when the
+session resets its baselines (sender restart, or an honoured resync HELLO).
 
 The server also sends it, independent of those options and of the
 once-per-session limit:

@@ -55,6 +55,12 @@ export interface ClientSession {
    *  cap outbound requests at exactly one per session lifetime. Reset on
    *  sender-restart detection so a restarted client gets re-primed. */
   statusRequested: boolean;
+  /** True once a value-dedup sentinel that found no baseline has made us send
+   *  a FULL_STATUS_REQUEST. Kept apart from `statusRequested`, so the eager
+   *  request a HELLO or first DATA sends cannot use up this recovery request:
+   *  if that request and the absolute value after it are both lost, the
+   *  sentinel still asks once. Re-armed with the baselines it protects. */
+  baselineRequested: boolean;
   /** Last observed meta-envelope seq, used to drop stale/duplicate envelopes
    *  that UDP reorders or replays. null until the first envelope from this
    *  session arrives. */

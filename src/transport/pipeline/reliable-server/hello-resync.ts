@@ -36,7 +36,7 @@ export function resetSessionSequence(session: ClientSession): void {
  * Drop everything a session holds about the sender's previous baseline, after
  * an accepted restart (higher epoch) or resync HELLO: the expected sequence,
  * the loss window and the value-dedup cache. The one-per-session full-status
- * request is re-armed with them, as on a metadata sender restart: otherwise a
+ * requests are re-armed with them, as on a metadata sender restart: otherwise a
  * sentinel whose absolute value was lost after the reset would find no
  * baseline and could not ask for one again.
  */
@@ -44,6 +44,7 @@ export function resetSessionBaselines(session: ClientSession): void {
   resetSessionSequence(session);
   session.valueDedupState = null;
   session.statusRequested = false;
+  session.baselineRequested = false;
 }
 
 /**

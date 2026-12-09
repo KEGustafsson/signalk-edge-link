@@ -252,6 +252,25 @@ describe("HELLO resync after a bonding link switch", () => {
     expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(2);
   });
 
+  test("the eager full-status request does not use up the missing-baseline request", async () => {
+    pair = makePair({ useValueDedup: true, requestFullStatusOnRestart: true });
+    // The HELLO makes the server send its eager request; this harness never
+    // delivers server packets to the client, so that request is lost.
+    await pair.client.sendHello(SERVER.address, SERVER.port);
+    await deliverAll(pair, PRIMARY);
+    expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(1);
+
+    // The absolute value is lost too, so its sentinel finds no baseline and
+    // must still be able to ask.
+    await send(pair, 1);
+    pair.wire.length = 0;
+    await send(pair, 1);
+    await deliverAll(pair, PRIMARY);
+
+    expect(sogValues(pair)).toEqual([]);
+    expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(2);
+  });
+
   test("a copied resync HELLO does not reset the session again", async () => {
     pair = makePair();
     await pair.client.sendHello(SERVER.address, SERVER.port);
