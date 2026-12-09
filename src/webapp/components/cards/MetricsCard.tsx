@@ -1,16 +1,57 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { MetricsData } from "../../types";
+import { formatTimestampAge } from "../../utils";
+import { MetricsPollStatus } from "../../hooks/useMetricsPolling";
 import { Card, MetricItem, StatItem } from "./shared";
 
 interface Props {
   metrics: MetricsData | null;
+  /** From useMetricsPolling; omitted by callers that do not poll. */
+  pollStatus?: MetricsPollStatus;
 }
 
-export function MetricsCard({ metrics }: Props) {
+function PollStatus({ status, hasData }: { status?: MetricsPollStatus; hasData: boolean }) {
+  const failing = Boolean(status?.lastError);
+  const updatedAt = status?.updatedAt ?? null;
+  // The poll that cleared an error. Removing the alert announces nothing, so
+  // the status region below says so until the next successful poll.
+  const hadError = useRef(false);
+  const [recoveredAt, setRecoveredAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (failing) {
+      hadError.current = true;
+    } else if (hadError.current) {
+      hadError.current = false;
+      setRecoveredAt(updatedAt);
+    }
+  }, [failing, updatedAt]);
+
+  if (!status) return null;
+  const recovered = !failing && recoveredAt !== null && recoveredAt === updatedAt;
+  return (
+    <>
+      {status.lastError && (
+        <div className="metrics-poll-error" role="alert">
+          Last poll failed {formatTimestampAge(status.lastError.at)}: {status.lastError.message}
+          {hasData ? " The figures below are from the last successful poll." : ""}
+        </div>
+      )}
+      {/* Always mounted: a live region only announces changes to a region
+          that already exists. Routine polls keep the text unchanged. */}
+      <p className="metrics-data-age" role="status">
+        {recovered ? "Polling recovered. " : ""}
+        {hasData && updatedAt !== null ? `Updated ${formatTimestampAge(updatedAt)}` : ""}
+      </p>
+    </>
+  );
+}
+
+export function MetricsCard({ metrics, pollStatus }: Props) {
   if (!metrics) {
     return (
       <Card title="Performance Metrics">
-        <p>Loading metrics...</p>
+        <PollStatus status={pollStatus} hasData={false} />
+        {!pollStatus?.lastError && <p>Loading metrics...</p>}
       </Card>
     );
   }
@@ -49,6 +90,7 @@ export function MetricsCard({ metrics }: Props) {
           : "Real-time reception statistics (auto-refreshes every 15 seconds)"
       }
     >
+      <PollStatus status={pollStatus} hasData />
       <h4>Performance Metrics</h4>
       <div className="metrics-grid">
         <MetricItem label="Uptime" value={uptime.formatted} />
@@ -189,9 +231,9 @@ export function MetricsCard({ metrics }: Props) {
           <h5>Recent Errors ({metrics.recentErrors.length})</h5>
           <div className="recent-errors-list">
             {metrics.recentErrors.map((err, i) => {
-              const ago = Date.now() - err.timestamp;
-              const t =
-                ago < 60000 ? `${Math.floor(ago / 1000)}s ago` : `${Math.floor(ago / 60000)}m ago`;
+              // Clamped helper: a server clock ahead of the browser gave a
+              // negative age ("-3s ago").
+              const t = formatTimestampAge(err.timestamp);
               return (
                 <div key={i} className="recent-error-item">
                   <span className="error-category-badge">{err.category}</span>
@@ -207,10 +249,7 @@ export function MetricsCard({ metrics }: Props) {
           <h5>Last Error</h5>
           <div className="error-message">{metrics.lastError.message}</div>
           <div className="error-time">
-            Occurred{" "}
-            {metrics.lastError.timeAgo < 60000
-              ? `${Math.floor(metrics.lastError.timeAgo / 1000)}s ago`
-              : `${Math.floor(metrics.lastError.timeAgo / 60000)}m ago`}
+            Occurred {formatTimestampAge(Date.now() - Math.max(0, metrics.lastError.timeAgo))}
           </div>
         </div>
       ) : !hasErrors ? (

@@ -92,11 +92,29 @@ on:
         default: '["latest"]'
         type: string
 
+# Read-only token for the called workflow; it only checks out and tests.
+permissions:
+  contents: read
+
+# Keyed on github.ref, so a newer push to a branch, or a newer commit on a
+# pull request, cancels its own superseded run. A push and a pull request
+# never share a group: the push checks out the branch head
+# (refs/heads/<branch>), the pull request its merge with the base
+# (refs/pull/<n>/merge), and those are different validations, so neither may
+# cancel the other. Manual runs get their own group so they never cancel the
+# automatic one.
+concurrency:
+  group: plugin-ci-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'auto' }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # ── Automatic runs (push / pull request) ──────────────────
   test-plugin-auto:
     if: ${{ github.event_name != 'workflow_dispatch' }}
-    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
+    # Pinned to signalk-server master as resolved by CI on 2026-11-09. A
+    # moving @master ref let an upstream change alter or break this run
+    # without a commit here. Bump deliberately.
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@c08587e76ea7e843e3fb61a305bb82a0b3279abb
     with:
       test-command: npm run test
       build-command: npm run build --if-present
@@ -111,7 +129,10 @@ jobs:
   # ── Manual runs (workflow_dispatch with custom inputs) ────
   test-plugin-manual:
     if: ${{ github.event_name == 'workflow_dispatch' }}
-    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
+    # Pinned to signalk-server master as resolved by CI on 2026-11-09. A
+    # moving @master ref let an upstream change alter or break this run
+    # without a commit here. Bump deliberately.
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@c08587e76ea7e843e3fb61a305bb82a0b3279abb
     with:
       test-command: ${{ inputs.test-command }}
       build-command: ${{ inputs.build-command }}

@@ -54,11 +54,13 @@ export interface LinkState {
   socket: dgram.Socket | null;
   health: LinkHealth;
   heartbeatSeq: number;
+  /** Probe sequence -> send time, performance.now() ms. */
   pendingHeartbeats: Map<number, number>;
   heartbeatResponses: number;
   heartbeatsSent: number;
   lossSamples: CircularBuffer;
   rttSamples: CircularBuffer;
+  /** performance.now() ms of the last valid heartbeat response; 0 = none. */
   lastHeartbeatResponse: number;
   _recoveryTimer?: ReturnType<typeof setTimeout> | null;
 }

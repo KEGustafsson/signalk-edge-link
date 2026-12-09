@@ -49,6 +49,7 @@ import { sendDelta } from "./reliable-client/delta-sender";
 import { sendMetadata } from "./reliable-client/metadata-sender";
 import { sendSourceSnapshot } from "./reliable-client/source-snapshot";
 import { receiveACK, receiveNAK, stopRecoveryBurst } from "./reliable-client/reliability";
+import { stopLocalSend } from "./reliable-client/local-send";
 import { handleControlPacket } from "./reliable-client/control-packets";
 import { startMetricsPublishing, stopMetricsPublishing } from "./reliable-client/metrics";
 import {
@@ -59,6 +60,8 @@ import {
   stopHeartbeat,
   startHeartbeat,
   initBonding,
+  retryBondingInit,
+  resyncAfterLinkSwitch,
   stopBonding
 } from "./reliable-client/lifecycle";
 import { createFleetClientRuntime, sendFleetNak, stopFleetClient } from "./reliable-client/fleet";
@@ -182,17 +185,26 @@ function buildClientContext(
   // again instead of a reference the receiver may be unable to resolve.
   const dedupState = createDedupState();
   const throttleState = createThrottleState();
+  const lossWindow = new CircularBuffer<boolean>(LOSS_WINDOW_SIZE);
 
   // Reliability: extract config once to avoid repetitive deep-access chains
   const reliabilityConfig = (state.options && state.options.reliability) || {};
   const retransmitQueue = new RetransmitQueue({
     maxSize: reliabilityConfig.retransmitQueueSize ?? 5000,
     maxRetransmits: reliabilityConfig.maxRetransmits ?? 3,
+    // Each queued packet reports one outcome to calculatePacketLoss when it
+    // leaves the queue. A drop is a loss; during a blackout it is the only
+    // loss signal there is.
     onPacketDropped: (sequence, reason) => {
       resetValueDedupState(dedupState);
       resetPathThrottleState(throttleState);
       resetSourceElision(state);
+      lossWindow.push(true);
       app.debug(`v2 dedup/throttle baseline reset: seq=${sequence} ${reason} without delivery`);
+    },
+    // Delivered as first sent, or only after a retransmit (a loss).
+    onPacketAcknowledged: (_sequence, attempts) => {
+      lossWindow.push(attempts > 0);
     }
   });
 
@@ -236,7 +248,7 @@ function buildClientContext(
     reliability: buildReliabilitySettings(reliabilityConfig),
     // RTT tracking for jitter (CircularBuffer gives O(1) push w/ auto-eviction)
     rttSamples: new CircularBuffer<number>(10),
-    lossWindow: new CircularBuffer<boolean>(LOSS_WINDOW_SIZE),
+    lossWindow,
     fleet: null,
     mut: createMutableState()
   };
@@ -271,8 +283,11 @@ function buildSendApi(ctx: ClientContext) {
     setFullStatusRequestHandler(handler: (() => void) | null) {
       ctx.mut.fullStatusRequestHandler = handler;
     },
-    sendHello(udpAddress: string, udpPort: number) {
-      return sendHello(ctx, udpAddress, udpPort);
+    sendHello(udpAddress: string, udpPort: number, options?: { resync?: boolean }) {
+      return sendHello(ctx, udpAddress, udpPort, options);
+    },
+    resyncAfterLinkSwitch(udpAddress: string, udpPort: number) {
+      return resyncAfterLinkSwitch(ctx, udpAddress, udpPort);
     },
     startHeartbeat(udpAddress: string, udpPort: number, options?: { heartbeatInterval?: number }) {
       return startHeartbeat(ctx, udpAddress, udpPort, options);
@@ -322,10 +337,18 @@ function buildControlApi(ctx: ClientContext) {
     initBonding(bondingConfig: Record<string, unknown>) {
       return initBonding(ctx, bondingConfig);
     },
+    retryBondingInit(
+      bondingConfig: Record<string, unknown>,
+      onReady: (manager: BondingManager) => void
+    ) {
+      return retryBondingInit(ctx, bondingConfig, onReady);
+    },
     stopBonding() {
       return stopBonding(ctx);
     },
     stop() {
+      ctx.mut.pipelineStopped = true;
+      stopLocalSend(ctx);
       stopRecoveryBurst(ctx, "pipeline stop");
       stopHelloRetry(ctx);
       stopHeartbeat(ctx);

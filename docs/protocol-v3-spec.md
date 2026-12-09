@@ -144,6 +144,20 @@ identity and no epoch — and resumes ACKing immediately, so no silence-based
 trigger ever fires. HELLO is idempotent server-side, so the refresh bounds
 that identity/anti-replay loss to one cadence interval.
 
+Optional `"resync": true`: sent by a bonded client after a failover or
+failback, on the new link, until the server answers there. The session behind
+that link may still expect a sequence from before the last switch, while the
+packets since then went over the other link. The server honours the field
+only on a HELLO newer, by `epoch` and then `timestamp`, than every earlier
+HELLO from that address and port, so a copied HELLO is ignored. It then drops
+the session's expected sequence, its loss window and its value-dedup cache,
+and re-arms its one-per-session full-status requests;
+the next DATA starts a new baseline. The per-peer replay window for DATA is
+not reset. A HELLO with a strictly higher `epoch` (a restarted client) drops
+the same session state whether or not it carries `resync`, since the new
+process has no dedup baseline either. A server built before this field
+ignores it.
+
 ### METADATA Packet (0x06)
 
 Optional packet type carrying Signal K path metadata (`units`, `description`,
@@ -246,13 +260,16 @@ seconds to protect against malformed or hostile receivers spamming requests.
 
 Control packet. Server → Client. Payload: a 16-byte HMAC-SHA256 tag (see §5).
 
-Sent by the server **at most once per session**, on either trigger:
-when the operator enabled `requestFullStatusOnRestart` and a HELLO (or first
-DATA) from a client arrives, or — independent of that option — when a
-value-dedup sentinel arrives for a path the session has no cached baseline
-for, which is the signature of a receiver that lost its dedup cache (server
-restart, session expiry/eviction) while the sender kept deduping; without the
-replay those paths would stay absent until their values actually changed.
+Sent by the server **at most once per session** for each of two triggers,
+counted separately: when the operator enabled `requestFullStatusOnRestart` and
+a HELLO (or first DATA) from a client arrives, and — independent of that
+option — when a value-dedup sentinel arrives for a path the session has no
+cached baseline for, which is the signature of a receiver that lost its dedup
+cache (server restart, session expiry/eviction) while the sender kept
+deduping; without the replay those paths would stay absent until their values
+actually changed. Because the limits are separate, losing the eager request
+does not stop the sentinel trigger from asking. Both are re-armed when the
+session resets its baselines (sender restart, or an honoured resync HELLO).
 
 The server also sends it, independent of those options and of the
 once-per-session limit:
@@ -533,7 +550,7 @@ Failover from primary to backup triggers when ANY condition is met:
 
 ### Failback Conditions
 
-Failback from backup to primary requires ALL conditions:
+Failback from backup to primary happens immediately when the backup is DOWN and the primary is not. Otherwise it requires ALL conditions:
 
 - At least 30,000 ms since failover (prevents oscillation)
 - Primary RTT < 400 ms (threshold × 0.8 hysteresis)

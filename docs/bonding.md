@@ -38,6 +38,7 @@ Probes are `HBPROBE` packets with an 8-byte truncated HMAC-SHA256 tag keyed by `
           backup not DOWN
  PRIMARY ─────────────────────────────────────────────► BACKUP
  ACTIVE  ◄───────────────────────────────────────────── ACTIVE
+          backup DOWN and primary not DOWN (immediately), or
           failbackDelay since the failover elapsed, and
           primary not DOWN, and
           RTT < rttThreshold × 0.8, and
@@ -46,7 +47,9 @@ Probes are `HBPROBE` packets with an 8-byte truncated HMAC-SHA256 tag keyed by `
 
 - Automatic failover never switches to a backup that is `down`. A manual switch with `POST /bonding/failover` does not check link status; check `GET /bonding` first.
 - The 5 s minimum on the primary (from startup or the last failback) stops a primary near the threshold from flapping on every health check. A `down` primary skips it.
-- `failbackDelay` (default 30000 ms) is counted from the moment of failover.
+- `failbackDelay` (default 30000 ms) is counted from the moment of failover. A `down` backup skips it and the RTT/loss hysteresis: traffic returns to any primary that is not `down`. A link that traffic moves away from keeps the status `down` until a heartbeat response marks it `standby` again.
+- After each switch the client re-sends HELLO from the new link with `resync: true`, restarts its value-dedup and path-throttle baselines so the next deltas carry absolute values, sends each structured `source` object again on its next update instead of a reference, and starts a recovery burst for packets the old link left unacknowledged. The HELLO repeats with `resync: true` until the server answers on the new link. The server then drops that session's expected sequence and value-dedup cache, so it does not NAK the packets the other link delivered; a copied resync HELLO is ignored ([protocol-v3-spec.md](protocol-v3-spec.md#hello-packet)).
+- Only control packets arriving on the active link confirm the handshake or count as ACK liveness; an ACK on the standby link still removes the packets it acknowledges.
 - With `enableNotifications: true` on the client connection, each switch in either direction sets `notifications.signalk-edge-link.<instanceId>.linkFailover` (or `notifications.signalk-edge-link.linkFailover` without an instance ID) to state `alert`, methods `visual` and `sound`, message `Link switched: <from> to <to>`. A failover is also logged as an error: `[FAILOVER] Switching from primary to backup link`.
 
 ---
@@ -80,6 +83,8 @@ Vessel (client):
 ```
 
 `udpAddress` and `udpPort` are required even with bonding. If `primary` is omitted at runtime, the client uses `udpAddress`:`udpPort`; if `backup` is omitted, `udpAddress`:`udpPort + 1`. A `primary` or `backup` object that is present must have both `address` and `port`, since it replaces the fallback whole; validation rejects one without them when `enabled` is `true`. With `udpPort` 65535 there is no `udpPort + 1`, so validation then requires `backup.address` and `backup.port`. `main-backup` is the only mode.
+
+If bonding cannot start, for example because an `interface` address is not assigned yet, the client sends on its plain socket, reports `Connected on one link; bonding unavailable (retrying): <error>` as an unhealthy status, and retries after 5 s, doubling up to 60 s, until bonding starts or the connection stops. Once it starts, the client re-sends HELLO from the bonding link as after a switch.
 
 Shore: two independent server connections with the same key, one per port:
 

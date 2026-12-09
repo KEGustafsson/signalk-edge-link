@@ -780,7 +780,7 @@ describe("RetransmitQueue", () => {
 
         // Every entry is in the same wall-clock millisecond by construction,
         // so the premise cannot silently stop holding.
-        const stamps = new Set(entries.map((e) => e.originalTimestamp));
+        const stamps = new Set(entries.map((e) => e.timestamp));
         expect(stamps.size).toBe(1);
 
         // performance.now() is deliberately NOT frozen: it is the clock under
@@ -802,6 +802,61 @@ describe("RetransmitQueue", () => {
       for (let i = 1; i < 50; i++) {
         expect(queue.get(i).sentAtHr).toBeGreaterThanOrEqual(queue.get(i - 1).sentAtHr);
       }
+    });
+  });
+
+  describe("per-packet outcomes and send state", () => {
+    test("reports each acknowledged packet once, with its retransmit count", () => {
+      const acked = [];
+      const queue = new RetransmitQueue({
+        onPacketAcknowledged: (seq, attempts) => acked.push([seq, attempts])
+      });
+      for (let i = 0; i < 4; i++) {
+        queue.add(i, Buffer.from(`p${i}`));
+      }
+      queue.retransmit([1]);
+      queue.acknowledge(1);
+      queue.acknowledgeRange(1, 3);
+      queue.acknowledgeRange(1, 3);
+      expect(acked.sort((a, b) => a[0] - b[0])).toEqual([
+        [0, 0],
+        [1, 1],
+        [2, 0],
+        [3, 0]
+      ]);
+    });
+
+    test("a throwing acknowledgement observer does not stop the removal", () => {
+      const queue = new RetransmitQueue({
+        onPacketAcknowledged: () => {
+          throw new Error("observer");
+        }
+      });
+      queue.add(0, Buffer.from("a"));
+      queue.add(1, Buffer.from("b"));
+      expect(queue.acknowledge(1)).toBe(2);
+      expect(queue.getSize()).toBe(0);
+    });
+
+    test("retransmit reports whether the packet had been sent before", () => {
+      const queue = new RetransmitQueue();
+      queue.add(0, Buffer.from("a"));
+      queue.add(1, Buffer.from("b"));
+      queue.markTransmitted(1);
+      const out = queue.retransmit([0, 1]);
+      expect(out.map((p) => [p.sequence, p.transmitted])).toEqual([
+        [0, false],
+        [1, true]
+      ]);
+    });
+
+    test("hasSequenceAtOrBefore follows serial order across the wrap", () => {
+      const queue = new RetransmitQueue();
+      queue.add(0xfffffffe, Buffer.from("a"));
+      expect(queue.hasSequenceAtOrBefore(1)).toBe(true);
+      expect(queue.hasSequenceAtOrBefore(0xfffffffd)).toBe(false);
+      queue.acknowledge(0xfffffffe);
+      expect(queue.hasSequenceAtOrBefore(1)).toBe(false);
     });
   });
 });

@@ -181,6 +181,7 @@ export function getOrCreateSession(
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
+    baselineRequested: false,
     // Stale-envelope rejection for METADATA packets
     lastMetaEnvSeq: null,
     metaChunkWindow: new Map<number, Set<number>>(),

@@ -129,6 +129,7 @@ function maybeResetOnRestart(
   if (!isSource) {
     session.metaRequested = false;
     session.statusRequested = false;
+    session.baselineRequested = false;
   }
 }
 

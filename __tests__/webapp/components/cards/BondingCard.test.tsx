@@ -45,4 +45,41 @@ describe("BondingCard", () => {
     fireEvent.click(screen.getByText("Force Failover"));
     expect(onFailover).toHaveBeenCalledTimes(1);
   });
+
+  test("a link never answered reads N/A and its UNKNOWN status is not styled as success", () => {
+    const data = {
+      enabled: true,
+      activeLink: "primary",
+      links: {
+        primary: {
+          status: "active",
+          rtt: 35,
+          loss: 0,
+          heartbeatsSent: 10,
+          heartbeatResponses: 10
+        },
+        backup: { status: "unknown", rtt: 0, loss: 0, heartbeatsSent: 0, heartbeatResponses: 0 }
+      }
+    } as unknown as BondingData;
+    const { container } = render(<BondingCard data={data} onFailover={() => {}} />);
+    const backup = container.querySelectorAll(".bonding-link")[1];
+    expect(backup).toHaveTextContent("RTT:N/A");
+    expect(backup).toHaveTextContent("Packet Loss:N/A");
+    const unknownBadge = screen.getByText("UNKNOWN");
+    expect(unknownBadge).not.toHaveClass("success");
+    const primary = container.querySelectorAll(".bonding-link")[0];
+    expect(primary).toHaveTextContent("RTT:35 ms");
+    expect(primary).toHaveTextContent("Packet Loss:0.0%");
+  });
+
+  test("Force Failover is disabled while a failover is pending", () => {
+    render(
+      <BondingCard
+        data={{ enabled: true, activeLink: "primary" } as BondingData}
+        onFailover={() => {}}
+        failoverPending
+      />
+    );
+    expect(screen.getByText("Failing over…")).toBeDisabled();
+  });
 });

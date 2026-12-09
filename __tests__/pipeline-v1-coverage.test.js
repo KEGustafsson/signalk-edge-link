@@ -212,8 +212,11 @@ describe("v1 pipeline coverage", () => {
     const state = makeState();
     state.socketUdp = null;
     const pipe = createPipeline(app, state, metricsApi);
-    await pipe.packCrypt([navDelta], SECRET, "127.0.0.1", 4446);
-    // udpSendAsync throws synchronously; packCrypt's catch records a general error.
+    // udpSendAsync throws synchronously; packCrypt records a general error and
+    // rethrows so the batcher retries instead of counting the batch as sent.
+    await expect(pipe.packCrypt([navDelta], SECRET, "127.0.0.1", 4446)).rejects.toThrow(
+      "UDP socket not initialized"
+    );
     expect(app.error).toHaveBeenCalled();
   });
 });

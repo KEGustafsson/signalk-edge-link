@@ -55,6 +55,12 @@ export interface ClientSession {
    *  cap outbound requests at exactly one per session lifetime. Reset on
    *  sender-restart detection so a restarted client gets re-primed. */
   statusRequested: boolean;
+  /** True once a value-dedup sentinel that found no baseline has made us send
+   *  a FULL_STATUS_REQUEST. Kept apart from `statusRequested`, so the eager
+   *  request a HELLO or first DATA sends cannot use up this recovery request:
+   *  if that request and the absolute value after it are both lost, the
+   *  sentinel still asks once. Re-armed with the baselines it protects. */
+  baselineRequested: boolean;
   /** Last observed meta-envelope seq, used to drop stale/duplicate envelopes
    *  that UDP reorders or replays. null until the first envelope from this
    *  session arrives. */
@@ -114,6 +120,12 @@ export interface ReplayGuard {
    * rejected as a rotated-port replay and silently dropped.
    */
   handshaked: boolean;
+  /**
+   * Order (epoch, then timestamp) of the newest HELLO seen from this peer.
+   * A HELLO `resync` request is honoured only on a HELLO newer than this, so
+   * a replayed one does nothing (hello-resync.ts).
+   */
+  lastHello: { epoch: number; ts: number };
 }
 
 /**
@@ -234,7 +246,8 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
     window: new ReplayWindow(),
     metaWindow: new ReplayWindow(),
     lastSeen: now,
-    handshaked: false
+    handshaked: false,
+    lastHello: { epoch: 0, ts: 0 }
   };
   replayGuards.set(peerKey, guard);
   return guard;

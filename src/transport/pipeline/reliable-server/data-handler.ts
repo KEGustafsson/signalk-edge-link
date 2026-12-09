@@ -387,9 +387,11 @@ function parsePayloadContent(
  * A sentinel with no cached baseline means the sender is deduping against a
  * cache this (new) session does not have — a server restart or session
  * expiry/eviction — and every affected path stays silently absent until its
- * value actually changes. Request a full replay once per session, independent
- * of `requestFullStatusOnRestart`; the client rate-limits replays to one per
- * 10s, and `statusRequested` keeps this to a single request.
+ * value actually changes. Request a full replay once per session baseline,
+ * independent of `requestFullStatusOnRestart` and of the eager request that
+ * option sends: `baselineRequested` keeps this to a single request until the
+ * baselines are reset. The client clears its dedup cache on every request and
+ * rate-limits the replay itself to one per 10s.
  */
 function makeMissingBaselineHandler(
   ctx: ServerContext,
@@ -400,10 +402,10 @@ function makeMissingBaselineHandler(
     return undefined;
   }
   return () => {
-    if (session.statusRequested) {
+    if (session.baselineRequested) {
       return;
     }
-    session.statusRequested = true;
+    session.baselineRequested = true;
     ctx.app.debug(
       `[v2-server] value-dedup sentinel with no baseline from ${session.key} — requesting full status replay`
     );

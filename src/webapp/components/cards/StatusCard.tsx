@@ -12,7 +12,7 @@ export function StatusCard({ deltaTimer, subscription, sentenceFilter }: Props) 
   return (
     <Card title="Status">
       <div className="status-info">
-        {deltaTimer ? (
+        {typeof deltaTimer?.deltaTimer === "number" ? (
           <div className="status-item">
             <strong>Delta Timer:</strong> {deltaTimer.deltaTimer} ms
             <span className="status-indicator success">Configured</span>

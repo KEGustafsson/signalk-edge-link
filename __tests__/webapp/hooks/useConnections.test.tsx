@@ -40,6 +40,26 @@ describe("useConnections", () => {
     expect(result.current.connections[0].id).toBe("_legacy");
   });
 
+  test("a failed poll after a confirmed empty list keeps it empty", async () => {
+    (apiFetch as jest.Mock)
+      .mockResolvedValueOnce({ status: 200, ok: true, json: () => Promise.resolve([]) })
+      .mockResolvedValueOnce({
+        status: 503,
+        ok: false,
+        json: () => Promise.resolve({ error: "busy" })
+      });
+
+    const { result } = renderHook(() => useConnections());
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.connections).toEqual([]);
+
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(result.current.connections).toEqual([]);
+  });
+
   test("refetch updates connections", async () => {
     (apiFetch as jest.Mock)
       .mockResolvedValueOnce({
@@ -62,5 +82,45 @@ describe("useConnections", () => {
       await result.current.refetch();
     });
     await waitFor(() => expect(result.current.connections).toHaveLength(2));
+  });
+
+  test("polls on its own timer, skips while hidden, and polls on becoming visible", async () => {
+    jest.useFakeTimers();
+    const hidden = jest.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+      (apiFetch as jest.Mock).mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: () => Promise.resolve([])
+      });
+      const { result } = renderHook(() => useConnections());
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(10);
+      });
+      expect(result.current.loaded).toBe(true);
+      expect(result.current.connections).toEqual([]);
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(15000);
+      });
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+
+      hidden.mockReturnValue(true);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(45000);
+      });
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+
+      hidden.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await jest.advanceTimersByTimeAsync(10);
+      });
+      expect(apiFetch).toHaveBeenCalledTimes(3);
+    } finally {
+      hidden.mockRestore();
+      jest.useRealTimers();
+    }
   });
 });

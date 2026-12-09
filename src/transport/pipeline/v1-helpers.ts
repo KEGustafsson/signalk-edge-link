@@ -20,6 +20,7 @@ import {
   quantizeDelta,
   sanitizeDeltaForSignalK,
   throttleDelta,
+  resetPathThrottleState,
   type PathThrottleState
 } from "../../codec/delta-sanitizer";
 import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../codec/source-dispatch";
@@ -353,11 +354,6 @@ export async function packCrypt(
     const { processed: processedDelta, sentItems } = prepared;
 
     const serialized = deltaBuffer(processedDelta, state.options.useMsgpack);
-    metrics.bandwidth.bytesOutRaw += serialized.length;
-
-    for (const d of sentItems) {
-      trackPathStats(d, serialized.length / sentItems.length);
-    }
 
     const compressed = await compressPayload(
       serialized,
@@ -377,11 +373,16 @@ export async function packCrypt(
       metrics.smartBatching.oversizedPackets++;
     }
 
+    await udpSendAsync(ctx, packet, udpAddress, udpPort);
+    // Counted only after the send, raw bytes and per-path stats included: a
+    // failed send counts nothing, and the batcher's retry counts once.
+    metrics.bandwidth.bytesOutRaw += serialized.length;
     metrics.bandwidth.bytesOut += packet.length;
     metrics.bandwidth.packetsOut++;
-
-    await udpSendAsync(ctx, packet, udpAddress, udpPort);
     metrics.deltasSent++;
+    for (const d of sentItems) {
+      trackPathStats(d, serialized.length / sentItems.length);
+    }
 
     updateSmartBatch(ctx, packet.length, sentItems.length);
 
@@ -390,6 +391,12 @@ export async function packCrypt(
     // The update that carried a structured source may not have been sent.
     resetSourceElision(state);
     reportPackCryptError(app, recordError, error);
+    // The throttle recorded these values as sent; the batcher retries the
+    // batch, and a stale "sent" entry would drop them again on the retry.
+    resetPathThrottleState(throttleState);
+    // Rethrown so the batcher retries and, after its last attempt, counts
+    // the batch in droppedDeltaBatches instead of treating it as delivered.
+    throw error;
   }
 }
 
@@ -457,7 +464,7 @@ export function udpSendAsync(
       app.debug(`UDP send error (${err.code}), retry ${retryCount}/${3}`);
     },
     onError(err: NodeJS.ErrnoException, retryCount: number) {
-      metrics.udpSendErrors++;
+      // recordError("udpSend") increments metrics.udpSendErrors.
       app.error(`UDP send error to ${host}:${port} - ${err.message} (code: ${err.code})`);
       recordError("udpSend", `UDP send error: ${err.message} (${err.code})`);
       if (retryCount >= 3) {

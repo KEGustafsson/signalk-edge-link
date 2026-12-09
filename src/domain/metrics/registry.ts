@@ -98,6 +98,9 @@ function buildReliabilityMetrics() {
     // retransmit queue grows — so it must be observable rather than inferred
     // from the symptoms.
     rejectedControlPackets: 0,
+    // Client: ACKs ignored because they acknowledged a sequence this client
+    // never sent. Seeded so the counter-reachability test covers it.
+    outOfRangeAcks: 0,
     suppressedOutboundDuplicates: 0,
     suppressedOutboundDuplicateStats: new Map(),
     processDeltaCalls: 0,

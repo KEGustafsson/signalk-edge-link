@@ -316,19 +316,27 @@ export class PacketParser {
   }
 
   /**
-   * Parse extended ACK payload (sequence + optional receive window)
+   * Parse extended ACK payload: sequence, optional uint32 receive window
+   * (bytes 4..7) and optional uint16 ackDelayMs (bytes 8..9), the time the
+   * server held the ACK before sending it. Older servers send 4 or 8 bytes.
    * @param {Buffer} payload - ACK packet payload
-   * @returns {Object} Parsed ACK with sequence and optional receiveWindow
    */
-  parseACKPayloadFull(payload: Buffer): { sequence: number; receiveWindow?: number } {
+  parseACKPayloadFull(payload: Buffer): {
+    sequence: number;
+    receiveWindow?: number;
+    ackDelayMs?: number;
+  } {
     if (payload.length < 4) {
       throw new Error("ACK payload too small");
     }
-    const result: { sequence: number; receiveWindow?: number } = {
+    const result: { sequence: number; receiveWindow?: number; ackDelayMs?: number } = {
       sequence: payload.readUInt32BE(0)
     };
     if (payload.length >= 8) {
       result.receiveWindow = payload.readUInt32BE(4);
+    }
+    if (payload.length >= 10) {
+      result.ackDelayMs = payload.readUInt16BE(8);
     }
     return result;
   }

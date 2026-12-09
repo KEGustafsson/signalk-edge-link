@@ -1387,3 +1387,99 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* Token entry shown after a 401/403 (components/TokenPrompt.tsx). */
+.edge-link-token-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 520px;
+  padding: 1rem 1.25rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--warning-color);
+  border-radius: 4px;
+  background-color: #fff8e1;
+  color: var(--text-color);
+}
+
+.edge-link-token-prompt p {
+  margin: 0;
+}
+
+.edge-link-token-prompt input {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.edge-link-token-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.edge-link-token-error {
+  color: var(--danger-color);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Per-file load state on the configuration cards. */
+.card-load-notice {
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  border-radius: 4px;
+  border-left: 4px solid var(--warning-color);
+  background-color: #fff8e1;
+}
+
+.card-load-notice.error {
+  border-left-color: var(--danger-color);
+  background-color: rgba(220, 53, 69, 0.08);
+}
+
+.inline-error {
+  display: block;
+  margin-top: 0.5rem;
+  color: var(--danger-color);
+  font-weight: 500;
+}
+
+.notification-dismiss {
+  margin-left: 1rem;
+  padding: 0 0.4rem;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.metrics-poll-error {
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  border-radius: 4px;
+  border-left: 4px solid var(--danger-color);
+  background-color: rgba(220, 53, 69, 0.08);
+}
+
+.metrics-data-age {
+  color: #666;
+  font-size: 0.875rem;
+}
+
+.link-badge.warning {
+  background: rgba(255, 193, 7, 0.2);
+  color: #8a6d00;
+}
+
+.link-badge.neutral {
+  background: rgba(108, 117, 125, 0.15);
+  color: #545b62;
+}

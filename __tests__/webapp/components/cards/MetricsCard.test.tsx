@@ -108,4 +108,77 @@ describe("MetricsCard", () => {
     expect(screen.getByText("Bad key")).toBeInTheDocument();
     expect(screen.getByText("encryption")).toBeInTheDocument();
   });
+
+  test("a recent error stamped in the future reads 'just now', not a negative age", () => {
+    const withErrors: MetricsData = {
+      ...baseMetrics,
+      recentErrors: [{ category: "udp", message: "skewed", timestamp: Date.now() + 5000 }]
+    };
+    render(<MetricsCard metrics={withErrors} />);
+    expect(screen.getByText("just now")).toBeInTheDocument();
+    expect(screen.queryByText(/-\d+s ago/)).not.toBeInTheDocument();
+  });
+
+  test("a failing first poll shows the error instead of 'Loading metrics...'", () => {
+    render(
+      <MetricsCard
+        metrics={null}
+        pollStatus={{
+          lastError: { message: "Metrics unavailable (HTTP 503)", at: Date.now() - 2000 },
+          updatedAt: null
+        }}
+      />
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Last poll failed 2s ago: Metrics unavailable (HTTP 503)"
+    );
+    expect(screen.queryByText("Loading metrics...")).not.toBeInTheDocument();
+  });
+
+  test("stale figures carry the poll error and their age", () => {
+    render(
+      <MetricsCard
+        metrics={baseMetrics}
+        pollStatus={{
+          lastError: { message: "Metrics unavailable (HTTP 429)", at: Date.now() },
+          updatedAt: Date.now() - 45000
+        }}
+      />
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/from the last successful poll/);
+    expect(screen.getByText("Updated 45s ago")).toBeInTheDocument();
+    expect(screen.getByText("2h 15m")).toBeInTheDocument();
+  });
+
+  test("recovery from a failed poll is announced in a persistent status region", () => {
+    const failedAt = Date.now() - 20000;
+    const { rerender } = render(
+      <MetricsCard
+        metrics={baseMetrics}
+        pollStatus={{
+          lastError: { message: "Metrics unavailable (HTTP 503)", at: failedAt },
+          updatedAt: Date.now() - 45000
+        }}
+      />
+    );
+    const region = screen.getByRole("status");
+
+    const recoveredAt = Date.now();
+    rerender(
+      <MetricsCard metrics={baseMetrics} pollStatus={{ lastError: null, updatedAt: recoveredAt }} />
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // Same element: a live region announces changes only to an existing node.
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region).toHaveTextContent("Polling recovered. Updated just now");
+
+    // The next routine poll drops the recovery note.
+    rerender(
+      <MetricsCard
+        metrics={baseMetrics}
+        pollStatus={{ lastError: null, updatedAt: recoveredAt + 15000 }}
+      />
+    );
+    expect(region).not.toHaveTextContent("Polling recovered");
+  });
 });

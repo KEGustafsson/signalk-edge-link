@@ -15,7 +15,7 @@ const {
  * Helper: force an adjustment cycle by backdating lastAdjustment
  */
 function forceAdjustable(cc) {
-  cc.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+  cc.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
 }
 
 /**
@@ -253,7 +253,7 @@ describe("Congestion Control - Network Transitions", () => {
 
     test("disabled congestion control returns same timer", () => {
       const disabled = new CongestionControl({ enabled: false, initialDeltaTimer: 1000 });
-      disabled.lastAdjustment = Date.now() - CONGESTION_ADJUST_INTERVAL - 1;
+      disabled.lastAdjustment = performance.now() - CONGESTION_ADJUST_INTERVAL - 1;
       disabled.updateMetrics({ rtt: 1000, packetLoss: 0.5 });
       expect(disabled.adjust()).toBe(1000);
     });

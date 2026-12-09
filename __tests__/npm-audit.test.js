@@ -1,7 +1,17 @@
 const { execSync } = require("child_process");
 const path = require("path");
+const { readNpmLsTree } = require("./helpers/npm-ls-tree");
 
 const ROOT = path.resolve(__dirname, "..");
+
+// Opt-in: set EDGE_LINK_RUN_NPM_AUDIT=1. In the default `npm test` run this
+// made a registry lookup with no timeout, and a newly published advisory then
+// failed every unrelated PR on every plugin-test.yml leg. ci.yml runs it in
+// the `audit` (informational) and weekly `audit-blocking` jobs.
+const RUN_AUDIT = process.env.EDGE_LINK_RUN_NPM_AUDIT === "1";
+const describeAudit = RUN_AUDIT ? describe : describe.skip;
+// Bounds each npm call so a stalled registry fails the run instead of hanging.
+const NPM_TIMEOUT_MS = 120000;
 
 // Audits the RUNTIME dependency tree (`--omit=dev`). Build/test tooling
 // (eslint, jest, webpack, …) never reaches an operator, so a dev-tree advisory
@@ -35,7 +45,11 @@ function runAudit() {
   try {
     return {
       ok: true,
-      raw: execSync("npm audit --omit=dev --json", { cwd: ROOT, encoding: "utf8" })
+      raw: execSync("npm audit --omit=dev --json", {
+        cwd: ROOT,
+        encoding: "utf8",
+        timeout: NPM_TIMEOUT_MS
+      })
     };
   } catch (err) {
     // npm audit exits non-zero when vulnerabilities exist; stdout still has JSON.
@@ -50,7 +64,7 @@ function runAudit() {
 // key, so summing every value double-counts.
 const SEVERITIES = ["info", "low", "moderate", "high", "critical"];
 
-describe("npm audit (runtime dependencies)", () => {
+describeAudit("npm audit (runtime dependencies)", () => {
   let report = null;
   let unavailable = null;
 
@@ -136,7 +150,10 @@ function runFullAudit() {
     return { ok: false, reason: "SIGNALK_REGISTRY_TEST=1 — sandboxed run has no registry access" };
   }
   try {
-    return { ok: true, raw: execSync("npm audit --json", { cwd: ROOT, encoding: "utf8" }) };
+    return {
+      ok: true,
+      raw: execSync("npm audit --json", { cwd: ROOT, encoding: "utf8", timeout: NPM_TIMEOUT_MS })
+    };
   } catch (err) {
     if (err.stdout) {
       return { ok: true, raw: err.stdout };
@@ -145,7 +162,7 @@ function runFullAudit() {
   }
 }
 
-describe("npm audit (dev dependencies bundled into the published webapp)", () => {
+describeAudit("npm audit (dev dependencies bundled into the published webapp)", () => {
   let vulnerabilities = null;
   let unavailable = null;
 
@@ -179,19 +196,9 @@ describe("npm audit (dev dependencies bundled into the published webapp)", () =>
    * reachability has to come from the installed tree instead.
    */
   function reachableFromBundle(pkg) {
-    let tree;
-    try {
-      tree = JSON.parse(execSync(`npm ls ${pkg} --all --json`, { cwd: ROOT, encoding: "utf8" }));
-    } catch (err) {
-      if (!err.stdout) {
-        return false;
-      }
-      try {
-        tree = JSON.parse(err.stdout);
-      } catch {
-        return false;
-      }
-    }
+    // Throws when the tree cannot be read (timeout, no output): an unknown
+    // tree must fail the audit, not drop the package from the offenders.
+    const tree = readNpmLsTree(pkg, { exec: execSync, cwd: ROOT, timeout: NPM_TIMEOUT_MS });
 
     const seen = new Set();
     const walk = (node, underBundle) => {

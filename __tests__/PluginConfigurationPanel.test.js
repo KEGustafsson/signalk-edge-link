@@ -869,4 +869,300 @@ describe("PluginConfigurationPanel", () => {
     expect(saved).not.toHaveProperty("useValueDedup");
     expect(saved).not.toHaveProperty("useCompactDeltas");
   });
+
+  // ── Management token entry (browser had no way to send a token) ────────────
+
+  describe("management token entry", () => {
+    const TOKEN_KEY = "signalkEdgeLinkManagementToken";
+    beforeEach(() => window.localStorage.clear());
+    afterAll(() => window.localStorage.clear());
+
+    test("a 401 on load offers a token form that stores the token and retries", async () => {
+      apiFetch
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 401,
+          statusText: "Unauthorized",
+          json: () => Promise.resolve({})
+        })
+        .mockResolvedValueOnce(makeOk(ONE_SERVER));
+
+      render(React.createElement(PluginConfigurationPanel));
+      const input = await screen.findByLabelText("Management API token");
+      fireEvent.change(input, { target: { value: "  operator-token  " } });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save token and retry"));
+      });
+
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("operator-token");
+      await waitFor(() => expect(screen.getByText("shore-server")).toBeInTheDocument());
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+    });
+
+    test("a 403 lockout on load shows the server message and the token form", async () => {
+      const lockout = {
+        ok: false,
+        status: 403,
+        statusText: "Forbidden",
+        json: () => Promise.resolve({ error: "Set managementApiToken first." })
+      };
+      lockout.clone = () => lockout;
+      apiFetch.mockResolvedValueOnce(lockout);
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() =>
+        expect(screen.getByText(/Set managementApiToken first\./)).toBeInTheDocument()
+      );
+      expect(screen.getByLabelText("Management API token")).toBeInTheDocument();
+    });
+
+    test("saving a new token stores it in the browser and says so", async () => {
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "fresh-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() => expect(window.localStorage.getItem(TOKEN_KEY)).toBe("fresh-token"));
+      expect(screen.getByText(/new management token was stored in this browser/)).toBeVisible();
+
+      fireEvent.click(screen.getByText("Forget stored token"));
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+    });
+
+    test("a token saved under an environment override keeps the browser's working token", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "env-token");
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(
+          makeOk({ success: true, message: "Saved.", managementTokenFromEnvironment: true })
+        );
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "plugin-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() =>
+        expect(screen.getByText(/environment variable takes priority/)).toBeVisible()
+      );
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
+    });
+
+    test("a token saved without a restart keeps the browser's working token", async () => {
+      // Save-only: the running plugin keeps enforcing its current token until
+      // it restarts, so the browser must keep sending that one.
+      window.localStorage.setItem(TOKEN_KEY, "running-token");
+      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
+        makeOk({
+          success: true,
+          message: "Configuration saved. Restart plugin to apply changes.",
+          restarting: false,
+          managementTokenFromEnvironment: false
+        })
+      );
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "next-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() =>
+        expect(screen.getByText(/takes effect when the plugin restarts/)).toBeVisible()
+      );
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("running-token");
+    });
+
+    test("a token saved with a restart is stored in the browser", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "running-token");
+      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
+        makeOk({
+          success: true,
+          message: "Configuration saved. Plugin restarting...",
+          restarting: true,
+          managementTokenFromEnvironment: false
+        })
+      );
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "next-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await waitFor(() => expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token"));
+    });
+
+    test("saving with the redacted token unchanged stores nothing", async () => {
+      apiFetch
+        .mockResolvedValueOnce(
+          makeOk({
+            success: true,
+            configuration: { ...ONE_SERVER.configuration, managementApiToken: "[redacted]" }
+          })
+        )
+        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Configuration"));
+      });
+      await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+    });
+
+    test("a 401 on save offers the token form and retries the save", async () => {
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 401,
+          statusText: "Unauthorized",
+          json: () => Promise.resolve({})
+        })
+        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Configuration"));
+      });
+      fireEvent.change(await screen.findByLabelText("Management API token"), {
+        target: { value: "op-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save token and retry"));
+      });
+      await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
+      expect(apiFetch).toHaveBeenCalledTimes(3);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("op-token");
+    });
+  });
+
+  // ── Backend-accepted aliases ───────────────────────────────────────────────
+
+  test.each([
+    [true, "Server"],
+    [false, "Client"]
+  ])("loads serverType %p inside connections[] as %s", async (serverType, badge) => {
+    apiFetch.mockResolvedValueOnce(
+      makeOk({
+        success: true,
+        configuration: {
+          connections: [
+            {
+              name: "legacy",
+              serverType,
+              udpPort: 4446,
+              udpAddress: "10.0.0.1",
+              secretKey: "a".repeat(32)
+            }
+          ]
+        }
+      })
+    );
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("legacy"));
+    expect(screen.getByText(badge, { selector: ".skel-badge" })).toBeInTheDocument();
+    expect(currentRjsfFormData().serverType).toBe(badge.toLowerCase());
+  });
+
+  test("loads a legacy flat config with serverType false as a client", async () => {
+    apiFetch.mockResolvedValueOnce(
+      makeOk({
+        success: true,
+        configuration: {
+          name: "flat",
+          serverType: false,
+          udpPort: 4446,
+          udpAddress: "10.0.0.1",
+          secretKey: "a".repeat(32)
+        }
+      })
+    );
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("flat"));
+    expect(currentRjsfFormData().udpAddress).toBe("10.0.0.1");
+  });
+
+  test.each([
+    ["advanced", 3],
+    ["basic", 1]
+  ])("loads protocolVersion %p as %p", async (alias, expected) => {
+    apiFetch.mockResolvedValueOnce(
+      makeOk({
+        success: true,
+        configuration: {
+          connections: [
+            {
+              name: "aliased",
+              serverType: "server",
+              udpPort: 4446,
+              secretKey: "a".repeat(32),
+              protocolVersion: alias
+            }
+          ]
+        }
+      })
+    );
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("aliased"));
+    expect(currentRjsfFormData().protocolVersion).toBe(expected);
+  });
+
+  test("downgrading to v1 clears fleetSharing.enabled and epochBoundAuth", async () => {
+    apiFetch
+      .mockResolvedValueOnce(
+        makeOk({
+          success: true,
+          configuration: {
+            connections: [
+              {
+                name: "fleet-client",
+                serverType: "client",
+                udpPort: 4446,
+                udpAddress: "10.0.0.1",
+                secretKey: "a".repeat(32),
+                protocolVersion: 3,
+                authenticatedHeaders: true,
+                epochBoundAuth: true,
+                fleetSharing: { enabled: true }
+              }
+            ]
+          }
+        })
+      )
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("fleet-client"));
+    await act(async () => {
+      latestRjsfForm().onChange({ formData: { ...currentRjsfFormData(), protocolVersion: 1 } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Save Changes"));
+    });
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
+    expect(saved.protocolVersion).toBe(1);
+    expect(saved.epochBoundAuth).not.toBe(true);
+    expect(saved.fleetSharing?.enabled).not.toBe(true);
+  });
 });

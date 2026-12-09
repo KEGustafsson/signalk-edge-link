@@ -24,6 +24,7 @@ import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
 import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked } from "./context";
+import { resetSessionBaselines, takeHelloResync } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -140,21 +141,27 @@ function parseHelloInfo(
       // Advance the per-peer anti-replay epoch (resets the window on a strictly
       // higher epoch = legitimate restart; ignores replayed/stale HELLOs).
       const restarted = applyHelloEpoch(ctx, peerKey, info.epoch);
+      const resync = takeHelloResync(ctx, peerKey, info);
       if (restarted) {
         // A strictly higher epoch means the peer restarted with a brand-new,
         // randomized sequence space. The replay window is re-baselined above;
         // the session's sequence tracker must be too, or the new stream looks
         // like a flood of late arrivals whenever the fresh initial sequence
         // lands below the previous one (and those are correctly not
-        // re-dispatched, so the data would be silently dropped).
-        session.sequenceTracker.reset();
-        session.lossBaseSeq = null;
-        session.lossHighestSeq = null;
-        session.lossReceivedCount = 0;
-        session.lastLossExpected = 0;
-        session.lastLossReceived = 0;
-        session.lastAckSeq = null;
-        app.debug(`v2 peer restart detected for ${session.key}; sequence state reset`);
+        // re-dispatched, so the data would be silently dropped). A restarted
+        // client has no dedup baseline either, with or without `resync`, so a
+        // sentinel arriving before its absolute value must not expand to a
+        // value from the previous run.
+        resetSessionBaselines(session);
+        app.debug(`v2 peer restart detected for ${session.key}; sequence and dedup state reset`);
+      } else if (resync) {
+        // Same epoch, after a bonding link switch: the packets since this
+        // session's last DATA went over the other link and were acknowledged
+        // there. The dedup cache goes too: the client restarts its baseline,
+        // and with the tracker reset a sentinel arriving before the absolute
+        // value it follows must not expand to this session's stale value.
+        resetSessionBaselines(session);
+        app.debug(`v2 resync HELLO from ${session.key}; sequence and dedup state reset`);
       }
       return { info: info as Record<string, unknown>, restarted };
     }

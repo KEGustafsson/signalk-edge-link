@@ -247,6 +247,9 @@ export class PacketBuilder {
       /** Encrypted fleet identity (protocol-v3-spec §15.2). Omitted when the
        *  client does not request fleet sharing, so HELLO bytes are unchanged. */
       fleet?: string;
+      /** Asks the server to drop its expected sequence and value-dedup cache
+       *  for this peer (sent after a bonding link switch). Omitted otherwise. */
+      resync?: boolean;
     } = {},
     options: { secretKey?: string; protocolVersion?: number } = {}
   ): Buffer {
@@ -276,6 +279,9 @@ export class PacketBuilder {
     }
     if (typeof info.fleet === "string" && info.fleet.length > 0) {
       payload.fleet = info.fleet;
+    }
+    if (info.resync === true) {
+      payload.resync = true;
     }
     return this._buildPacket(PacketType.HELLO, Buffer.from(JSON.stringify(payload)), {}, options);
   }

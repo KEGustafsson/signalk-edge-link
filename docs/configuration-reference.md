@@ -110,6 +110,8 @@ Under `reliability` on a client connection. `retransmitMinAge` must be ≤ `retr
 | `recoveryBurstIntervalMs` | number  | `200`    | 50–5000 ms     | Time between recovery bursts.                                                                                                                               |
 | `recoveryAckGapMs`        | number  | `4000`   | 500–120000 ms  | ACK silence needed before recovery bursts start.                                                                                                            |
 
+Two retransmits of one packet are at least the larger of `nakTimeout` and the smoothed RTT apart; a NAK or recovery-burst tick inside that gap does not spend one of the `maxRetransmits` attempts. ACK silence, as used by `ackIdleDrainAge`, `forceDrainAfterMs` and the HELLO re-handshake, counts from the later of the last ACK on the active link and the first DATA sent after everything before it was acknowledged (on either bonding link), so a quiet period with nothing to send is not silence. A recovery burst continues until the packets queued when it started have been acknowledged, abandoned or expired. Each DATA packet's first send completes on this host before the next one starts; this orders local sends only, and UDP can still deliver packets out of order. A DATA packet whose send fails on this host stays queued and is sent before any later DATA, which waits behind it until it is sent or leaves the retransmit queue; retransmits do not overtake a packet whose first send has not completed. With packets outstanding and ACK silence of at least `recoveryAckGapMs`, congestion control treats the interval as full loss, so the delta timer backs off during an outage.
+
 ---
 
 ## Congestion Control (Client, Advanced/v3 Only)

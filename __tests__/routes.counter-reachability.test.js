@@ -73,11 +73,12 @@ function makeResponse() {
   };
 }
 
-function callRoute(bundle, path) {
+function callRoute(bundle, path, params = {}) {
   const instanceRegistry = {
     getAll: () => [bundle],
     getFirst: () => bundle,
-    getById: () => bundle
+    getById: () => bundle,
+    get: (id) => (id === bundle.id ? bundle : undefined)
   };
   const routes = createRoutes({ debug: () => {}, error: () => {} }, instanceRegistry, {
     _currentOptions: {}
@@ -89,7 +90,7 @@ function callRoute(bundle, path) {
     throw new Error(`Route GET ${path} not found`);
   }
   const res = makeResponse();
-  route.handlers.at(-1)({ headers: {}, params: {}, query: {} }, res);
+  route.handlers.at(-1)({ headers: {}, params, query: {} }, res);
   return res.body;
 }
 
@@ -163,6 +164,32 @@ describe("metrics counter reachability", () => {
       expect(unreachable).toEqual([]);
     });
   }
+
+  // ackAgeMs is absent until the client's first metrics tick, so the sentinel
+  // sweep above (seeded counters only) cannot see it.
+  test("the client ACK diagnostics reach the JSON metrics and Prometheus", () => {
+    const bundle = makeBundle(false);
+    const { metrics } = bundle.metricsApi;
+    metrics.outOfRangeAcks = 7;
+    metrics.ackAgeMs = 1234;
+
+    for (const body of [
+      callRoute(bundle, "/metrics"),
+      callRoute(bundle, "/connections/:id/metrics", { id: "test" })
+    ]) {
+      expect(body.stats.outOfRangeAcks).toBe(7);
+      expect(body.stats.ackAgeMs).toBe(1234);
+    }
+    const text = String(callRoute(bundle, "/prometheus"));
+    expect(text).toMatch(/signalk_edge_link_out_of_range_acks_total\{[^}]*\} 7\b/);
+    expect(text).toMatch(/signalk_edge_link_ack_age_milliseconds\{[^}]*\} 1234\b/);
+  });
+
+  test("no ACK age is reported before the first measurement", () => {
+    const bundle = makeBundle(false);
+    expect(callRoute(bundle, "/metrics").stats).not.toHaveProperty("ackAgeMs");
+    expect(String(callRoute(bundle, "/prometheus"))).not.toContain("ack_age_milliseconds");
+  });
 
   test("the internal-only list stays honest", () => {
     const { metrics } = makeBundle(false).metricsApi;

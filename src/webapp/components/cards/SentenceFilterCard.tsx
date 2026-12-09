@@ -1,17 +1,27 @@
 import React, { useState, useEffect } from "react";
-import { SentenceFilterConfig } from "../../types";
+import { ConfigLoadState, SentenceFilterConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked } from "./shared";
 
 interface Props {
   connId: string;
   config: SentenceFilterConfig | null;
   onNotify: (msg: string, type: string) => void;
   onSaved: (cfg: SentenceFilterConfig) => void;
+  /** Omitted when the caller does not track loading (Save is then always enabled). */
+  loadState?: ConfigLoadState;
+  onRetryLoad?: () => void;
 }
 
-export function SentenceFilterCard({ connId, config, onNotify, onSaved }: Props) {
+export function SentenceFilterCard({
+  connId,
+  config,
+  onNotify,
+  onSaved,
+  loadState,
+  onRetryLoad
+}: Props) {
   const [filterText, setFilterText] = useState(config?.excludedSentences?.join(", ") ?? "");
   const { request, authMessage } = useApi();
 
@@ -56,6 +66,7 @@ export function SentenceFilterCard({ connId, config, onNotify, onSaved }: Props)
       title="Sentence Filter"
       subtitle="Exclude NMEA sentences from transmission (reduces bandwidth)"
     >
+      <ConfigLoadNotice file="sentence_filter.json" state={loadState} onRetry={onRetryLoad} />
       <div className="form-group">
         <label htmlFor="sentenceFilter">Excluded Sentences:</label>
         <input
@@ -68,7 +79,7 @@ export function SentenceFilterCard({ connId, config, onNotify, onSaved }: Props)
         />
         <small className="help-text">Comma-separated list of NMEA sentence types to exclude.</small>
       </div>
-      <button className="btn btn-primary" onClick={handleSave}>
+      <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Sentence Filter
       </button>
     </Card>

@@ -1,4 +1,5 @@
 import React from "react";
+import { ConfigLoadState } from "../../types";
 
 export function Card({
   title,
@@ -73,4 +74,46 @@ export function BwStat({
       <span className={`bw-value${isSuccess ? " success-text" : ""}`}>{value}</span>
     </div>
   );
+}
+
+/** True while a card's file has not loaded; saving then would write defaults over it. */
+export function saveBlocked(state?: ConfigLoadState): boolean {
+  return Boolean(state && (state.loading || state.error));
+}
+
+export function ConfigLoadNotice({
+  file,
+  state,
+  onRetry
+}: {
+  file: string;
+  state?: ConfigLoadState;
+  onRetry?: () => void;
+}) {
+  if (!state) return null;
+  if (state.error) {
+    return (
+      <div className="card-load-notice error" role="alert">
+        Could not load {file}: {state.error}. Save is disabled until it loads, so the file on the
+        server is not overwritten with defaults.{" "}
+        {onRetry && (
+          <button type="button" className="btn btn-secondary" onClick={onRetry}>
+            Retry loading
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (state.loading) {
+    return <p className="help-text">Loading {file}…</p>;
+  }
+  if (state.empty) {
+    return (
+      <div className="card-load-notice" role="status">
+        {file} is missing, empty or invalid on the server. The fields show defaults; Save writes
+        them.
+      </div>
+    );
+  }
+  return null;
 }

@@ -222,7 +222,7 @@ describe("BondingManager", () => {
       const probe = Buffer.alloc(12);
       probe.write("HBPROBE", 0, 7, "ascii");
       probe.writeUInt32BE(0, 7);
-      bm.links.primary.pendingHeartbeats.set(0, Date.now());
+      bm.links.primary.pendingHeartbeats.set(0, performance.now());
       bm.links.primary.socket.emit("message", probe, {});
       expect(bm.links.primary.heartbeatResponses).toBe(1);
     });
@@ -695,7 +695,7 @@ describe("BondingManager", () => {
       const link = bm.links.primary;
 
       // Simulate sending a heartbeat
-      link.pendingHeartbeats.set(0, Date.now() - 50); // sent 50ms ago
+      link.pendingHeartbeats.set(0, performance.now() - 50); // sent 50ms ago
 
       // Simulate response
       const response = Buffer.alloc(12);
@@ -713,7 +713,7 @@ describe("BondingManager", () => {
       const link = bm.links.primary;
 
       for (let i = 0; i < 5; i++) {
-        link.pendingHeartbeats.set(i, Date.now() - (50 + i * 10));
+        link.pendingHeartbeats.set(i, performance.now() - (50 + i * 10));
         const response = Buffer.alloc(12);
         response.write("HBPROBE", 0, 7, "ascii");
         response.writeUInt32BE(i, 7);
@@ -728,7 +728,7 @@ describe("BondingManager", () => {
       const link = bm.links.primary;
 
       for (let i = 0; i < BONDING_HEALTH_WINDOW_SIZE + 5; i++) {
-        link.pendingHeartbeats.set(i, Date.now() - 50);
+        link.pendingHeartbeats.set(i, performance.now() - 50);
         const response = Buffer.alloc(12);
         response.write("HBPROBE", 0, 7, "ascii");
         response.writeUInt32BE(i, 7);
@@ -743,7 +743,7 @@ describe("BondingManager", () => {
       const link = bm.links.primary;
       link.health.status = LinkStatus.DOWN;
 
-      link.pendingHeartbeats.set(0, Date.now() - 50);
+      link.pendingHeartbeats.set(0, performance.now() - 50);
       const response = Buffer.alloc(12);
       response.write("HBPROBE", 0, 7, "ascii");
       response.writeUInt32BE(0, 7);
@@ -1000,8 +1000,8 @@ describe("BondingManager", () => {
 
     test("stop clears pending heartbeats", async () => {
       await bm.initialize();
-      bm.links.primary.pendingHeartbeats.set(0, Date.now());
-      bm.links.backup.pendingHeartbeats.set(0, Date.now());
+      bm.links.primary.pendingHeartbeats.set(0, performance.now());
+      bm.links.backup.pendingHeartbeats.set(0, performance.now());
       bm.stop();
 
       expect(bm.links.primary.pendingHeartbeats.size).toBe(0);

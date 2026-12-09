@@ -36,6 +36,12 @@ T="X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN"
 | Plugin status `Startup failed: <error>`       | Every connection failed                 | Fix the reported cause                                                           |
 | No data flowing                               | See the commands below                  | `deltasSent` rising and `deltasReceived` at 0: firewall, routing or key mismatch |
 
+A v3 client connection reports its link in the connection status:
+
+- `Waiting for server`: no control packet from the server yet. Check that the server is running, `udpPort`, firewalls and `secretKey` on both ends.
+- `No response from server for <N>s` (unhealthy): packets are waiting for an ACK and the server has gone silent on the active link for longer than the client tolerates (how that silence is measured: [configuration-reference.md](configuration-reference.md#reliability--client-mode-advancedv3-only)). Same checks. The status shows only while packets are waiting for an ACK, so it clears once none are left, whichever link's ACK removed them. Active-link liveness, which the client's ACK-silence handling uses, is separate: an ACK on the standby link removes the packets it covers but does not refresh it. Once the status clears it shows the connection's current state, which with bonding can be the line below rather than `Connected`.
+- `Connected on one link; bonding unavailable (retrying): <error>` (unhealthy): see [bonding.md](bonding.md#configuration).
+
 A failed connection is retried on its own, with backoff from 30 s to 300 s, while the other connections keep running. The usual causes are a `udpPort` already in use or a network interface that is not up yet.
 
 ```bash

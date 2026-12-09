@@ -15,7 +15,7 @@ Signal K Edge Link is a Signal K plugin that transfers vessel deltas between Sig
 - **Project:** Signal K Edge Link.
 - **Runtime:** Node.js Signal K plugin with UDP transport and a bundled browser UI.
 - **Primary language:** TypeScript under `src/`.
-- **Tests:** Jest unit, integration, protocol, route, and React component tests under `__tests__/` and `test/`.
+- **Tests:** Jest unit, integration, protocol, route, and React component tests under `__tests__/` (integration tests in `__tests__/integration/`), plus conformance vectors under `__conformance__/`.
 - **Build outputs:** `lib/` and `public/` are generated artifacts and should not be edited directly.
 - **Planning docs:** `.planning/PROJECT.md`, `.planning/REQUIREMENTS.md`, `.planning/ROADMAP.md`, `.planning/STATE.md`, and `.planning/codebase/`.
 - **Current planning state:** Check `.planning/STATE.md` before source changes. At the time this guide was written, the previous v1 Maintenance and Hardening milestone is archived and the next milestone should begin with fresh requirements.
@@ -160,14 +160,14 @@ Use the most suitable agent type for the task. If your tool supports named agent
 **Responsibilities:**
 
 - Work in `src/webapp/` and shared schema files when needed.
-- Preserve React 16 compatibility.
+- Target React 19. The standalone dashboard bundles `react`/`react-dom` ^19 from `package.json`; the configuration panel is loaded by the Signal K admin UI through module federation and runs on the host's shared React singleton (`shared` in `webpack.config.js`, `requiredVersion: false`), which is React 19 in current signalk-server. Avoid APIs removed in React 19 (`ReactDOM.render`, string refs, `defaultProps` on function components).
 - Use the existing API helper and token behavior in `src/webapp/utils/apiFetch.ts`.
 - Keep UI labels, help text, validation, and docs consistent.
 - Test component behavior when practical.
 
 **Useful prompt:**
 
-> Act as the Web UI Agent. Implement the requested UI/configuration panel change with React 16-compatible code, existing API helper patterns, shared schema consistency, and focused component tests where behavior changes.
+> Act as the Web UI Agent. Implement the requested UI/configuration panel change with React 19 code that runs on the admin UI's shared React, existing API helper patterns, shared schema consistency, and focused component tests where behavior changes.
 
 #### Schema and Migration Agent
 
