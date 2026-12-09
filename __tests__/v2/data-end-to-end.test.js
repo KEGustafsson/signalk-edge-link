@@ -237,28 +237,62 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
     expect(typesAfter.filter((t) => t === 0x08)).toHaveLength(1);
   });
 
-  test("an abandoned gap asks the client to resend its state", async () => {
-    // Regression: when every NAK for a packet is lost, the server gives up on
-    // it and the cumulative ACK moves past it, so the client treats it as
-    // delivered. Its values are missing on the server, and a later dedup
-    // sentinel would expand to the value before them, so the server asks the
-    // client to clear its baseline and replay.
-    const { wire, client, server, serverState } = makeWiredPair();
-    for (const value of [1, 2, 3]) {
-      await client.sendDelta([sampleDelta(value)], secretKey, "127.0.0.1", 9200);
+  describe("abandoned gaps", () => {
+    // NAK rounds run on fake timers so the test does not depend on how long
+    // the process sleeps. setImmediate stays real: the request is sent once
+    // the turn of the event loop that gave up on the gap ends.
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+
+    /** Send `count` deltas, deliver only `delivered`, and run the NAK rounds
+     *  out. Returns the number of FULL_STATUS_REQUESTs the server sent. */
+    async function abandonGaps(count, delivered) {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+      const { wire, client, clientState, server, serverState } = makeWiredPair();
+      try {
+        for (let value = 1; value <= count; value++) {
+          await client.sendDelta([sampleDelta(value)], secretKey, "127.0.0.1", 9200);
+        }
+        expect(wire.length).toBe(count);
+        const requests = () =>
+          serverState.socketUdp.send.mock.calls.filter((c) => c[0][3] === 0x08).length;
+
+        // The other packets are lost, and so are the NAKs the server sends.
+        for (const i of delivered) {
+          await server.receivePacket(wire[i], secretKey, rinfo);
+        }
+        await flush();
+        expect(requests()).toBe(0);
+
+        // nakTimeout 10 ms × 5 NAK rounds, then the gap is abandoned.
+        for (let round = 0; round < 10; round++) {
+          jest.advanceTimersByTime(10);
+          await flush();
+        }
+        return requests();
+      } finally {
+        client.stop();
+        server.stop();
+        clientState.stopped = true;
+        jest.useRealTimers();
+      }
     }
-    expect(wire.length).toBe(3);
-    const requests = () =>
-      serverState.socketUdp.send.mock.calls.filter((c) => c[0][3] === 0x08).length;
 
-    // Packet 1 is lost; the NAKs the server sends for it go nowhere.
-    await server.receivePacket(wire[0], secretKey, rinfo);
-    await server.receivePacket(wire[2], secretKey, rinfo);
-    expect(requests()).toBe(0);
+    test("an abandoned gap asks the client to resend its state", async () => {
+      // Regression: when every NAK for a packet is lost, the server gives up
+      // on it and the cumulative ACK moves past it, so the client treats it
+      // as delivered. Its values are missing on the server, and a later dedup
+      // sentinel would expand to the value before them, so the server asks
+      // the client to clear its baseline and replay.
+      expect(await abandonGaps(3, [0, 2])).toBe(1);
+    });
 
-    // nakTimeout 10 ms × 5 NAK rounds, then the gap is abandoned.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(requests()).toBe(1);
+    test("one loss burst sends one request, not one per lost packet", async () => {
+      expect(await abandonGaps(12, [0, 11])).toBe(1);
+    });
   });
 
   describe("structured source references", () => {

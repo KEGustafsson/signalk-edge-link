@@ -30,14 +30,23 @@ Once a token is configured, every route requires it, including the read-only one
 
 ### HTTP error codes
 
-| Code | Meaning                                                                                                                                   |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 401  | Invalid or missing token                                                                                                                  |
-| 403  | Token required but not configured (`requireManagementApiToken: true`)                                                                     |
-| 429  | Rate limit exceeded (120 req/min/IP), or 10 wrong tokens from one source within 60 s ([security.md](security.md#management-api-security)) |
-| 503  | Plugin not started                                                                                                                        |
+| Code | Meaning                                                                                                                                  |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 401  | Invalid or missing token                                                                                                                 |
+| 403  | Token required but not configured (`requireManagementApiToken: true`)                                                                    |
+| 429  | Rate limit exceeded (120 req/min/IP), or 10 wrong tokens from one source within 60 s ([budget](#failed-token-budget-and-denial-logging)) |
+| 503  | Plugin not started                                                                                                                       |
 
 Full list: [api-reference.md](api-reference.md#conventions).
+
+### Failed-token budget and denial logging
+
+How these protect the management API is in [security.md](security.md#management-api-security). The limits:
+
+- A source that presents 10 wrong tokens within 60 s gets `429 Too many failed authentication attempts, please try again later` on every management request for the rest of that 60 s window, a correct token included. Any spelling of an IPv4-mapped address (`::ffff:192.0.2.7`, `0:0:0:0:0:ffff:c000:207`) counts as its IPv4 address. The same address resolution as the general 120 requests/min limit applies, including the `trust proxy` handling. These refusals count in the auth telemetry as reason `auth_rate_limited`.
+- Failed-auth counts are kept for at most 10,000 sources. While all 10,000 counts are within their window, every other source shares one budget of 10 wrong tokens per 60 s, and once that is spent each of them gets the same `429` until it resets. While that shared budget is within its window, those sources keep counting against it even if other counts expire.
+- A denied request is logged as `[management-api] denied request from <address> action=<action> reason=<reason>`, at most once per minute per source; the next line for that source adds how many denials it left out. Log spacing is kept for at most 10,000 sources and a source's record is never dropped within its minute; a record dropped after it, to make room, first logs `[management-api] <n> more denied from <source> since the last report` if it left denials out.
+- While all 10,000 log records are within their minute, every other source shares one line per minute, which adds how many denials from untracked sources it left out. While that shared line is within its minute, those sources stay on it even if other records expire.
 
 ---
 

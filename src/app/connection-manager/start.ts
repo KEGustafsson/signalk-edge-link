@@ -306,7 +306,12 @@ export async function start(ctx: ManagerContext, options: Record<string, unknown
   const prepared = prepareConnectionList(ctx, parsed);
   if (!prepared) return;
 
-  logLegacyProtocolUsage(ctx, prepared.connections);
+  // Only valid entries: an invalid one may hold a name that cannot be
+  // printed, and it is registered with its error below anyway.
+  logLegacyProtocolUsage(
+    ctx,
+    prepared.connections.filter((_cfg, i) => !prepared.errors[i])
+  );
   const owned = createInstances(ctx, prepared);
 
   const failures = await startAllInstances(ctx, owned, generation);

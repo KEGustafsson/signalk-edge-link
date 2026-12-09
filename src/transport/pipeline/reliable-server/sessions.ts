@@ -189,6 +189,7 @@ export function getOrCreateSession(
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
     lastSourceRefRequestAt: 0,
+    gapResyncPending: false,
     // Fleet sharing: set when a fleet HELLO is accepted
     fleet: null
   };
@@ -364,16 +365,27 @@ export async function sendFullStatusRequest(
  * baseline and replay its values (rate-limited on the client). Structured
  * sources need no help here: a reference to one this server does not hold is
  * detected and requested on its own (data-handler.ts).
+ *
+ * The sequences of one loss burst share their NAK timers, so they are given
+ * up on in the same turn of the event loop. One request, sent once that turn
+ * ends, covers all of them; a later gap gets its own.
  */
 function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
-  const secretKey = ctx.state.options?.secretKey;
-  if (!secretKey) {
+  if (session.gapResyncPending || !ctx.state.options?.secretKey) {
     return;
   }
-  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-    ctx.app.debug(
-      `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+  session.gapResyncPending = true;
+  setImmediate(() => {
+    session.gapResyncPending = false;
+    const secretKey = ctx.state.options?.secretKey;
+    if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
+      return;
+    }
+    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+      ctx.app.debug(
+        `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
   });
 }
 

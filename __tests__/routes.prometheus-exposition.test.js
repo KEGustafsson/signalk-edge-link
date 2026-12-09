@@ -33,6 +33,28 @@ function familyOf(line) {
 }
 
 describe("GET /prometheus exposition", () => {
+  // The fixture runs in open-access mode, whatever the environment sets.
+  const AUTH_ENV = [
+    "SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN",
+    "SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN"
+  ];
+  const savedEnv = {};
+  beforeEach(() => {
+    for (const name of AUTH_ENV) {
+      savedEnv[name] = process.env[name];
+      delete process.env[name];
+    }
+  });
+  afterEach(() => {
+    for (const name of AUTH_ENV) {
+      if (savedEnv[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = savedEnv[name];
+      }
+    }
+  });
+
   test("every per-instance sample carries a connection label equal to instance", async () => {
     const text = await scrape([makeBundle("boat", false), makeBundle("shore", true)]);
     const samples = text.split("\n").filter((l) => l && !l.startsWith("#"));

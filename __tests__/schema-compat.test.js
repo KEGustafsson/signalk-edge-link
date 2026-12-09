@@ -238,6 +238,9 @@ describe("port fields and bonding links match the validator", () => {
     expect(validate({ enabled: false, ...incomplete })).toBe(true);
     expect(validate(incomplete)).toBe(true);
     expect(validate({ enabled: true, ...incomplete })).toBe(false);
+    const blank = { primary: { address: " ", port: 5000 }, backup: { address: "\t", port: 5001 } };
+    expect(validate(blank)).toBe(true);
+    expect(validate({ enabled: true, ...blank })).toBe(false);
     expect(
       validate({
         enabled: true,
@@ -268,5 +271,18 @@ describe("port fields and bonding links match the validator", () => {
     expect(validator.isValid(item, connection(1), item)).toBe(true);
     expect(validateConnectionConfig(connection(3))).not.toBeNull();
     expect(validator.isValid(item, connection(3), item)).toBe(false);
+
+    const blank = (protocolVersion) => ({
+      ...connection(protocolVersion),
+      bonding: {
+        enabled: true,
+        primary: { address: " ", port: 5000 },
+        backup: { address: "10.0.0.2", port: 5001 }
+      }
+    });
+    expect(validateConnectionConfig(blank(1))).toBeNull();
+    expect(validator.isValid(item, blank(1), item)).toBe(true);
+    expect(validateConnectionConfig(blank(3))).not.toBeNull();
+    expect(validator.isValid(item, blank(3), item)).toBe(false);
   });
 });

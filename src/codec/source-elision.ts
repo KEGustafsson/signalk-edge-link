@@ -55,23 +55,48 @@ const SOURCE_REF_PATTERN = new RegExp(`^#[A-Za-z0-9_-]{${SOURCE_DIGEST_LENGTH}}$
  *  the two ends would hash different text. Such a source is always sent. */
 const ESCAPED_SURROGATE = /\\ud[89a-f][0-9a-f]{2}/i;
 
+/** Thrown from the canonicalizing replacer for a value JSON would change. */
+const NOT_EXACT = new Error("source is not exactly representable as JSON");
+
+/** Sort an object's own keys. The copy has no prototype, so an own
+ *  `__proto__` key stays a key instead of reaching the prototype setter. */
+function sortedCopy(value: object): Record<string, unknown> {
+  const sorted = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(value).sort()) {
+    sorted[key] = (value as Record<string, unknown>)[key];
+  }
+  return sorted;
+}
+
+/** JSON.stringify replacer that sorts keys and refuses values JSON would
+ *  turn into something else. An undefined, function or symbol property is
+ *  left out, as it would be in a JSON payload; in an array it would become
+ *  null, so it is refused there. */
+function canonicalReplacer(this: unknown, _key: string, value: unknown): unknown {
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw NOT_EXACT;
+  }
+  if (
+    Array.isArray(this) &&
+    (value === undefined || typeof value === "function" || typeof value === "symbol")
+  ) {
+    throw NOT_EXACT;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  return sortedCopy(value);
+}
+
 /** The canonical JSON both ends hash: JSON.stringify with object keys sorted
- *  at every level. Null when the source cannot be referenced: not JSON
- *  (BigInt, cycles), longer than SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH, or
- *  containing a lone surrogate. */
+ *  at every level. Null when the source cannot be referenced, so it is always
+ *  sent in full: JSON would not restore it exactly (BigInt, cycles, NaN,
+ *  ±Infinity, an array holding undefined), it is longer than
+ *  SOURCE_ELISION_MAX_SOURCE_JSON_LENGTH, or it contains a lone surrogate. */
 export function canonicalSourceJson(source: unknown): string | null {
   let json: string | undefined;
   try {
-    json = JSON.stringify(source, (_key, value: unknown) => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) {
-        return value;
-      }
-      const sorted: Record<string, unknown> = {};
-      for (const key of Object.keys(value).sort()) {
-        sorted[key] = (value as Record<string, unknown>)[key];
-      }
-      return sorted;
-    });
+    json = JSON.stringify(source, canonicalReplacer);
   } catch {
     return null;
   }

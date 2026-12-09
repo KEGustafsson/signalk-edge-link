@@ -805,10 +805,16 @@ const bondingEnabledCondition: SchemaFragment = {
   properties: { enabled: { const: true } },
   required: ["enabled"]
 };
+// The validator trims the address, so a blank one is missing too. A fresh
+// object per link: the plugin schema must not reference one object twice.
+const requiredBondingLink = (): SchemaFragment => ({
+  properties: { address: { pattern: "\\S" } },
+  required: ["address", "port"]
+});
 const bondingLinksRequired: SchemaFragment = {
   properties: {
-    primary: { required: ["address", "port"] },
-    backup: { required: ["address", "port"] }
+    primary: requiredBondingLink(),
+    backup: requiredBondingLink()
   }
 };
 

@@ -256,6 +256,28 @@ describe("management auth failure budget", () => {
     ]);
   });
 
+  test("a source logged on the shared line stays there after a record expires", async () => {
+    const { app, status } = setup(createRoutesWithMaxKeys(3));
+    const logged = () => app.error.mock.calls.map((c) => c[0]).filter((m) => m.includes("denied"));
+    await status("192.0.2.1");
+    now += 30_000;
+    await status("192.0.2.2");
+    await status("192.0.2.3");
+    await status("198.51.100.1");
+    expect(logged()).toHaveLength(4);
+
+    // 192.0.2.1's record is past its minute, but the shared line is not.
+    now += 31_000;
+    await status("198.51.100.1");
+    expect(logged()).toHaveLength(4);
+
+    now += 30_000;
+    await status("198.51.100.1");
+    expect(logged().slice(4)).toEqual([
+      "[management-api] denied request from 198.51.100.1 action=status.read reason=missing_token"
+    ]);
+  });
+
   test("the cleanup interval keeps a suppressed denial count until it is reported", async () => {
     jest.useFakeTimers({ doNotFake: ["Date", "nextTick", "setImmediate", "queueMicrotask"] });
     const { app, routes, status } = setup();

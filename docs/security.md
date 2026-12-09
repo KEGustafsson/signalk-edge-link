@@ -208,10 +208,12 @@ When `managementApiToken` is set, every management route requires it; with `requ
 
 Token guessing is limited and logged:
 
-- A source that presents 10 wrong tokens within 60 s gets `429 Too many failed authentication attempts, please try again later` on every management request for the rest of that 60 s window, a correct token included, so a guesser cannot tell which guess was right. A source is an IPv4 address or an IPv6 /64; an IPv4-mapped IPv6 address (`::ffff:192.0.2.7`, `0:0:0:0:0:ffff:c000:207`, or any other spelling) counts as its IPv4 address. A request with no token does not count. Failed-auth counts are kept for at most 10,000 sources, and a source's count is never dropped before its 60 s window ends, so failures from other addresses cannot reset it. While all 10,000 counts are within their window, every other source shares one budget of 10 wrong tokens per 60 s, and once that is spent each of them gets the same `429` until it resets. While that shared budget is within its window, those sources keep counting against it even if other counts expire. The same address resolution as the general 120 requests/min limit applies, including the `trust proxy` handling.
-- These refusals count in the auth telemetry as reason `auth_rate_limited`.
-- A denied request (missing or wrong token, or over the budget) is logged at error level as `[management-api] denied request from <address> action=<action> reason=<reason>`, at most once per minute per source; the next line for that source adds how many denials it left out. Log spacing is kept for at most 10,000 sources and a source's record is never dropped within its minute; a record dropped after it, to make room, first logs `[management-api] <n> more denied from <source> since the last report` if it left denials out. While all 10,000 are within their minute, every other source shares one line per minute, which adds how many denials from untracked sources it left out. The token is never logged.
+- Wrong tokens are counted per source, where a source is an IPv4 address or an IPv6 /64 and an IPv4-mapped IPv6 address counts as its IPv4 address. A source that presents too many wrong tokens in a short window is locked out of every management route, a correct token included, until the window ends, so a guesser cannot tell which guess was right. A request with no token does not count.
+- Per-source state is bounded. When it is full, a source's count is still never dropped before its window ends, so failures from other addresses cannot reset it; sources that do not fit share one fallback budget and lockout.
+- Every denied request (missing or wrong token, or locked out) is logged at error level with the source address, the action and the reason, rate-limited per source, with sources that do not fit sharing one fallback line. The token is never logged.
 - Budgets and log spacing are kept in memory and reset when the plugin stops.
+
+Limits, the exact responses and log lines, and the auth telemetry reasons are in [management-tools.md](management-tools.md#failed-token-budget-and-denial-logging).
 
 ### Dependency / supply-chain audit policy
 

@@ -174,6 +174,31 @@ describe("restoreElidedSources", () => {
     }
   });
 
+  test("a source JSON would change is always sent in full", () => {
+    const withNaN = { ...B, pgn: NaN };
+    const withHole = { ...B, path: ["a", undefined] };
+    for (const source of [withNaN, { ...B, pgn: Infinity }, withHole]) {
+      expect(canonicalSourceJson(source)).toBeNull();
+      const wire = sendAll([source, source]);
+      expect(wire[1].updates[0].source).toBe(source);
+    }
+    // A finite source is still referenced.
+    expect(isSourceRef(sendAll([B, B])[1].updates[0].source)).toBe(true);
+  });
+
+  test("an own __proto__ key is part of the digest and survives the round trip", () => {
+    const withProto = JSON.parse('{"label":"n2k-gateway","type":"NMEA2000","__proto__":{"x":1}}');
+    const plain = JSON.parse('{"label":"n2k-gateway","type":"NMEA2000"}');
+    expect(refOf(withProto)).not.toBe(refOf(plain));
+
+    const wire = sendAll([withProto, withProto]);
+    const cache = createSourceRefCache();
+    restore(cache, wire[0]);
+    const restored = restore(cache, wire[1]).delta.updates[0].source;
+    expect(Object.prototype.hasOwnProperty.call(restored, "__proto__")).toBe(true);
+    expect(restored.__proto__).toEqual({ x: 1 });
+  });
+
   test("a reference to a source that never arrived is reported, never resolved to another", () => {
     const wire = sendAll([A, B, B]);
     const cache = createSourceRefCache();

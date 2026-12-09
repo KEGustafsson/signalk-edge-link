@@ -202,6 +202,29 @@ describe("connection manager", () => {
     }
   });
 
+  test("an invalid v1 entry with an unprintable name does not stop the others", async () => {
+    const { createConnectionManager } = require("../../lib/app/connection-manager");
+    const manager = createConnectionManager({
+      app,
+      pluginId: "test",
+      setStatus: app.setPluginStatus,
+      setError: app.setPluginError
+    });
+    try {
+      await manager.start({
+        connections: [
+          { name: { toString: null }, serverType: "server", udpPort: 4594, secretKey: KEY },
+          { name: "srv", serverType: "server", udpPort: 4595, secretKey: KEY, protocolVersion: 3 }
+        ]
+      });
+
+      expect(manager.registry.get("srv").state.isHealthy).toBe(true);
+      expect(manager.registry.get("connection").state.isHealthy).toBe(false);
+    } finally {
+      manager.stop();
+    }
+  });
+
   test("a duplicate connectionId is registered invalid while the first starts", async () => {
     const { createConnectionManager } = require("../../lib/app/connection-manager");
     const manager = createConnectionManager({

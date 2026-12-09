@@ -78,6 +78,9 @@ export interface ClientSession {
   /** When this session was last asked to resend its sources because a
    *  source reference it sent was unknown (0: never). */
   lastSourceRefRequestAt: number;
+  /** A FULL_STATUS_REQUEST for abandoned gaps is queued for this turn of the
+   *  event loop, so one loss burst sends one request. */
+  gapResyncPending: boolean;
   /** Fleet sharing state while this session is accepted (protocol-v3-spec
    *  §15); null or absent otherwise. */
   fleet?: FleetSessionState | null;

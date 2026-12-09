@@ -257,10 +257,11 @@ replay those paths would stay absent until their values actually changed.
 The server also sends it, independent of those options and of the
 once-per-session limit:
 
-- each time it gives up on a missing DATA sequence after its NAK rounds. The
-  cumulative ACK then moves past that sequence, so a client whose NAKs were
-  all lost cannot tell the packet from a delivered one, and its value-dedup
-  baseline no longer matches the server's;
+- when it gives up on missing DATA sequences after their NAK rounds. The
+  cumulative ACK then moves past them, so a client whose NAKs were all lost
+  cannot tell those packets from delivered ones, and its value-dedup baseline
+  no longer matches the server's. The sequences of one loss burst are given
+  up on together and get one request; a later gap gets its own;
 - when a DATA update carries a `source` reference whose object the server
   does not hold, at most once per second per session. It is repeated while
   such references keep arriving, so a lost request is not final.

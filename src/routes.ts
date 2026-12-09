@@ -567,6 +567,32 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     return false;
   }
 
+  /** True while the shared line for untracked sources is within its
+   *  interval. Those sources stay on it until it ends, even if a record
+   *  expires meanwhile, so one that logged there cannot log again at once
+   *  through a new record. */
+  function untrackedDenialLogActive(now: number): boolean {
+    return (
+      authDenialLogOverflow !== null &&
+      now - authDenialLogOverflow.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS
+    );
+  }
+
+  function logUntrackedDenial(line: string, now: number): void {
+    const shared = authDenialLogOverflow;
+    if (shared && now - shared.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS) {
+      shared.suppressed++;
+      return;
+    }
+    authDenialLogOverflow = { lastLogged: now, suppressed: 0 };
+    app.error(
+      line +
+        (shared && shared.suppressed > 0
+          ? ` (${shared.suppressed} more denied from untracked sources since the last report)`
+          : "")
+    );
+  }
+
   function reportSuppressedDenials(suppressed: number, from: string): void {
     if (suppressed > 0 && app && typeof app.error === "function") {
       app.error(`[management-api] ${suppressed} more denied ${from} since the last report`);
@@ -646,19 +672,8 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       entry.suppressed++;
       return;
     }
-    if (!entry && !makeRoomForDenialLog(now)) {
-      const shared = authDenialLogOverflow;
-      if (shared && now - shared.lastLogged < AUTH_DENIAL_LOG_INTERVAL_MS) {
-        shared.suppressed++;
-        return;
-      }
-      authDenialLogOverflow = { lastLogged: now, suppressed: 0 };
-      app.error(
-        line +
-          (shared && shared.suppressed > 0
-            ? ` (${shared.suppressed} more denied from untracked sources since the last report)`
-            : "")
-      );
+    if (!entry && (untrackedDenialLogActive(now) || !makeRoomForDenialLog(now))) {
+      logUntrackedDenial(line, now);
       return;
     }
     const suppressed = entry ? entry.suppressed : 0;
