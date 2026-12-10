@@ -29,6 +29,10 @@ let mono;
 const realNow = Date.now;
 const UNTIL_TIMEOUT_MS = 5000;
 
+// A test makes up to two such waits. Its own timeout outlasts them, so a wait
+// that runs out fails on its assertion and not on Jest's timeout.
+jest.setTimeout(3 * UNTIL_TIMEOUT_MS);
+
 beforeEach(() => {
   mono = 100000;
   jest.spyOn(performance, "now").mockImplementation(() => mono);
