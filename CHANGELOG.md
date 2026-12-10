@@ -131,11 +131,12 @@ count conflicts for their records (see `docs/GUIDE.md`).
   send failure, and in Advanced mode after a link switch, a packet the server
   never acknowledged or a server request. Other updates carry
   `"source": "#<digest>"`: the first 12 characters of the base64url SHA-256 of
-  the object's canonical JSON. An update without a `$source`, and a few
+  the object's canonical JSON. An update without a usable `$source`, and a few
   sources that cannot be referenced, always carry the object
   (`docs/architecture-overview.md`). An Advanced (v3) server resolves the
   reference to the exact object it received; an unknown reference is counted
-  in `unknownSourceRefs` and makes the server ask for the objects again. A
+  in `unknownSourceRefs` and makes the server ask for the objects again, at a
+  rate limited per session. A
   Basic (v1) server dispatches by `$source` and drops the reference, as it
   drops the object. In MessagePack a reference takes 21 bytes in place of the
   object.
