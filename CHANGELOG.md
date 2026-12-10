@@ -129,12 +129,13 @@ count conflicts for their records (see `docs/GUIDE.md`).
   each `source` object in full when the server may need it, and otherwise a
   short content-addressed reference, `"source": "#<digest>"`. An update without
   a usable `$source`, and a few sources that cannot be referenced, always carry
-  the object. An Advanced (v3) server resolves each reference to the exact
-  object it received, counts unknown ones in `unknownSourceRefs` and asks the
-  client for its objects again, at a rate limited per session. A Basic (v1)
-  server dispatches by `$source` and drops the reference, as it drops the
-  object. When the object is sent and how references are formed:
-  `docs/architecture-overview.md` (Source elision).
+  the object. An Advanced (v3) server replaces a reference with the exact object
+  it received; an update whose reference it does not hold is still dispatched,
+  without a `source`, kept out of the source registry and counted in
+  `unknownSourceRefs`, and the server asks the client for its objects again, at
+  a rate limited per session. A Basic (v1) server dispatches by `$source` and
+  drops the reference, as it drops the object. When the object is sent and how
+  references are formed: `docs/architecture-overview.md` (Source elision).
 - **New optional protocol fields**, all documented in `docs/protocol-v3-spec.md`:
   - HELLO `resync` and `pathDictionary`;
   - ACK `ackDelayMs`;
