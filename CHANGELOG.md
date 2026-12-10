@@ -125,21 +125,16 @@ count conflicts for their records (see `docs/GUIDE.md`).
 - **Packet capture** records direction and peer in a 20-byte pseudo-header,
   plus retransmits and inbound control packets. `POST /capture/clear` empties
   the buffer.
-- **A repeated structured `source` is sent as a reference.** Per context and
-  `$source`, the client sends the `source` object when it is new or changed,
-  on the first update at least 60 s after it last sent it, after a replay or a
-  send failure, and in Advanced mode after a link switch, a packet the server
-  never acknowledged or a server request. Other updates carry
-  `"source": "#<digest>"`: the first 12 characters of the base64url SHA-256 of
-  the object's canonical JSON. An update without a usable `$source`, and a few
-  sources that cannot be referenced, always carry the object
-  (`docs/architecture-overview.md`). An Advanced (v3) server resolves the
-  reference to the exact object it received; an unknown reference is counted
-  in `unknownSourceRefs` and makes the server ask for the objects again, at a
-  rate limited per session. A
-  Basic (v1) server dispatches by `$source` and drops the reference, as it
-  drops the object. In MessagePack a reference takes 21 bytes in place of the
-  object.
+- **A repeated structured `source` is sent as a reference.** The client sends
+  each `source` object in full when the server may need it, and otherwise a
+  short content-addressed reference, `"source": "#<digest>"`. An update without
+  a usable `$source`, and a few sources that cannot be referenced, always carry
+  the object. An Advanced (v3) server resolves each reference to the exact
+  object it received, counts unknown ones in `unknownSourceRefs` and asks the
+  client for its objects again, at a rate limited per session. A Basic (v1)
+  server dispatches by `$source` and drops the reference, as it drops the
+  object. When the object is sent and how references are formed:
+  `docs/architecture-overview.md` (Source elision).
 - **New optional protocol fields**, all documented in `docs/protocol-v3-spec.md`:
   - HELLO `resync` and `pathDictionary`;
   - ACK `ackDelayMs`;
