@@ -52,7 +52,7 @@ Client, in order:
 7. AES-256-GCM encryption: `[12-byte IV][ciphertext][16-byte tag]`.
 8. Advanced (v3): 15-byte header, copy kept in the retransmit queue (default 5000 entries), then UDP send.
 
-Server: an Advanced (v3) server authenticates and rate-limits each packet; every server then decrypts and decompresses it; an Advanced server tracks its sequence, asks for gaps and acknowledges it; finally the server decodes the deltas, restores their sources (Advanced) and writes them into its local tree. The exact order, with each step's checks, limits and what it drops: [Server inbound (v3)](architecture-overview.md#server-inbound-v3).
+Server, for each DATA packet: an Advanced (v3) server checks its header and applies the rate limit; every server then decrypts and decompresses it; an Advanced server tracks its sequence, asks for gaps and acknowledges it; finally the server decodes the deltas, restores their sources (Advanced) and writes them into its local tree. Control and METADATA packets are handled separately. The exact order, with each step's checks, limits and what it drops: [Server inbound (v3)](architecture-overview.md#server-inbound-v3).
 
 Diagrams and module responsibilities: [architecture-overview.md](architecture-overview.md). Wire format: [protocol-v3-spec.md](protocol-v3-spec.md).
 
