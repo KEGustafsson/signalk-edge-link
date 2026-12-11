@@ -1,6 +1,6 @@
 # Signal K Edge Link — Setup and Operations Guide
 
-How to install the plugin, set up each topology, and run it day to day. This guide matches release 4.4.0 (current: 4.4.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
+How to install the plugin, set up each topology, and run it day to day. This guide matches release 4.5.0 (current: 4.5.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
 
 ![Data Connector Concept](assets/dataconnectorconcept.jpg)
 
@@ -52,15 +52,7 @@ Client, in order:
 7. AES-256-GCM encryption: `[12-byte IV][ciphertext][16-byte tag]`.
 8. Advanced (v3): 15-byte header, copy kept in the retransmit queue (default 5000 entries), then UDP send.
 
-Server, in order:
-
-1. Advanced (v3): rate limit of 200 DATA packets per second per client, at most 5 sessions per source IP.
-2. Advanced (v3): header check (magic `SK`, version, CRC16, HMAC tag); mismatches are dropped.
-3. AES-256-GCM decrypt; a failed tag is counted as an encryption error.
-4. Brotli decompress, capped at 10 MB of output.
-5. Path dictionary decode, deserialize.
-6. Advanced (v3): sequence tracking, NAK for gaps, cumulative ACK every `ackInterval` (default 100 ms).
-7. Source normalization, then `app.handleMessage` into the local tree.
+Server, for each data packet (a DATA packet in Advanced mode, the whole datagram in Basic mode): an Advanced (v3) server checks its header and applies the rate limit; every server then decrypts and decompresses it; an Advanced server tracks its sequence, asks for gaps and acknowledges it; finally the server decodes the deltas, restores `source` references (Advanced) and writes them into its local tree. In Advanced mode, control and METADATA packets are handled separately. The exact order, with each step's checks, limits and what it drops: [Server inbound (v3)](architecture-overview.md#server-inbound-v3).
 
 Diagrams and module responsibilities: [architecture-overview.md](architecture-overview.md). Wire format: [protocol-v3-spec.md](protocol-v3-spec.md).
 
@@ -210,14 +202,15 @@ Several clients send to one shore server connection. All of them use that connec
   [Vessel C] ──┘
 ```
 
-- A server connection holds up to 100 client sessions (`MAX_CLIENT_SESSIONS` in `src/foundation/constants.ts`), at most 5 per source IP, and accepts at most 200 DATA packets per second per client.
+- An Advanced (v3) server connection caps its client sessions, in total and per source IP, and rate-limits each session's DATA and METADATA ([limits](architecture-overview.md#server-inbound-v3)).
 - To give vessels different keys, add one server connection per key, each on its own port.
 
-The server keeps a registry of every data source seen across its clients, from normal DATA ingest (`update.source` / `$source`; it does not need metadata streaming). The full registry is `GET /sources`; merge counters are under `sourceReplication.metrics` in `GET /metrics`. Record fields: [metrics.md](metrics.md). Registry rules not documented elsewhere:
+An Advanced (v3) server keeps a registry of the data sources seen across its clients, from normal DATA ingest (`update.source` / `$source`; it does not need metadata streaming). The full registry is `GET /sources`; merge counters are under `sourceReplication.metrics` in `GET /metrics`. Record fields: [metrics.md](metrics.md). Registry rules:
 
 - Key: `source-ref:<$source>` when `$source` is present, otherwise `source-identity:<sha256>` of the canonical identity (`identity.type`, `label`, `src`, `instance`, `pgn`, `deviceId`). Source fields are kept as the client sent them, including legacy `$source` values.
 - Merge: field by field; an empty or undefined incoming field never clears a stored value; conflicts go to the latest update timestamp (current time when there is none). A merge that changes nothing has an unchanged `mergeHash` and is counted in `noops`.
-- Clients send an update's `source` object only when it is new or changed, about once a minute, and after a replay or a send failure; other updates carry a short reference to it, and the server restores the exact object the reference names. When the server does not hold it (the packet that carried it was lost, the server restarted, or it was evicted), the update is left out of the registry, counted in `unknownSourceRefs`, and the server asks the client to send its `source` objects again; the record is never updated from a `source` other than the one the client sent. A client older than this release sends `source` on every update; a server older than this release switches the record's label to `legacy:<$source>` on an update with a reference, counting a conflict, until the next update that carries the object. Dispatch into the Signal K tree uses `$source` on every version and is not affected. Limits and the exact rules: [Source elision](architecture-overview.md#source-elision).
+- Clients send a `source` object in full when the server may need it (when it is new or changed, on the first update after an interval has passed since it was last sent, and after events that may have lost it), and otherwise a short reference to it. An update without a usable `$source`, and the few sources that cannot be referenced, always carry the object. The server replaces a reference with the exact object it names when it holds that object. An update whose reference it does not hold is still dispatched, but left out of the registry and counted in `unknownSourceRefs`, and the server asks that client, at a rate limited per session, to send its `source` objects again. When the full object is sent, and the limits: [Source elision](architecture-overview.md#source-elision).
+- A client before 4.5.0 sends `source` on every update. A server before 4.5.0 cannot resolve references: it merges an update with a reference as one whose label is `legacy:<$source>` and type is `legacy`. When the stored label and type came from a `source` object, such an update counts conflicts and, by the registry's merge rule, replaces them if it is not older than the record; a later update that carries the object switches them back the same way. Dispatch into the Signal K tree uses `$source` on every version and is not affected.
 - Each record keeps `raw.source` and `raw.$source`. Responses also carry legacy lookups `legacy.byLabel[label]` and `legacy.bySourceRef[$source]`, each mapping to the canonical key.
 
 **Check:** `GET /status` lists the server instance as healthy; `GET /sources` grows as vessels report. To have the vessels see each other, see [Fleet Sharing](#13-topology-fleet-sharing).
@@ -394,6 +387,8 @@ Upgrade the plugin from the App Store, or with `git pull && npm install && npm r
 | `fleetSharing`                             | 4.4.0 or later, every node     |
 
 Enable `epochBoundAuth` only after both ends of a hop are upgraded; an older peer computes the tag without the epoch, so every packet is dropped.
+
+A 4.5.0 client sends a repeated `source` object as a reference. An Advanced server before 4.5.0 still dispatches that data, but its source registry can show `legacy:<$source>` labels and count conflicts for those records ([§10](#10-topology-many-vessels-to-one-server)), so if both ends cannot be upgraded together, upgrade the server first.
 
 **Switching a link from Basic to Advanced:**
 

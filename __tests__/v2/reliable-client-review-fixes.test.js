@@ -24,6 +24,15 @@ const FIRST_SEQ = 100;
 
 let mono;
 
+// The real clock, taken before Jest fakes Date, for waits on work the test
+// does not drive (Brotli runs on the thread pool).
+const realNow = Date.now;
+const UNTIL_TIMEOUT_MS = 5000;
+
+// A test makes up to two such waits. Its own timeout outlasts them, so a wait
+// that runs out fails on its assertion and not on Jest's timeout.
+jest.setTimeout(3 * UNTIL_TIMEOUT_MS);
+
 beforeEach(() => {
   mono = 100000;
   jest.spyOn(performance, "now").mockImplementation(() => mono);
@@ -587,8 +596,11 @@ function deferNextSend(state) {
   return held;
 }
 
+/** Wait, on the real clock, for work the test does not drive: a count of
+ *  event-loop turns passes before a loaded machine finishes compressing. */
 async function until(predicate) {
-  for (let i = 0; i < 500 && !predicate(); i++) {
+  const deadline = realNow() + UNTIL_TIMEOUT_MS;
+  while (!predicate() && realNow() < deadline) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   expect(predicate()).toBe(true);
@@ -867,10 +879,7 @@ describe("outbound traffic counters for retransmitted DATA", () => {
       finishFirst = () => realSend(buf, port, addr, cb);
     });
     const firstSend = sendDeltas(pipeline, 1);
-    for (let i = 0; i < 500 && !finishFirst; i++) {
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    expect(finishFirst).toEqual(expect.any(Function));
+    await until(() => typeof finishFirst === "function");
 
     await deliver(pipeline, nak([FIRST_SEQ]));
     expect(metrics.bandwidth.packetsOut).toBe(1);

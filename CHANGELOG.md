@@ -2,11 +2,14 @@
 
 All notable changes to signalk-edge-link are documented here.
 
-## [Unreleased]
+## [4.5.0] - 2026-12-09
 
 Fixes from a full code review of 4.4.0. The wire format stays compatible with
 4.4.0 and 4.3.0 peers: every new packet field is optional and ignored by older
-versions, which keep working without it.
+versions, which keep working without it. One difference is visible on an older
+Advanced (v3) server: it still dispatches updates whose `source` is a reference
+by `$source`, but its source registry can show `legacy:<$source>` labels and
+count conflicts for their records (see `docs/GUIDE.md`).
 
 ### Fixed — data delivery
 
@@ -122,9 +125,17 @@ versions, which keep working without it.
 - **Packet capture** records direction and peer in a 20-byte pseudo-header,
   plus retransmits and inbound control packets. `POST /capture/clear` empties
   the buffer.
-- **The structured `source` is sent once per vessel and `$source`**, then again
-  on change, every 60 s and after a reset. With the path dictionary on, an
-  NMEA 2000 delta goes from 199 to 144 bytes in MessagePack.
+- **A repeated structured `source` is sent as a reference.** The client sends
+  each `source` object in full when the server may need it, and otherwise a
+  short content-addressed reference, `"source": "#<digest>"`. An update without
+  a usable `$source`, and a few sources that cannot be referenced, always carry
+  the object. An Advanced (v3) server replaces a reference with the exact object
+  it received; an update whose reference it does not hold is still dispatched,
+  without a `source`, kept out of the source registry and counted in
+  `unknownSourceRefs`, and the server asks the client for its objects again, at
+  a rate limited per session. A Basic (v1) server dispatches by `$source` and
+  drops the reference, as it drops the object. When the object is sent and how
+  references are formed: `docs/architecture-overview.md` (Source elision).
 - **New optional protocol fields**, all documented in `docs/protocol-v3-spec.md`:
   - HELLO `resync` and `pathDictionary`;
   - ACK `ackDelayMs`;

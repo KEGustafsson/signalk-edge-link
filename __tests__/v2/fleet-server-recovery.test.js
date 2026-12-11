@@ -15,6 +15,7 @@ const {
 } = require("../../lib/transport/pipeline/reliable-server/fleet-sender");
 const {
   handleFleetAck,
+  handleFleetNak,
   retransmitStale
 } = require("../../lib/transport/pipeline/reliable-server/fleet-recovery");
 const fleetPayload = require("../../lib/codec/fleet-payload");
@@ -399,6 +400,86 @@ describe("I7: selective FLEET_ACK", () => {
       address: "10.0.0.1",
       port: 1000
     });
+    session.fleet.tokens = 1e6;
+    ctx.sent.length = 0;
+    await retransmitStale(ctx, session, Date.now() + 5000);
+    expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
+  });
+
+  test("a packet an ACK reports received while its NAK batch is sending is not resent", async () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    const queue = session.fleet.retransmitQueue;
+    for (let seq = 0; seq < 4; seq++) {
+      queue.add(seq, Buffer.from([seq]));
+    }
+    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+    const from = { address: "10.0.0.1", port: 1000 };
+    // The client receives 3 while the server resends 1 from the NAK [1, 3];
+    // its ACK (cumulative 0, 3 received) is handled during that send.
+    const ack = ctx.packetParser.parseHeader(
+      builder.buildFleetAckPacket(session.fleet.stream, 0, { received: 1 << 2 }),
+      { secretKey: SECRET }
+    );
+    const socket = ctx.state.socketUdp;
+    const send = socket.send.getMockImplementation();
+    socket.send.mockImplementation((pkt, port, address, cb) => {
+      handleFleetAck(ctx, ack, from);
+      send(pkt, port, address, cb);
+    });
+    session.fleet.tokens = 1e6;
+    ctx.sent.length = 0;
+    const nak = builder.buildFleetNakPacket(session.fleet.stream, [1, 3]);
+    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak, { secretKey: SECRET }), from);
+    expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
+  });
+
+  test("a delayed NAK for a packet the latest ACK reports received is ignored", async () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    const queue = session.fleet.retransmitQueue;
+    for (let seq = 0; seq < 4; seq++) {
+      queue.add(seq, Buffer.from([seq]));
+    }
+    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+    const from = { address: "10.0.0.1", port: 1000 };
+    // Cumulative 0; 2 and 3 received.
+    const ack = builder.buildFleetAckPacket(session.fleet.stream, 0, {
+      received: (1 << 1) | (1 << 2)
+    });
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), from);
+    session.fleet.tokens = 1e6;
+    ctx.sent.length = 0;
+    // A NAK the client sent for 2 and 3 before they arrived.
+    const nak = builder.buildFleetNakPacket(session.fleet.stream, [2, 3]);
+    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak, { secretKey: SECRET }), from);
+    expect(ctx.sent).toEqual([]);
+    expect(ctx.metrics.fleet?.rateBackoffs ?? 0).toBe(0);
+    expect(session.fleet.rateFactor).toBe(1);
+    // Sequence 1 is still missing: a NAK for it is answered and counted.
+    const nak1 = builder.buildFleetNakPacket(session.fleet.stream, [1, 2]);
+    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak1, { secretKey: SECRET }), from);
+    expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
+    expect(ctx.metrics.fleet.rateBackoffs).toBe(1);
+  });
+
+  test("a reordered ACK with the same cumulative sequence does not drop reported packets", async () => {
+    const ctx = makeCtx();
+    const session = addMember(ctx, 1000, MEMBER);
+    const queue = session.fleet.retransmitQueue;
+    for (let seq = 0; seq < 4; seq++) {
+      queue.add(seq, Buffer.from([seq]));
+    }
+    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+    const from = { address: "10.0.0.1", port: 1000 };
+    const ackWith = (received) =>
+      ctx.packetParser.parseHeader(
+        builder.buildFleetAckPacket(session.fleet.stream, 0, { received }),
+        { secretKey: SECRET }
+      );
+    // The newer ACK (2 and 3 received) overtakes the older one (only 2).
+    handleFleetAck(ctx, ackWith((1 << 1) | (1 << 2)), from);
+    handleFleetAck(ctx, ackWith(1 << 1), from);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
     await retransmitStale(ctx, session, Date.now() + 5000);
