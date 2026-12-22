@@ -49,8 +49,8 @@ describe("CongestionControlCard", () => {
 
   test("RTT and loss read N/A before the first ACK, not 0 ms / 0.0%", () => {
     render(<CongestionControlCard data={cong({ avgRTT: 0, avgLoss: 0 })} />);
-    expect(screen.getByText("Avg RTT:").nextSibling).toHaveTextContent("N/A");
-    expect(screen.getByText("Avg Packet Loss:").nextSibling).toHaveTextContent("N/A");
+    expect(screen.getByText("Avg RTT").nextSibling).toHaveTextContent("N/A");
+    expect(screen.getByText("Avg Packet Loss").nextSibling).toHaveTextContent("N/A");
     expect(screen.queryByText("0 ms")).not.toBeInTheDocument();
     expect(screen.queryByText("0.0%")).not.toBeInTheDocument();
   });
@@ -65,7 +65,7 @@ describe("CongestionControlCard", () => {
     render(
       <CongestionControlCard data={cong({ targetRTT: undefined, minDeltaTimer: undefined })} />
     );
-    expect(screen.getByText("Target RTT:").nextSibling).toHaveTextContent("N/A");
-    expect(screen.getByText("Min Delta Timer:").nextSibling).toHaveTextContent("N/A");
+    expect(screen.getByText("Target RTT").nextSibling).toHaveTextContent("N/A");
+    expect(screen.getByText("Min Delta Timer").nextSibling).toHaveTextContent("N/A");
   });
 });

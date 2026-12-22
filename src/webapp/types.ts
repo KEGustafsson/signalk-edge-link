@@ -1,9 +1,24 @@
+import type { LinkHealth } from "../shared/link-health";
+
 export interface ConnectionInfo {
   id: string;
   name?: string;
   type: "server" | "client";
+  port?: number;
+  /** Clients only: where the connection sends to. */
+  address?: string;
+  protocolVersion?: number;
   healthy?: boolean;
   readyToSend?: boolean;
+  /** Absent only for the placeholder used when the connection list cannot load. */
+  health?: LinkHealth;
+}
+
+/** A sender a server has a session with (GET /connections/:id/metrics `peers`). */
+export interface LinkPeer {
+  name: string | null;
+  lastSeenMs: number;
+  rtt?: number;
 }
 
 export interface BandwidthData {
@@ -17,6 +32,8 @@ export interface BandwidthData {
   bytesInRawFormatted?: string;
   packetsOut: number;
   packetsIn: number;
+  rateOut?: number;
+  rateIn?: number;
   rateOutFormatted: string;
   rateInFormatted: string;
   compressionRatio: number;
@@ -76,7 +93,9 @@ export interface MetricsData {
     readyToSend: boolean;
     deltasBuffered?: number;
   };
-  uptime: { formatted: string };
+  uptime: { formatted: string; milliseconds?: number };
+  health?: LinkHealth;
+  peers?: LinkPeer[];
   bandwidth?: BandwidthData;
   networkQuality?: NetworkQualityData;
   pathStats?: Array<{

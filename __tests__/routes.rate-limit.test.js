@@ -40,6 +40,7 @@ function makeBundle() {
         duplicatePackets: 0,
         errorCounts: { general: 0, subscription: 0, udpSend: 0 },
         recentErrors: [],
+        pathStats: new Map(),
         bandwidth: {
           packetsOut: 0,
           packetsIn: 0,

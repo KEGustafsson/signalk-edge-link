@@ -1,0 +1,82 @@
+/*
+ * Colours and type for every Edge Link screen. Set on the class, not on :root,
+ * so the configuration panel can use them inside the Signal K admin page
+ * without changing it. `data-theme` forces a theme; without it the device
+ * decides.
+ */
+.edge-link {
+  color-scheme: light;
+  --el-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --el-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --el-bg: #f2f5f7;
+  --el-surface: #ffffff;
+  --el-sunken: #f5f8f9;
+  --el-line: #d5dee4;
+  --el-control-line: #8496a2;
+  --el-ink: #14232d;
+  --el-ink-soft: #4a5c68;
+  --el-accent: #0b5394;
+  --el-accent-hover: #083f71;
+  --el-on-accent: #ffffff;
+  --el-data: #1f6fb2;
+
+  --el-ok: #17713f;
+  --el-ok-bg: #e6f4eb;
+  --el-idle: #4b5d69;
+  --el-idle-bg: #e9eef1;
+  --el-attention: #855300;
+  --el-attention-bg: #fdf1d8;
+  --el-down: #ad2118;
+  --el-down-bg: #fce9e7;
+}
+
+.edge-link[data-theme="night"] {
+  color-scheme: dark;
+  --el-bg: #0b1319;
+  --el-surface: #141f27;
+  --el-sunken: #1a2730;
+  --el-line: #2a3a45;
+  --el-control-line: #67798a;
+  --el-ink: #d9e3e9;
+  --el-ink-soft: #9caebb;
+  --el-accent: #74b3e8;
+  --el-accent-hover: #97c7ef;
+  --el-on-accent: #07131c;
+  --el-data: #4a9ade;
+
+  --el-ok: #62cd90;
+  --el-ok-bg: #12291d;
+  --el-idle: #a5b6c2;
+  --el-idle-bg: #1e2c36;
+  --el-attention: #ecb955;
+  --el-attention-bg: #2d2411;
+  --el-down: #ff9086;
+  --el-down-bg: #351a18;
+}
+
+@media (prefers-color-scheme: dark) {
+  .edge-link:not([data-theme]) {
+    color-scheme: dark;
+    --el-bg: #0b1319;
+    --el-surface: #141f27;
+    --el-sunken: #1a2730;
+    --el-line: #2a3a45;
+    --el-control-line: #67798a;
+    --el-ink: #d9e3e9;
+    --el-ink-soft: #9caebb;
+    --el-accent: #74b3e8;
+    --el-accent-hover: #97c7ef;
+    --el-on-accent: #07131c;
+    --el-data: #4a9ade;
+
+    --el-ok: #62cd90;
+    --el-ok-bg: #12291d;
+    --el-idle: #a5b6c2;
+    --el-idle-bg: #1e2c36;
+    --el-attention: #ecb955;
+    --el-attention-bg: #2d2411;
+    --el-down: #ff9086;
+    --el-down-bg: #351a18;
+  }
+}

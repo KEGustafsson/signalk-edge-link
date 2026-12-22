@@ -32,6 +32,7 @@ import type {
   Router,
   ManagementAuthSnapshot
 } from "./routes/types";
+import { buildLinkHealth, listLinkPeers } from "./routes/link-health";
 
 type ManagementAuthDecision = "allowed" | "denied";
 type ManagementAuthReason =
@@ -1028,6 +1029,8 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     }));
 
     const metricsData: Record<string, unknown> = {
+      health: buildLinkHealth(bundle, getEffectiveNetworkQuality(state, metrics)),
+      peers: listLinkPeers(state),
       uptime: {
         milliseconds: uptime,
         seconds: uptimeSeconds,

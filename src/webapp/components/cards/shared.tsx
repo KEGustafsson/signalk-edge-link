@@ -51,7 +51,7 @@ export function StatItem({
 }) {
   return (
     <div className={`stat-item${hasError ? " error" : ""}`}>
-      <span className="stat-label">{label}:</span>
+      <span className="stat-label">{label}</span>
       <span className="stat-value">{value}</span>
     </div>
   );
@@ -70,7 +70,7 @@ export function BwStat({
 }) {
   return (
     <div className={`bw-stat${isHighlight ? " highlight" : ""}`}>
-      <span className="bw-label">{label}:</span>
+      <span className="bw-label">{label}</span>
       <span className={`bw-value${isSuccess ? " success-text" : ""}`}>{value}</span>
     </div>
   );

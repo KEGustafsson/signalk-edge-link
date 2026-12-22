@@ -10,6 +10,7 @@
  */
 
 import { METRICS_PUBLISH_INTERVAL } from "../../../foundation/constants";
+import type { ClientLinkStatus } from "../../../foundation/types";
 import type { ClientContext } from "./context";
 import { ackWaitMs, calculatePacketLoss, pruneRetransmitQueue } from "./reliability";
 import { maybeRehandshake, sendHello } from "./lifecycle";
@@ -195,24 +196,28 @@ function feedCongestionWithoutAck(ctx: ClientContext, ackWait: number): void {
 }
 
 /** Client link status from the handshake, ACK wait and bonding state. */
-function linkStatus(ctx: ClientContext, ackWait: number): { message: string; healthy: boolean } {
+function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { healthy: boolean } {
   const { mut, retransmitQueue } = ctx;
   if (retransmitQueue.getSize() > 0 && ackWait >= NO_RESPONSE_STATUS_MS) {
     return {
+      // A server that never answered needs its address, port and key checked;
+      // one that answered before needs its connection checked.
+      state: mut.serverConfirmed ? "silent" : "unanswered",
       message: `No response from server for ${Math.round(ackWait / 1000)}s`,
       healthy: false
     };
   }
   if (!mut.serverConfirmed) {
-    return { message: "Waiting for server", healthy: true };
+    return { state: "unanswered", message: "Waiting for server", healthy: true };
   }
   if (mut.bondingError !== null) {
     return {
+      state: "partial",
       message: `Connected on one link; bonding unavailable (retrying): ${mut.bondingError}`,
       healthy: false
     };
   }
-  return { message: "Connected", healthy: true };
+  return { state: "connected", message: "Connected", healthy: true };
 }
 
 /**
@@ -225,6 +230,8 @@ function linkStatus(ctx: ClientContext, ackWait: number): { message: string; hea
  */
 function publishLinkStatus(ctx: ClientContext, ackWait: number): void {
   const { state, mut } = ctx;
+  const { state: link, message, healthy } = linkStatus(ctx, ackWait);
+  ctx.metricsApi.metrics.linkStatus = { state: link, message };
   if (state.stopped || state.socketRecoveryInProgress) {
     return;
   }
@@ -232,7 +239,6 @@ function publishLinkStatus(ctx: ClientContext, ackWait: number): void {
   if (state.isHealthy === false && shown !== mut.lastStatus) {
     return;
   }
-  const { message, healthy } = linkStatus(ctx, ackWait);
   if (shown === message) {
     return;
   }

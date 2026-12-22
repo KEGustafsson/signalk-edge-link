@@ -63,13 +63,13 @@ describe("BondingCard", () => {
     } as unknown as BondingData;
     const { container } = render(<BondingCard data={data} onFailover={() => {}} />);
     const backup = container.querySelectorAll(".bonding-link")[1];
-    expect(backup).toHaveTextContent("RTT:N/A");
-    expect(backup).toHaveTextContent("Packet Loss:N/A");
+    expect(backup).toHaveTextContent("RTTN/A");
+    expect(backup).toHaveTextContent("Packet LossN/A");
     const unknownBadge = screen.getByText("UNKNOWN");
     expect(unknownBadge).not.toHaveClass("success");
     const primary = container.querySelectorAll(".bonding-link")[0];
-    expect(primary).toHaveTextContent("RTT:35 ms");
-    expect(primary).toHaveTextContent("Packet Loss:0.0%");
+    expect(primary).toHaveTextContent("RTT35 ms");
+    expect(primary).toHaveTextContent("Packet Loss0.0%");
   });
 
   test("Force Failover is disabled while a failover is pending", () => {

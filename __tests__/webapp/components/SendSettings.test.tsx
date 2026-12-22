@@ -3,7 +3,7 @@
  */
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { ClientDashboard } from "../../../src/webapp/components/ClientDashboard";
+import { SendSettings } from "../../../src/webapp/components/SendSettings";
 
 jest.mock("../../../src/webapp/utils/apiFetch", () => ({
   apiFetch: jest.fn(),
@@ -23,31 +23,21 @@ function jsonResponse(status: number, body: unknown) {
   return res;
 }
 
-function renderDashboard(onNotify = jest.fn()) {
-  render(
-    <ClientDashboard
-      connId="c1"
-      metrics={null}
-      pluginConfig={null}
-      pluginSchema={null}
-      activeConnectionIndex={0}
-      onNotify={onNotify}
-      onPluginConfigSaved={jest.fn()}
-    />
-  );
+function renderSettings(onNotify = jest.fn()) {
+  render(<SendSettings connId="c1" onNotify={onNotify} />);
   return onNotify;
 }
 
 const SAVE_LABELS = ["Save Delta Timer", "Save Subscription", "Save Sentence Filter"];
 
-describe("ClientDashboard config file loading", () => {
+describe("SendSettings config file loading", () => {
   beforeEach(() => jest.clearAllMocks());
 
   test("a failed GET shows the error and keeps Save disabled", async () => {
     (apiFetch as jest.Mock).mockImplementation(() =>
       Promise.resolve(jsonResponse(429, { error: "Too many requests" }))
     );
-    const onNotify = renderDashboard();
+    const onNotify = renderSettings();
 
     await waitFor(() =>
       expect(screen.getByText(/Could not load delta_timer\.json: Too many requests/)).toBeVisible()
@@ -70,7 +60,7 @@ describe("ClientDashboard config file loading", () => {
 
   test("an empty {} file is flagged and Save stays available", async () => {
     (apiFetch as jest.Mock).mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
-    renderDashboard();
+    renderSettings();
 
     await waitFor(() =>
       expect(screen.getByText(/delta_timer\.json is missing, empty or invalid/)).toBeVisible()
@@ -92,7 +82,7 @@ describe("ClientDashboard config file loading", () => {
       }
       return Promise.resolve(jsonResponse(200, { excludedSentences: [] }));
     });
-    renderDashboard();
+    renderSettings();
     await waitFor(() => expect(screen.getAllByText("Retry loading")).toHaveLength(3));
 
     fail = false;
@@ -123,7 +113,7 @@ describe("ClientDashboard config file loading", () => {
           : jsonResponse(200, { excludedSentences: ["GSV"] })
       );
     });
-    renderDashboard();
+    renderSettings();
     const timer = (await screen.findByLabelText("Delta Timer (ms):")) as HTMLInputElement;
     await waitFor(() => expect(timer.value).toBe("1000"));
     await screen.findByText("Retry loading");
@@ -152,67 +142,10 @@ describe("ClientDashboard config file loading", () => {
       }
       return Promise.resolve(jsonResponse(200, { excludedSentences: [] }));
     });
-    renderDashboard();
+    renderSettings();
 
     expect(await screen.findByDisplayValue("navigation.position")).toBeInTheDocument();
     expect((screen.getByLabelText("Context:") as HTMLInputElement).value).toBe("*");
     expect(screen.queryByText(/subscription\.json is missing, empty or invalid/)).toBeNull();
-  });
-});
-
-describe("ClientDashboard failover", () => {
-  test("a double click sends one failover request and disables the button meanwhile", async () => {
-    let releaseFailover: () => void = () => {};
-    const posts: string[] = [];
-    (apiFetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) => {
-      if (init?.method === "POST") {
-        posts.push(url);
-        return new Promise((resolve) => {
-          releaseFailover = () => resolve(jsonResponse(200, { activeLink: "backup" }));
-        });
-      }
-      if (url.endsWith("/bonding")) {
-        return Promise.resolve(
-          jsonResponse(200, {
-            enabled: true,
-            mode: "main-backup",
-            activeLink: "primary",
-            links: { primary: { status: "active" }, backup: { status: "standby" } }
-          })
-        );
-      }
-      return Promise.resolve(jsonResponse(200, {}));
-    });
-    render(
-      <ClientDashboard
-        connId="c1"
-        metrics={
-          {
-            mode: "client",
-            protocolVersion: 3,
-            stats: { deltasSent: 0 },
-            status: {},
-            uptime: { formatted: "" }
-          } as never
-        }
-        pluginConfig={null}
-        pluginSchema={null}
-        activeConnectionIndex={0}
-        onNotify={jest.fn()}
-        onPluginConfigSaved={jest.fn()}
-      />
-    );
-    const button = (await screen.findByText("Force Failover")) as HTMLButtonElement;
-    fireEvent.click(button);
-    fireEvent.click(button);
-
-    expect(posts).toHaveLength(1);
-    expect((screen.getByText("Failing over…") as HTMLButtonElement).disabled).toBe(true);
-
-    releaseFailover();
-    await waitFor(() =>
-      expect((screen.getByText("Force Failover") as HTMLButtonElement).disabled).toBe(false)
-    );
-    expect(posts).toHaveLength(1);
   });
 });

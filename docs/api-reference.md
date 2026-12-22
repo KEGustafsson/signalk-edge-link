@@ -114,6 +114,8 @@ Full statistics for the first instance. Top-level keys:
 
 `GET /connections/:id/metrics` returns these keys for one connection, adds `instanceId`, and never includes `managementAuth`.
 
+`health` is described under [Connection health](#connection-health). `peers` lists the clients an Advanced (v3) server has a session with, each with the connection ID it announced as `name` (or `null`), `lastSeenMs`, and its reported `rtt` when known. It holds no addresses and is empty everywhere else.
+
 ### GET /network-metrics
 
 `networkQuality` for the first instance plus `timestamp`: `rtt`, `jitter`, `packetLoss`, `retransmissions`, `queueDepth`, `retransmitRate`, `acksSent`, `naksSent`, `activeLink`, `dataSource` (`"local"` or `"remote-client"`), `linkQuality`, and on a server `lastRemoteUpdate`.
@@ -312,7 +314,22 @@ Health summary across all instances. `healthy` is the instance's health flag, th
 
 ### GET /connections
 
-All instances: `[{ id, name, type, port, protocolVersion, status, healthy, readyToSend }]`, `type` being `"client"` or `"server"`.
+All instances: `[{ id, name, type, port, address, protocolVersion, status, healthy, readyToSend, health }]`, `type` being `"client"` or `"server"`. `address` is where a client sends to; a server has none.
+
+`healthy` is the instance's own flag and is true while a new connection still waits for its peer. To ask whether a connection works, read `health`.
+
+#### Connection health
+
+`health` is the diagnosis the dashboard shows. `GET /metrics` and `GET /connections/:id/metrics` carry it too.
+
+| Field      | Content                                                                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `level`    | `ok`, `idle` (nothing wrong, nothing moving), `attention` or `down`                                                                                   |
+| `headline` | The level in words                                                                                                                                    |
+| `checks`   | `running`, `contact` and `data`, in that order, each with a `label` and a `state`: `pass`, `waiting`, `fail`, or `unknown` when this side cannot tell |
+| `findings` | Most severe first, each with `code`, `severity`, `title`, `detail` and `steps`. A finding with severity `info` does not affect `level`                |
+
+Match on `level`, on a check's `id` and `state`, and on a finding's `code`. The texts are for people and may change.
 
 ### GET /instances
 

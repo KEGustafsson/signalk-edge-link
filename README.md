@@ -72,7 +72,7 @@ A fresh install shows one empty client card. Configure that card in the steps be
 
 1. **Receiving server:** switch the initial card's type to server (or click **Add Server**, then remove the initial card). Set a name, the UDP port, the encryption key and protocol **Advanced**. Save.
 2. **Sending server:** use the initial client card. Set a name, the receiving server's address, the same UDP port, the same key and protocol **Advanced**. Save.
-3. **Check:** open `http://<signalk-host>:3000/plugins/signalk-edge-link/` on both servers. The client's **Deltas Sent** and the server's **Deltas Received** should rise, and the encryption error counts should stay at zero.
+3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**. If one does not, the page says why and what to do.
 
 Each Signal K server stores its own list of connections and starts every connection in it. The two lists for the steps above:
 
@@ -122,7 +122,7 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 ## Monitoring and management
 
-- **Dashboard:** `/plugins/signalk-edge-link/` shows each connection's traffic, link quality and alerts. See [`docs/web-ui.md`](docs/web-ui.md).
+- **Dashboard:** `/signalk-edge-link/`, also under **Webapps**, says whether each connection works and what to do if it does not. See [`docs/web-ui.md`](docs/web-ui.md).
 - **REST API and Prometheus:** under `/plugins/signalk-edge-link`, for example `GET /metrics` and `GET /prometheus`. See [`docs/api-reference.md`](docs/api-reference.md) and [`docs/metrics.md`](docs/metrics.md).
 - **CLI:** `edge-link-cli help` manages instances and bonding. Run it from the plugin directory (`~/.signalk/node_modules/signalk-edge-link`) as `npm run cli -- help` or `node lib/bin/edge-link-cli.js help`. An App Store install also links `~/.signalk/node_modules/.bin/edge-link-cli`; a source install does not. See [`docs/management-tools.md`](docs/management-tools.md).
 - **Access control:** set `managementApiToken` (or `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`) to require a token on every route. Send it as `X-Edge-Link-Token: <token>` or `Authorization: Bearer <token>`.

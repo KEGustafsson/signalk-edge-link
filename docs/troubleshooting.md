@@ -15,6 +15,8 @@ T="X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN"
 
 ## Quick Diagnostic Checklist
 
+Start with the [dashboard](web-ui.md#2-dashboard): it names the usual causes, such as a wrong key, a closed port or a server that stopped answering, and says what to do. The list below is for checking by hand.
+
 1. Compatible plugin versions on both ends (`npm list signalk-edge-link`): the same protocol version (Basic v1 or Advanced v3) on both ends, one end a client and the other a server, and 4.0.0+ if `epochBoundAuth` is on, 4.4.0+ for fleet sharing.
 2. Same encryption key on both ends: 32 ASCII, 64 hex, or 43 or 44 base64 characters.
 3. UDP port open in the firewall: `ufw status` or `iptables -L`.

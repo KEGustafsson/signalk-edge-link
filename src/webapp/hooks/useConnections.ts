@@ -16,6 +16,8 @@ export function useConnections() {
   // False until the first answer (or failure); distinguishes "loading" from
   // "nothing is running".
   const [loaded, setLoaded] = useState(false);
+  // True while the list on screen is older than the last attempt to refresh it.
+  const [unreachable, setUnreachable] = useState(false);
   const { request } = useApi();
   const inFlightRef = useRef(false);
   // True once /connections has answered: the endpoint exists, so a later
@@ -37,6 +39,7 @@ export function useConnections() {
         const data: unknown = await res.json();
         const next = Array.isArray(data) ? (data as ConnectionInfo[]) : [];
         confirmedRef.current = true;
+        setUnreachable(false);
         // Keep the previous array when nothing changed so a poll does not
         // re-render every consumer.
         setConnections((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
@@ -51,6 +54,7 @@ export function useConnections() {
     // Reached only when the endpoint is missing or errored: an older plugin
     // build, or a transport failure. Keep what we have rather than blanking a
     // working dashboard.
+    setUnreachable(true);
     if (confirmedRef.current) return;
     setConnections((prev) =>
       prev.length > 0 ? prev : [{ id: "_legacy", name: "Default", type: "client" }]
@@ -73,5 +77,5 @@ export function useConnections() {
     };
   }, [fetchConnections]);
 
-  return { connections, loaded, refetch: fetchConnections };
+  return { connections, loaded, unreachable, refetch: fetchConnections };
 }

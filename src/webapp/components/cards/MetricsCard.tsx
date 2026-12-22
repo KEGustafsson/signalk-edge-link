@@ -1,57 +1,17 @@
-import React, { useEffect, useRef, useState } from "react";
+import React from "react";
 import { MetricsData } from "../../types";
 import { formatTimestampAge } from "../../utils";
-import { MetricsPollStatus } from "../../hooks/useMetricsPolling";
 import { Card, MetricItem, StatItem } from "./shared";
 
 interface Props {
   metrics: MetricsData | null;
-  /** From useMetricsPolling; omitted by callers that do not poll. */
-  pollStatus?: MetricsPollStatus;
 }
 
-function PollStatus({ status, hasData }: { status?: MetricsPollStatus; hasData: boolean }) {
-  const failing = Boolean(status?.lastError);
-  const updatedAt = status?.updatedAt ?? null;
-  // The poll that cleared an error. Removing the alert announces nothing, so
-  // the status region below says so until the next successful poll.
-  const hadError = useRef(false);
-  const [recoveredAt, setRecoveredAt] = useState<number | null>(null);
-  useEffect(() => {
-    if (failing) {
-      hadError.current = true;
-    } else if (hadError.current) {
-      hadError.current = false;
-      setRecoveredAt(updatedAt);
-    }
-  }, [failing, updatedAt]);
-
-  if (!status) return null;
-  const recovered = !failing && recoveredAt !== null && recoveredAt === updatedAt;
-  return (
-    <>
-      {status.lastError && (
-        <div className="metrics-poll-error" role="alert">
-          Last poll failed {formatTimestampAge(status.lastError.at)}: {status.lastError.message}
-          {hasData ? " The figures below are from the last successful poll." : ""}
-        </div>
-      )}
-      {/* Always mounted: a live region only announces changes to a region
-          that already exists. Routine polls keep the text unchanged. */}
-      <p className="metrics-data-age" role="status">
-        {recovered ? "Polling recovered. " : ""}
-        {hasData && updatedAt !== null ? `Updated ${formatTimestampAge(updatedAt)}` : ""}
-      </p>
-    </>
-  );
-}
-
-export function MetricsCard({ metrics, pollStatus }: Props) {
+export function MetricsCard({ metrics }: Props) {
   if (!metrics) {
     return (
       <Card title="Performance Metrics">
-        <PollStatus status={pollStatus} hasData={false} />
-        {!pollStatus?.lastError && <p>Loading metrics...</p>}
+        <p>Loading metrics...</p>
       </Card>
     );
   }
@@ -86,12 +46,10 @@ export function MetricsCard({ metrics, pollStatus }: Props) {
       title="Performance Metrics"
       subtitle={
         isClient
-          ? "Real-time transmission statistics (auto-refreshes every 15 seconds)"
-          : "Real-time reception statistics (auto-refreshes every 15 seconds)"
+          ? "What this connection has sent since it started"
+          : "What this connection has received since it started"
       }
     >
-      <PollStatus status={pollStatus} hasData />
-      <h4>Performance Metrics</h4>
       <div className="metrics-grid">
         <MetricItem label="Uptime" value={uptime.formatted} />
         <MetricItem label="Mode" value={isClient ? "Client" : "Server"} />

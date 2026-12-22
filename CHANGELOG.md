@@ -2,6 +2,33 @@
 
 All notable changes to signalk-edge-link are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **The dashboard says whether each connection works.** The server diagnoses
+  every connection and explains a problem with its likely cause and the steps to
+  fix it, for example a key that does not match, a server that never answered or
+  replies from an unexpected address. The result is `health` in
+  `GET /connections` and the metrics responses.
+- A server lists the clients it has a session with (`peers` in the metrics
+  responses, **Connected senders** on the dashboard).
+- Day and night colours, following the device unless set.
+- **Copy report for support** collects a connection's state and counters.
+
+### Changed
+
+- **New dashboard.** Several connections start as a list with problems first.
+  A connection opens on an overview with its status, data rate, estimated data
+  use per day, delay and loss; what a client sends and the full counters have
+  their own pages. It works on a phone, and each page has its own address.
+
+### Fixed
+
+- A client whose server never answered had a green dot on the dashboard.
+- The documentation gave a dashboard address that returns JSON. The dashboard is
+  at `/signalk-edge-link/`.
+
 ## [4.5.0] - 2026-12-09
 
 Fixes from a full code review of 4.4.0. The wire format stays compatible with

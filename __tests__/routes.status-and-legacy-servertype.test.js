@@ -1,5 +1,6 @@
 "use strict";
 
+const createMetrics = require("../lib/metrics");
 const createRoutes = require("../lib/routes");
 const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
 
@@ -8,7 +9,7 @@ function makeBundle(id, statePatch) {
     id,
     name: id,
     state: { isServerMode: false, options: {}, deltas: [], ...statePatch },
-    metricsApi: { metrics: { errorCounts: {}, recentErrors: [] } }
+    metricsApi: createMetrics()
   };
 }
 

@@ -7,6 +7,7 @@ import {
   findConnectionIndexByInstanceId
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
+import { buildLinkHealth } from "./link-health";
 import { wrap, readRuntimeConfigFile, applySavedRuntimeFile } from "./handler-utils";
 import {
   sendAlertsState,
@@ -134,7 +135,9 @@ function register(router: Router, ctx: RouteContext): void {
             protocolVersion: b.state.options && b.state.options.protocolVersion,
             status: b.state.instanceStatus,
             healthy: b.state.isHealthy,
-            readyToSend: b.state.readyToSend
+            readyToSend: b.state.readyToSend,
+            ...(b.state.isServerMode ? {} : { address: b.state.options?.udpAddress }),
+            health: buildLinkHealth(b, getEffectiveNetworkQuality(b.state, b.metricsApi.metrics))
           }))
         );
       } catch (err: unknown) {

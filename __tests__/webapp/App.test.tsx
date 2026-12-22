@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from "react";
-import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { App } from "../../src/webapp/App";
 
 jest.mock("../../src/webapp/utils/apiFetch", () => ({
@@ -17,56 +17,73 @@ function mockOkJson(data: unknown) {
   return { status: 200, ok: true, json: () => Promise.resolve(data) };
 }
 
+function connection(id: string, level: "ok" | "down") {
+  return {
+    id,
+    name: id,
+    type: "client",
+    port: 4446,
+    address: "shore",
+    protocolVersion: 3,
+    health: {
+      level,
+      headline: `${id} headline`,
+      checks: [{ id: "running", label: "Running on this server", state: "pass" }],
+      findings:
+        level === "ok"
+          ? []
+          : [{ code: "x", severity: level, title: `${id} title`, detail: "d", steps: [] }]
+    }
+  };
+}
+
+function mockConnections(connections: unknown[]) {
+  (apiFetch as jest.Mock).mockImplementation((url: string) =>
+    Promise.resolve(
+      url.endsWith("/connections") ? mockOkJson(connections) : { status: 200, ok: false }
+    )
+  );
+}
+
+function openHash(hash: string) {
+  act(() => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+}
+
 describe("App", () => {
-  beforeEach(() => jest.clearAllMocks());
-
-  test("renders header", async () => {
-    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: false });
-    render(<App />);
-    // App fires async fetches on mount whose resolution updates state after the
-    // synchronous render. `findBy*` polls inside act(), absorbing those updates
-    // so we don't log "not wrapped in act(...)".
-    expect(await screen.findByText("SignalK Edge Link")).toBeInTheDocument();
-    expect(await screen.findByText("Configuration and runtime monitoring")).toBeInTheDocument();
+  beforeEach(() => {
+    jest.clearAllMocks();
+    window.location.hash = "";
   });
 
-  test("renders client dashboard for client connection", async () => {
-    (apiFetch as jest.Mock).mockImplementation((url: string) => {
-      if (url.includes("/connections")) {
-        return Promise.resolve(
-          mockOkJson([{ id: "c1", name: "My Client", type: "client", readyToSend: true }])
-        );
-      }
-      if (url.includes("/plugin-config")) {
-        return Promise.resolve(mockOkJson({ configuration: {} }));
-      }
-      if (url.includes("/plugin-schema")) {
-        return Promise.resolve(mockOkJson({ schema: {} }));
-      }
-      // config files + metrics
-      return Promise.resolve({ status: 200, ok: false });
-    });
-
+  test("the only connection opens directly, without a list", async () => {
+    mockConnections([connection("c1", "ok")]);
     render(<App />);
-    await waitFor(() => expect(screen.getByText("Configuration")).toBeInTheDocument());
+    expect(await screen.findByRole("heading", { name: "c1" })).toBeInTheDocument();
+    expect(await screen.findByText(/c1 headline/)).toBeInTheDocument();
+    expect(screen.queryByText("All connections")).not.toBeInTheDocument();
   });
 
-  test("renders tabs when multiple connections exist", async () => {
-    (apiFetch as jest.Mock).mockImplementation((url: string) => {
-      if (url.includes("/connections")) {
-        return Promise.resolve(
-          mockOkJson([
-            { id: "c1", name: "Client", type: "client" },
-            { id: "c2", name: "Server", type: "server" }
-          ])
-        );
-      }
-      return Promise.resolve({ status: 200, ok: false });
-    });
-
+  test("several connections start on the list; a link opens one, and back returns", async () => {
+    mockConnections([connection("c1", "ok"), connection("c2", "down")]);
     render(<App />);
-    await waitFor(() => expect(screen.getByText("Client")).toBeInTheDocument());
-    expect(screen.getByText("Server")).toBeInTheDocument();
+    expect(await screen.findByText("1 of 2 connections needs your attention")).toBeInTheDocument();
+
+    openHash("#/connections/c2");
+    expect(await screen.findByRole("heading", { name: "c2" })).toBeInTheDocument();
+    expect(screen.getByText("All connections")).toHaveAttribute("href", "#/");
+
+    openHash("#/");
+    expect(await screen.findByText("1 of 2 connections needs your attention")).toBeInTheDocument();
+  });
+
+  test("a link to a connection that is gone shows the list", async () => {
+    openHash("#/connections/removed/details");
+    mockConnections([connection("c1", "ok"), connection("c2", "ok")]);
+    render(<App />);
+    expect(await screen.findByText("All 2 connections are working")).toBeInTheDocument();
   });
 
   test("a 401 shows a token form; the stored token is used on retry", async () => {
@@ -89,7 +106,7 @@ describe("App", () => {
     fireEvent.click(screen.getByText("Save token and retry"));
 
     expect(window.localStorage.getItem("signalkEdgeLinkManagementToken")).toBe("op-token");
-    await waitFor(() => expect(screen.getByText("Configuration")).toBeInTheDocument());
+    expect(await screen.findByRole("heading", { name: "Boat" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Management API token")).not.toBeInTheDocument();
     window.localStorage.clear();
   });
@@ -139,7 +156,7 @@ describe("App", () => {
     const calls = (re: RegExp) =>
       (apiFetch as jest.Mock).mock.calls.filter(([url]: [string]) => re.test(url)).length;
 
-    test("[] shows a no-connections state with the config editor and keeps polling", async () => {
+    test("[] offers to set up a connection, keeps the JSON editor and keeps polling", async () => {
       let running: unknown[] = [];
       (apiFetch as jest.Mock).mockImplementation((url: string) => {
         if (url.endsWith("/connections")) return Promise.resolve(mockOkJson(running));
@@ -151,14 +168,42 @@ describe("App", () => {
 
       render(<App />);
       await advance(100);
-      expect(screen.getByText("No running connections")).toBeInTheDocument();
+      expect(screen.getByText("No connection is running yet")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Set up a connection" })).toHaveAttribute(
+        "href",
+        "/admin/#/serverConfiguration/plugins/signalk-edge-link"
+      );
       expect(document.getElementById("pluginConfigJson")).not.toBeNull();
       expect(screen.queryByText("Loading connections…")).not.toBeInTheDocument();
 
       running = [{ id: "c1", name: "Boat", type: "client" }];
       await advance(15000);
       expect(calls(/\/connections$/)).toBeGreaterThanOrEqual(2);
-      expect(screen.getByText("Configuration")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Boat" })).toBeInTheDocument();
+    });
+
+    test("a list that stops refreshing says so and keeps the last known state", async () => {
+      let down = false;
+      (apiFetch as jest.Mock).mockImplementation((url: string) => {
+        if (down) return Promise.reject(new TypeError("Failed to fetch"));
+        return Promise.resolve(
+          url.endsWith("/connections")
+            ? mockOkJson([connection("c1", "ok"), connection("c2", "ok")])
+            : { status: 404, ok: false }
+        );
+      });
+      render(<App />);
+      await advance(100);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      down = true;
+      await advance(10000);
+      expect(screen.getByRole("alert")).toHaveTextContent("cannot reach the Signal K server");
+      expect(screen.getByText("c1")).toBeInTheDocument();
+
+      down = false;
+      await advance(10000);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
     test("a renamed connection moves the dashboard to the new id", async () => {

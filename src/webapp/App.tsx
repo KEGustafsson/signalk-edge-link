@@ -1,12 +1,11 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { ConnectionInfo, MetricsData } from "./types";
-import { API_BASE } from "./utils";
+import { ADMIN_CONFIG_URL, API_BASE } from "./utils";
 import { useConnections } from "./hooks/useConnections";
-import { useMetricsPolling } from "./hooks/useMetricsPolling";
+import { useRoute } from "./hooks/useRoute";
 import { useApi, ApiError } from "./hooks/useApi";
-import { ConnectionTabs } from "./components/ConnectionTabs";
-import { ServerDashboard } from "./components/ServerDashboard";
-import { ClientDashboard } from "./components/ClientDashboard";
+import { AppHeader } from "./components/AppHeader";
+import { ConnectionsHome } from "./components/ConnectionsHome";
+import { ConnectionView } from "./components/ConnectionView";
 import { Notification } from "./components/Notification";
 import { ConfigFileEditorCard } from "./components/cards/ConfigFileEditorCard";
 import { getTokenHelpText, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "./utils/apiFetch";
@@ -30,14 +29,10 @@ export function App() {
   useEffect(() => onAuthRequired((message) => setAuthRequired(message)), []);
 
   return (
-    <div id="app">
-      <header className="header">
-        <h1>SignalK Edge Link</h1>
-        <p className="subtitle">Configuration and runtime monitoring</p>
-      </header>
-
-      {authRequired !== null && (
-        <div className="container">
+    <>
+      <AppHeader />
+      <main className="page">
+        {authRequired !== null && (
           <TokenPrompt
             message={authPromptMessage(authRequired)}
             onTokenSaved={() => {
@@ -45,11 +40,10 @@ export function App() {
               setAuthEpoch((n) => n + 1);
             }}
           />
-        </div>
-      )}
-
-      <Dashboard key={authEpoch} />
-    </div>
+        )}
+        <Dashboard key={authEpoch} />
+      </main>
+    </>
   );
 }
 
@@ -64,27 +58,12 @@ function authPromptMessage(serverMessage: string): string {
 }
 
 function Dashboard() {
-  const { connections, loaded: connectionsLoaded, refetch: refetchConnections } = useConnections();
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [metrics, setMetrics] = useState<MetricsData | null>(null);
+  const { connections, loaded, unreachable, refetch } = useConnections();
+  const [route, navigate] = useRoute();
   const [pluginConfig, setPluginConfig] = useState<Record<string, unknown> | null>(null);
   const [pluginSchema, setPluginSchema] = useState<Record<string, unknown> | null>(null);
   const [notification, setNotification] = useState<NotificationState | null>(null);
   const { request, authMessage } = useApi();
-
-  useEffect(() => {
-    if (connections.length === 0) {
-      setActiveId(null);
-      return;
-    }
-    if (!activeId || !connections.some((c) => c.id === activeId)) {
-      setActiveId(connections[0].id);
-    }
-  }, [connections, activeId]);
-
-  useEffect(() => {
-    setMetrics(null);
-  }, [activeId]);
 
   const notify = useCallback((message: string, type: string) => {
     setNotification({ message, type });
@@ -123,25 +102,10 @@ function Dashboard() {
     load();
   }, [request, authMessage, notify]);
 
-  const [metricsTick, setMetricsTick] = useState(0);
-  const metricsPollStatus = useMetricsPolling(
-    activeId,
-    (data) => {
-      setMetrics(data);
-      // Drives the dashboards' v3 monitoring/congestion/bonding refresh so
-      // those cards track the same 15s cadence as the metrics card.
-      setMetricsTick((t) => t + 1);
-    },
-    (message) => {
-      notify(message, "error");
-      // A failing poll is often a connection that was renamed or removed;
-      // the refreshed list moves the active tab to one that exists.
-      refetchConnections();
-    }
-  );
-
-  const activeConnection: ConnectionInfo | undefined = connections.find((c) => c.id === activeId);
-  const activeIndex = connections.findIndex((c) => c.id === activeId);
+  // A connection that was renamed or removed falls back to the list, or to the
+  // only connection left.
+  const routed = connections.find((c) => c.id === route.connectionId);
+  const active = routed ?? (connections.length === 1 ? connections[0] : undefined);
 
   return (
     <>
@@ -153,72 +117,65 @@ function Dashboard() {
         />
       )}
 
-      <ConnectionTabs connections={connections} activeId={activeId} onSelect={setActiveId} />
-
-      <div className="container">
-        {/*
-          `key={activeId}` remounts the dashboard on every connection switch.
-          Without it React reuses the component across client→client switches,
-          so if the newly-selected connection's config request fails the cards
-          keep showing the PREVIOUS connection's values — and Save would write
-          them to the new connection's config file.
-        */}
-        {activeId && activeConnection?.type === "server" ? (
-          <ServerDashboard
-            key={activeId}
-            connId={activeId}
-            metrics={metrics}
-            refreshTick={metricsTick}
-            metricsPollStatus={metricsPollStatus}
-            pluginConfig={pluginConfig}
-            pluginSchema={pluginSchema}
-            activeConnectionIndex={Math.max(activeIndex, 0)}
-            onNotify={notify}
-            onPluginConfigSaved={setPluginConfig}
-          />
-        ) : activeId ? (
-          <ClientDashboard
-            key={activeId}
-            connId={activeId}
-            metrics={metrics}
-            refreshTick={metricsTick}
-            metricsPollStatus={metricsPollStatus}
-            pluginConfig={pluginConfig}
-            pluginSchema={pluginSchema}
-            activeConnectionIndex={Math.max(activeIndex, 0)}
-            onNotify={notify}
-            onPluginConfigSaved={setPluginConfig}
-          />
-        ) : !connectionsLoaded ? (
-          <p>Loading connections…</p>
-        ) : (
-          // `[]` means the plugin is running no connection, typically
-          // because a connection failed validation and aborted the start.
-          // The configuration editor is the way to fix that, so it stays
-          // available.
-          <section className="page-group" id="noConnectionsGroup">
-            <div className="page-group-header">
-              <h2>No running connections</h2>
-              <p>
-                The plugin reports no running connections. Check the Signal K server log for a
-                configuration error, fix it below or in the plugin configuration panel, and save.
-                This page checks again every 15 seconds.
-              </p>
+      {active ? (
+        // The key remounts the view on every connection switch. Without it the
+        // settings of the previous connection stay on screen when the new
+        // one's fail to load, and Save would write them to the new connection.
+        <ConnectionView
+          key={active.id}
+          connection={active}
+          connectionIndex={connections.indexOf(active)}
+          hasSiblings={connections.length > 1}
+          tab={route.tab}
+          onTab={(tab) => navigate({ connectionId: active.id, tab })}
+          onNotify={notify}
+          onMetricsUnavailable={refetch}
+          pluginConfig={pluginConfig}
+          pluginSchema={pluginSchema}
+          onPluginConfigSaved={setPluginConfig}
+        />
+      ) : connections.length > 0 ? (
+        <>
+          {unreachable && (
+            <div className="notice" data-level="attention" role="alert">
+              <strong>This page cannot reach the Signal K server.</strong> What you see below is
+              from the last successful update.
             </div>
-            <div className="page-group-content">
-              <ConfigFileEditorCard
-                pluginConfig={pluginConfig}
-                pluginSchema={pluginSchema}
-                activeConnectionIndex={0}
-                totalConnections={1}
-                tokenHelpText={getTokenHelpText()}
-                onNotify={notify}
-                onConfigSaved={setPluginConfig}
-              />
-            </div>
-          </section>
-        )}
-      </div>
+          )}
+          <ConnectionsHome connections={connections} />
+        </>
+      ) : !loaded ? (
+        <p>Loading connections…</p>
+      ) : (
+        // `[]` means the plugin is running no connection: none is set up, or
+        // one failed validation and aborted the start.
+        <section className="empty-state">
+          <h2 className="page-title">No connection is running yet</h2>
+          <p>
+            A connection sends this boat&apos;s data to another Signal K server, or receives data
+            from one.
+          </p>
+          <a className="btn btn-primary" href={ADMIN_CONFIG_URL}>
+            Set up a connection
+          </a>
+          <p className="page-intro">
+            If you already set one up, its settings may contain a mistake. The plugin page and the
+            Signal K server log say which one.
+          </p>
+          <details className="disclosure">
+            <summary>Edit the whole plugin configuration as JSON</summary>
+            <ConfigFileEditorCard
+              pluginConfig={pluginConfig}
+              pluginSchema={pluginSchema}
+              activeConnectionIndex={0}
+              totalConnections={1}
+              tokenHelpText={getTokenHelpText()}
+              onNotify={notify}
+              onConfigSaved={setPluginConfig}
+            />
+          </details>
+        </section>
+      )}
     </>
   );
 }

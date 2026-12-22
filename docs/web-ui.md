@@ -2,10 +2,10 @@
 
 Signal K Edge Link has two browser pages:
 
-| Page                    | Where                                                            | Purpose                                                                              |
-| ----------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| **Configuration panel** | Signal K Admin → **Server → Plugin Config → Signal K Edge Link** | Create and edit connections. Saving restarts the plugin when the server supports it. |
-| **Runtime dashboard**   | `http://<signalk-host>:3000/plugins/signalk-edge-link/`          | Live metrics, runtime file editors, manual bonding failover.                         |
+| Page                    | Where                                                                                | Purpose                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| **Configuration panel** | Signal K Admin → **Server → Plugin Config → Signal K Edge Link**                     | Create and edit connections. Saving restarts the plugin when the server supports it.              |
+| **Dashboard**           | Signal K **Webapps → Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/` | Whether each connection works, what to do if it does not, what a client sends, and every counter. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).
 
@@ -58,56 +58,63 @@ When a management request returns 401 or 403, the panel and the dashboard show a
 
 ---
 
-## 2. Runtime dashboard (`/plugins/signalk-edge-link/`)
+## 2. Dashboard
 
-Metrics poll every 15 seconds on either peer. When a poll fails, the Performance Metrics card shows "Last poll failed … ago" with the reason, and keeps the last figures with an "Updated … ago" line so their age is visible. Error notifications stay on screen until closed with their **×** button; success and warning notifications close after 4 seconds.
+The dashboard opens on the answer to one question: does each connection work? With several connections it lists them, the ones that need something done first. With one, it opens that connection directly.
 
-### Connection tabs
+### Status of a connection
 
-With more than one connection, a tab bar shows each connection with:
+The server diagnoses each connection and sends the result with the connection list and the metrics, so the dashboard and scripts read the same verdict ([`health`](api-reference.md#connection-health)).
 
-- a status dot: green (server, or client ready to send), amber (client not ready), red (unhealthy);
-- an icon: 🖥 server, 📱 client;
-- the connection name and type.
+| Status          | Meaning                                                                              |
+| --------------- | ------------------------------------------------------------------------------------ |
+| Working         | Data moves.                                                                          |
+| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments off. |
+| Needs attention | It works in part, or a sender went quiet.                                            |
+| Not working     | This connection delivers nothing.                                                    |
 
-With one connection the tab bar is hidden. A connection whose startup failed keeps its tab with a red dot and is retried in the background (30 s backoff, up to 300 s); the dot turns green once it starts.
+Three checks show how far a connection gets: it runs on this server, the other end is in contact, data moves. The first one that fails is where to look. Below a problem the page explains the cause and lists what to do, in the order to try it.
 
-The connection list is fetched every 15 seconds and again after a failed metrics poll, so a renamed or removed connection's tab is replaced and the dashboard moves to a connection that exists. When the plugin runs no connection (for example because one failed validation and the start was aborted), the page shows **No running connections** with the Full Plugin Configuration editor. Polling of the list and of metrics stops while the browser tab is hidden and resumes when it is shown.
+- A Basic (v1) client cannot check contact, because its server never answers. It reads "Sending data, delivery not confirmed".
+- Data means vessel data. The plugin's own telemetry keeps flowing when the instruments are off and does not count.
+- A status that needs action rests on what happens now. Counters that only grow, such as dropped updates, appear as folded notes.
 
-### Cards by connection type
+### Pages of a connection
 
-Cards marked _(v3)_ appear only for Advanced connections.
+| Page         | Client | Server | Shows                                                                                                                                                                                                                |
+| ------------ | ------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview     | ✓      | ✓      | Status, data rate with an estimate per day, delay, loss, compression, a rate chart and the values that use most data. On a client with bonding, both links and manual failover. On a server, the senders in contact. |
+| What to send | ✓      | —      | The client's [runtime files](configuration-reference.md#runtime-configuration-files-hot-reload): send interval, subscription and NMEA sentence filter. Saving applies them without a restart.                        |
+| Details      | ✓      | ✓      | Every counter, the JSON editor for the whole plugin configuration, and **Copy report for support**.                                                                                                                  |
 
-| Section                 | Card                       | Client | Server | Shows                                                                                                       |
-| ----------------------- | -------------------------- | ------ | ------ | ----------------------------------------------------------------------------------------------------------- |
-| Configuration           | Delta Timer Configuration  | ✓      | —      | Edits `delta_timer.json` (send interval, ms).                                                               |
-| Configuration           | Subscription Configuration | ✓      | —      | Edits `subscription.json`: context, paths, metadata streaming, JSON editor.                                 |
-| Configuration           | Sentence Filter            | ✓      | —      | Edits `sentence_filter.json` (NMEA sentences not sent).                                                     |
-| Operations & Monitoring | Performance Metrics        | ✓      | ✓      | Uptime, status, delta and packet counts, error counters, smart batching (client).                           |
-| Operations & Monitoring | Network Quality _(v3)_     | ✓      | ✓      | Link Quality gauge, RTT, jitter, packet loss, retransmit rate, queue depth.                                 |
-| Operations & Monitoring | Bandwidth Monitor _(v3)_   | ✓      | ✓      | Compression ratio, average packet size, rate history (up to 30 points 5 s apart; the title gives the span). |
-| Operations & Monitoring | Path Analytics _(v3)_      | ✓      | ✓      | Active path count, categories, per-path table.                                                              |
-| Operations & Monitoring | Congestion Control _(v3)_  | ✓      | —      | Controller state and current delta timer.                                                                   |
-| Operations & Monitoring | Connection Bonding _(v3)_  | ✓      | —      | Shown when bonding is enabled: per-link status and a manual failover button.                                |
-| Operations & Monitoring | Fleet Sharing _(v3)_       | ✓      | ✓      | Shown once fleet sharing has started on the connection. See below.                                          |
-| Operations & Monitoring | Monitoring & Alerts _(v3)_ | ✓      | ✓      | Packet loss, retransmissions, alert thresholds. On a server, only when monitoring data is available.        |
-| Operations & Monitoring | Status                     | ✓      | —      | Summary of the active delta timer, subscription and sentence filter.                                        |
-| Advanced                | Full Plugin Configuration  | ✓      | ✓      | JSON editor over `/plugin-config` for settings without a dedicated card.                                    |
+The rate and its estimate are hidden while the other end is not in contact: that traffic leaves this server but reaches nobody.
 
-The three Configuration cards write the runtime files described in [Runtime Configuration Files](configuration-reference.md#runtime-configuration-files-hot-reload); changes apply without a restart.
+The page address names the connection and the page, so a reload, the back button and a bookmark return to it. **Auto / Day / Night** sets the colours for this browser; Auto follows the device.
 
-Each Configuration card loads its file separately. If the request fails, the card shows the error and a **Retry loading** button, and its Save button stays disabled until the file loads, so defaults cannot overwrite the stored file. A file that exists but cannot be read, is empty or is not valid JSON is such a failure (the server answers HTTP 500), as are HTTP 429 and network errors. Only a missing file (the server returns `{}`) or a file that loads but lacks the expected fields makes the card say so and show defaults; Save then writes them.
+The support report holds the connection's address and counters, and no keys.
 
-On the Subscription Configuration card, **Save Subscription** reads the JSON editor text at the moment of the click, so an edit typed just before saving is included. If the text is not valid JSON, or `subscribe` is not an array, nothing is saved and the parse error is shown under the editor.
+### Refreshing and failures
 
-**Fleet Sharing card.** On a client: state (`active`, `offered`, `declined`, `not-offered`, `disabled`) with a hint for each, vessels known (received in the last 24 h, kept across restarts), values and metadata received, echo suppressed, duplicates and rejections. On a server: state (`active`, or `disabled` after the connection stops), members, values and bytes sent, slowest member pacing (with an explanation below 100%), retransmits, relayed copies dropped, identity conflicts, replayed HELLOs ignored and refused identities. A vessel reconnecting from a new port also counts as an identity conflict, so that counter is not shown as an error. Field definitions: [metrics.md — Fleet Sharing Metrics](metrics.md#fleet-sharing-metrics).
+- The page refreshes itself while its browser tab is visible. When it cannot reach the server it says so, marks the status as the last known one and keeps the last figures with their age.
+- A connection whose start failed stays in the list as not working and is retried in the background.
+- When no connection runs, the page links to the configuration panel and offers the JSON editor.
 
-### Reading `N/A` on the Network Quality card
+### Settings that do not load
+
+Each setting on **What to send** loads its file separately. If that fails, it shows the error and **Retry loading**, and its Save button stays disabled, so defaults cannot overwrite the stored file. A file that exists but cannot be read, is empty or is not valid JSON is such a failure. Only a missing file, or one that lacks the expected fields, shows defaults that Save then writes.
+
+**Save Subscription** reads the JSON editor text at the moment of the click. If the text is not valid JSON, or `subscribe` is not an array, nothing is saved and the error is shown under the editor.
+
+### Fleet sharing
+
+While fleet sharing runs, Details shows its state and counters. On a client the state is one of `active`, `offered`, `declined`, `not-offered` or `disabled`, with an explanation; `declined` and `not-offered` also appear in the status. On a server, a vessel that reconnects from a new port counts as an identity conflict, so that counter alone is not a fault. Field definitions: [metrics.md — Fleet Sharing Metrics](metrics.md#fleet-sharing-metrics).
+
+### Reading `N/A` under Network Quality
 
 `N/A` means not measured. A `0` RTT is a measured zero; jitter reads a seeded `0` until the second timed ACK, and packet loss and retransmit rate read `0` before a client has sent anything.
 
-- **Client:** RTT and Jitter read `N/A` until the first ACK has been timed, and the gauge says "No round trip measured yet". `N/A` with a climbing Queue Depth means traffic leaves and nothing comes back; check Rejected Control Packets next.
-- **Server:** a server measures no latency itself; all network-quality figures come from client telemetry. The card reads `N/A` until the first report arrives, and the gauge says "Awaiting client telemetry".
+- **Client:** RTT and Jitter read `N/A` until the first ACK has been timed, and Link Quality says "No round trip measured yet". `N/A` with a climbing Queue Depth means traffic leaves and nothing comes back; check Rejected Control Packets next.
+- **Server:** a server measures no latency itself; all network-quality figures come from client telemetry. They read `N/A` until the first report arrives, and Link Quality says "Awaiting client telemetry".
 - Each field is reported separately, so one field can be `N/A` while others have values, for example with a peer on an older version or a field the ingest validator rejected.
 - **Link Quality** is shown only when RTT, jitter, packet loss and retransmit rate are all present.
 
@@ -115,25 +122,27 @@ The Congestion Control and Connection Bonding cards use `N/A` the same way. Cong
 
 ### Reading a relay (proxy) node
 
-A relay runs two connections in one Signal K instance: a server that receives hop 1 and a client that forwards hop 2. It shows two tabs, and each tab describes only its own hop.
+A relay runs two connections in one Signal K instance: a server that receives hop 1 and a client that forwards hop 2. It lists two connections, and each describes only its own hop.
 
 ```text
   [Vessel]  ──hop 1──►  [ Relay ]  ──hop 2──►  [Shore]
-                        server tab   client tab
+                        server       client
                         (hop 1)      (hop 2)
 ```
 
-- **Server tab:** the vessel's link. RTT, jitter and Link Quality come from the vessel's client telemetry and read `N/A` until that client reports.
-- **Client tab:** the relay's own link to shore, measured from its own ACKs like any client.
+- **Server connection:** the vessel's link. RTT, jitter and Link Quality come from the vessel's client telemetry and read `N/A` until that client reports.
+- **Client connection:** the relay's own link to shore, measured from its own ACKs like any client.
 - The hops are independent: separate keys, handshakes and epochs, reliability settings and `epochBoundAuth` values. Each hop's two ends must agree; the two hops need not.
 - Both ends of a hop must run 4.0.0 or later for that hop to report RTT and jitter, because a receiver reports what its peer sends.
-- With fleet sharing, each tab has its own Fleet Sharing card: the server tab shows the fleet of vessels connected to the relay, the client tab shows the relay's membership in the upstream fleet. Which vessels cross the relay: [Relays](configuration-reference.md#fleet-sharing-advancedv3-only).
+- With fleet sharing, each connection has its own Fleet Sharing section: the server's shows the fleet of vessels connected to the relay, the client's shows the relay's membership in the upstream fleet. Which vessels cross the relay: [Relays](configuration-reference.md#fleet-sharing-advancedv3-only).
 
-A healthy relay shows figures on both tabs. Figures on the client tab and `N/A` on the server tab mean hop 2 works and hop 1 has not reported yet; check the vessel upstream.
+A healthy relay shows both connections as working. A working client with a waiting server means hop 2 works and hop 1 has not delivered yet; check the vessel upstream.
 
 Each connection publishes its Signal K paths under `networking.edgeLink.<instanceId>.*`, where the instance ID is the slug of the connection name (when two names give the same slug, later connections get `-1`, `-2`, … in configuration order); this keeps the relay's two connections apart. Path list: [metrics.md — Signal K Paths Published](metrics.md#signal-k-paths-published).
 
-### Verifying a healthy link
+### Verifying a link by its counters
+
+The status covers this. To check by hand, on **Details**:
 
 - **Client:** Deltas Sent increases; Encryption Errors stays at 0; on v3, Auth Failures (V3) stays at 0.
 - **Server:** Deltas Received increases; Encryption Errors and, on v3, Auth Failures (V3) stay at 0.
@@ -146,6 +155,6 @@ Each connection publishes its Signal K paths under `networking.edgeLink.<instanc
 
 - [GUIDE.md — Quick Start](GUIDE.md#5-quick-start--minimal-setup): server and client setup
 - [configuration-reference.md](configuration-reference.md): every field
-- [metrics.md](metrics.md): the metrics behind the cards
+- [metrics.md](metrics.md): the metrics behind the figures
 - [management-tools.md](management-tools.md): token setup for the dashboard's API calls
 - [troubleshooting.md](troubleshooting.md): symptoms and fixes

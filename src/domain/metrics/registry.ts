@@ -225,7 +225,10 @@ function resetMetrics(metrics: Metrics): void {
   Object.assign(metrics, {
     ...buildCoreMetrics(),
     ...buildReliabilityMetrics(),
-    remoteNetworkQuality: buildRemoteNetworkQuality()
+    remoteNetworkQuality: buildRemoteNetworkQuality(),
+    // Written by the client's metrics tick only; a stale one would describe
+    // the run before the reset.
+    linkStatus: undefined
   });
   Object.assign(metrics.bandwidth, {
     ...buildBandwidthMetrics(),

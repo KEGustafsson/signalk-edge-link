@@ -88,6 +88,16 @@ export interface RemoteNetworkQuality {
   lastUpdate: number;
 }
 
+/**
+ * What a reliable client knows about its server: `unanswered` until the first
+ * authenticated reply, `silent` when a server that answered before stops,
+ * `partial` when bonding runs on one link only.
+ */
+export interface ClientLinkStatus {
+  state: "unanswered" | "silent" | "partial" | "connected";
+  message: string;
+}
+
 /** Runtime metrics snapshot. */
 export interface Metrics {
   startTime: number;
@@ -138,6 +148,8 @@ export interface Metrics {
   outOfRangeAcks?: number;
   /** Client: ms since the last ACK that proved the active link delivers. */
   ackAgeMs?: number;
+  /** Reliable client: link status from the last metrics tick. */
+  linkStatus?: ClientLinkStatus;
   /** Receive-side gaps given up on after exhausting NAK rounds. */
   abandonedSequences?: number;
   /** Received updates whose source reference named a source this server did
