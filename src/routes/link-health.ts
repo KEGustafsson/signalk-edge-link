@@ -131,7 +131,7 @@ function takeSnapshot(
     role: "sender",
     address: state.options?.udpAddress,
     linkState: metrics.linkStatus?.state,
-    lastAckAgeMs: metrics.ackAgeMs,
+    lastAckAgeMs: since(metrics.lastAckedAt) ?? undefined,
     packetLoss:
       metrics.bandwidth.packetsOut >= PACKET_LOSS_MIN_PACKETS ? network.packetLoss : undefined,
     sendFailure: failure && { sinceMs: failure.sinceMs, error: failure.detail ?? "Unknown error" },

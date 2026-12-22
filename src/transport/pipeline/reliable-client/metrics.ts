@@ -203,11 +203,12 @@ function feedCongestionWithoutAck(ctx: ClientContext, ackWait: number): void {
  */
 function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { healthy: boolean } {
   const { mut } = ctx;
+  const everAcked = ctx.metricsApi.metrics.lastAckedAt !== undefined;
   if (ackWait >= NO_RESPONSE_STATUS_MS) {
     return {
       // Each needs something else checked: the address, port and key; the
       // security options; the connection.
-      state: !mut.serverConfirmed ? "unanswered" : mut.everAcked ? "silent" : "unacknowledged",
+      state: !mut.serverConfirmed ? "unanswered" : everAcked ? "silent" : "unacknowledged",
       message: `No response from server for ${Math.round(ackWait / 1000)}s`,
       healthy: false
     };
@@ -224,7 +225,7 @@ function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { h
     };
   }
   return {
-    state: mut.everAcked || ackWait === 0 ? "connected" : "connecting",
+    state: everAcked || ackWait === 0 ? "connected" : "connecting",
     message: "Connected",
     healthy: true
   };

@@ -12,8 +12,8 @@ All notable changes to signalk-edge-link are documented here.
   cannot be found, a server that never answered, stopped answering or replies from an
   unexpected address, or a bonding link that is down. The result is `health` in
   `GET /connections` and the metrics responses.
-- A server lists its clients with their last contact, delay and loss (`peers` in
-  the metrics responses), including those that went quiet.
+- A server lists its clients by vessel name with their last contact, delay and
+  loss (`peers` in the metrics responses), including those that went quiet.
 - Day and night colours, following the device unless set.
 - `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
   `If-Match`. The dashboard uses it, so a save cannot undo a change that was made

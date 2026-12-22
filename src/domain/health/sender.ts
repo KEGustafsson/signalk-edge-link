@@ -120,11 +120,11 @@ function contactFinding(snap: SenderSnapshot): HealthFinding | null {
     case "unacknowledged":
       return (
         unusableReplies(snap) ?? {
-          code: "data-refused",
+          code: "data-unacknowledged",
           severity: "down",
-          title: "The other end answers, but does not accept the data",
+          title: "The other end answers, but confirms no data",
           detail:
-            "The two ends reach each other, but no data has been accepted yet. The usual reason is that their security options differ.",
+            "The two ends reach each other, but none of the data sent has been acknowledged yet. The usual reason is that their security options differ.",
           steps: [
             "Look at the dashboard of the receiving side. If an option differs, it names the option.",
             "Set the advanced security options the same way on both ends.",
@@ -254,7 +254,7 @@ function contactStates({
   severity
 }: HealthFinding): Record<HealthCheck["id"], HealthCheck["state"]> {
   // The other end does answer here; what fails is the data.
-  if (code === "data-refused") return { running: "pass", contact: "pass", data: "fail" };
+  if (code === "data-unacknowledged") return { running: "pass", contact: "pass", data: "fail" };
   return {
     running: "pass",
     contact: severity === "down" ? "fail" : "waiting",

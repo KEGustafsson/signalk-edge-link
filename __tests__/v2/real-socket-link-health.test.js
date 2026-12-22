@@ -155,7 +155,7 @@ describe("both ends name the fault", () => {
       { epochBoundAuth: true },
       {},
       down("security-mismatch", "pass pass fail"),
-      down("data-refused", "pass pass fail")
+      down("data-unacknowledged", "pass pass fail")
     ],
     [
       "the client binds to the epoch, the server does not",
@@ -169,14 +169,14 @@ describe("both ends name the fault", () => {
       { authenticatedHeaders: false },
       {},
       down("security-mismatch", "pass pass fail"),
-      down("data-refused", "pass pass fail")
+      down("data-unacknowledged", "pass pass fail")
     ],
     [
       "only the server authenticates headers",
       {},
       { authenticatedHeaders: false },
       down("security-mismatch", "pass pass fail"),
-      down("data-refused", "pass pass fail")
+      down("data-unacknowledged", "pass pass fail")
     ],
     [
       "different keys",

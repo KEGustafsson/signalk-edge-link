@@ -101,8 +101,6 @@ export interface ClientMutableState {
   helloAcknowledged: boolean;
   /** Latched true by the first confirmation; picks the "waiting" status. */
   serverConfirmed: boolean;
-  /** An ACK has proved that the active link delivers data. */
-  everAcked: boolean;
   /** HELLOs carry `resync: true` until the handshake is confirmed. */
   pendingResync: boolean;
   /** Last bonding initialisation error; null while bonding is up or unused. */
@@ -218,7 +216,6 @@ export function createMutableState(): ClientMutableState {
     helloRetryDelay: HELLO_RETRY_BASE_MS,
     helloAcknowledged: false,
     serverConfirmed: false,
-    everAcked: false,
     pendingResync: false,
     bondingError: null,
     bondingRetryTimer: null,

@@ -8,6 +8,7 @@
 const { brotliCompressSync } = require("node:zlib");
 const createMetrics = require("../../lib/metrics");
 const { encryptBinary } = require("../../lib/crypto");
+const { encodeSenderIdentity } = require("../../lib/codec/sender-identity");
 const { MAX_PARSE_PAYLOAD_SIZE } = require("../../lib/foundation/constants");
 const { LINK_EVENTS_KEPT, recentLinkEvent } = require("../../lib/foundation/link-events");
 const { PacketBuilder } = require("../../lib/packet");
@@ -30,9 +31,13 @@ const builder = () =>
     initialSequence: 100,
     authenticatedHeaders: true
   });
-const hello = (rinfo, name) =>
+const hello = (rinfo, name, vessel) =>
   pipeline.receivePacket(
-    builder().buildHelloPacket({ clientId: name, instanceId: name }),
+    builder().buildHelloPacket({
+      clientId: name,
+      instanceId: name,
+      ...(vessel && { vessel: encodeSenderIdentity(vessel.context, vessel.name, SECRET_KEY) })
+    }),
     SECRET_KEY,
     rinfo
   );
@@ -136,6 +141,24 @@ test("a sender that returns to its first link after a failover counts once", asy
   await switchTo(alpha, Date.now());
   expect(pipeline.getMetrics().sessions).toHaveLength(2);
   expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
+});
+
+test("boats that joined with one pairing code are told apart by their vessel", async () => {
+  const aurora = { context: "vessels.urn:mrn:imo:mmsi:230000011", name: "Aurora" };
+  const borealis = { context: "vessels.urn:mrn:imo:mmsi:230000012", name: "Borealis" };
+  await hello(alpha, "home", aurora);
+  wait(6 * MINUTE);
+  // Starts after the other fell silent, which a shared name would read as a move.
+  await hello({ address: "10.0.0.9", port: 1000 }, "home", borealis);
+  expect(peers()).toEqual([
+    { name: "Borealis", lastSeenMs: 0 },
+    { name: "Aurora", lastSeenMs: 6 * MINUTE }
+  ]);
+  await hello({ ...alpha, port: 1001 }, "home", aurora);
+  expect(peers()).toEqual([
+    { name: "Borealis", lastSeenMs: 0 },
+    { name: "Aurora", lastSeenMs: 0 }
+  ]);
 });
 
 test("two senders with the same name are told apart while both talk", async () => {

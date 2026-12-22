@@ -111,7 +111,7 @@ test("an unhealthy link status is a link problem, not a stopped connection", () 
   const message = "No response from server for 12s";
   const bundle = makeBundle({
     state: { isHealthy: false, instanceStatus: message },
-    metrics: { linkStatus: { state: "silent", message }, ackAgeMs: 12_000 },
+    metrics: { linkStatus: { state: "silent", message }, lastAckedAt: NOW - 12_000 },
     paths: { "navigation.position": 500 }
   });
   expect(codes(bundle)).toEqual(["contact-lost"]);
@@ -147,6 +147,22 @@ test("the bonding manager's links reach the diagnosis", () => {
     paths: { "navigation.position": 500 }
   });
   expect(buildLinkHealth(bundle, QUALITY).headline).toBe("The backup link is down");
+});
+
+test("send errors after an ACK count at once, not from the next metrics tick", () => {
+  const bundle = makeBundle({
+    // The age published by the last tick, when the ACK had just arrived.
+    metrics: { ...connected, lastAckedAt: NOW, ackAgeMs: 0 },
+    paths: { "navigation.position": 500 }
+  });
+  for (let i = 0; i < 3; i++) {
+    mono += 100;
+    noteLinkEvent(bundle.metricsApi.metrics, "send-failed", "send ENETUNREACH (ENETUNREACH)");
+  }
+  mono += 100;
+  expect(codes(bundle)).toEqual(["cannot-send"]);
+  bundle.metricsApi.metrics.lastAckedAt = mono;
+  expect(codes(bundle)).toEqual([]);
 });
 
 describe("listLinkPeers", () => {

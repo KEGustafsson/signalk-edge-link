@@ -271,6 +271,24 @@ describe("App", () => {
       expect(screen.getByText("No connection is running yet")).toBeInTheDocument();
     });
 
+    test("the only connection, shown without an address of its own, can be left too", async () => {
+      let list = [connection("c1", "ok")];
+      (apiFetch as jest.Mock).mockImplementation((url: string) =>
+        Promise.resolve(
+          url.endsWith("/connections") ? mockOkJson(list) : { status: 404, ok: false }
+        )
+      );
+      openHash("#/");
+      render(<App />);
+      await advance(100);
+      list = [];
+      await advance(10000);
+      expect(screen.getByRole("heading", { name: "c1" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("link", { name: "all connections" }));
+      await advance(100);
+      expect(screen.getByText("No connection is running yet")).toBeInTheDocument();
+    });
+
     test("an empty list that stops refreshing says so too", async () => {
       let down = false;
       (apiFetch as jest.Mock).mockImplementation((url: string) => {

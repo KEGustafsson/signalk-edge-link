@@ -101,6 +101,8 @@ interface Props extends PluginConfigProps {
   hasSiblings: boolean;
   /** The server stopped listing it; the view stays for its unsaved edits. */
   missing?: boolean;
+  /** Called when the user goes to the list. The address alone does not always change. */
+  onLeave: () => void;
   tab: LinkTab;
   onTab: (tab: LinkTab) => void;
   onNotify: (msg: string, type: string) => void;
@@ -114,6 +116,7 @@ export function ConnectionView({
   connectionIndex,
   hasSiblings,
   missing = false,
+  onLeave,
   tab,
   onTab,
   onNotify,
@@ -148,7 +151,7 @@ export function ConnectionView({
   return (
     <article className="connection">
       {hasSiblings && (
-        <a className="back-link" href="#/">
+        <a className="back-link" href="#/" onClick={onLeave}>
           All connections
         </a>
       )}
@@ -160,7 +163,11 @@ export function ConnectionView({
       {missing ? (
         <div className="notice" data-level="attention" role="alert">
           <strong>The server does not list this connection at the moment.</strong> It may be
-          restarting. If it was renamed or removed, go to <a href="#/">all connections</a>.
+          restarting. If it was renamed or removed, go to{" "}
+          <a href="#/" onClick={onLeave}>
+            all connections
+          </a>
+          .
         </div>
       ) : (
         <PollStatus status={pollStatus} hasData={metrics !== null} />

@@ -9,7 +9,7 @@ import {
   SMART_BATCH_INITIAL_ESTIMATE,
   calculateMaxDeltasPerBatch
 } from "../../foundation/constants";
-import { noteLinkEvent } from "../../foundation/link-events";
+import { NO_LINK_EVIDENCE, noteLinkEvent } from "../../foundation/link-events";
 import type { Metrics, MetricsApi, Delta, PathStat } from "../../foundation/types";
 
 interface PathStatEntry {
@@ -230,13 +230,7 @@ function resetMetrics(metrics: Metrics): void {
     ...buildCoreMetrics(),
     ...buildReliabilityMetrics(),
     remoteNetworkQuality: buildRemoteNetworkQuality(),
-    // Written while the connection runs; stale ones would describe the run
-    // before the reset.
-    linkStatus: undefined,
-    linkEvents: undefined,
-    lastHeardAt: undefined,
-    lastAcceptedAt: undefined,
-    lastVesselDataAt: undefined
+    ...NO_LINK_EVIDENCE
   });
   Object.assign(metrics.bandwidth, {
     ...buildBandwidthMetrics(),

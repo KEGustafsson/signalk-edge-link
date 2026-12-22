@@ -119,7 +119,7 @@ describe("a sender without an acknowledged delivery", () => {
   test("a server that answers but never takes the data differs in its options", () => {
     const health = sender({ linkState: "unacknowledged" });
     expect(states(health)).toBe("pass pass fail");
-    expect(codes(health)).toEqual(["data-refused"]);
+    expect(codes(health)).toEqual(["data-unacknowledged"]);
   });
 
   test.each(["unanswered", "unacknowledged", "silent"])(

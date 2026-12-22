@@ -19,6 +19,8 @@ import {
 } from "../../../foundation/constants";
 import { udpSendAsync as _udpSendAsyncShared } from "../../udp-socket-manager";
 import type * as dgram from "dgram";
+import { resolveSelfContext } from "../../../codec/metadata/collect";
+import { encodeSenderIdentity } from "../../../codec/sender-identity";
 import type { ClientContext } from "./context";
 import { handleControlPacket } from "./control-packets";
 import { fleetHelloFields } from "./fleet";
@@ -137,6 +139,19 @@ function pathDictionaryHelloField(ctx: ClientContext): { pathDictionary?: string
   return ctx.state.options?.usePathDictionary ? { pathDictionary: PATH_DICTIONARY_ID } : {};
 }
 
+/** HELLO `vessel` field: which boat this is, once Signal K knows. */
+function vesselHelloField({ app, state }: ClientContext): { vessel?: string } {
+  const { secretKey, stretchAsciiKey } = state.options ?? {};
+  if (!secretKey) return {};
+  const vessel = encodeSenderIdentity(
+    resolveSelfContext(app),
+    app.getSelfPath?.("name"),
+    secretKey,
+    { stretchAsciiKey: !!stretchAsciiKey }
+  );
+  return vessel === null ? {} : { vessel };
+}
+
 /**
  * Send a HELLO packet to identify this client to the server. Callers MUST
  * invoke this once after socket creation and again after every socket
@@ -169,6 +184,7 @@ export async function sendHello(
       instanceId: state.instanceId || "",
       epoch: connectionEpoch,
       ...pathDictionaryHelloField(ctx),
+      ...vesselHelloField(ctx),
       ...fleetHelloFields(ctx),
       ...resyncHelloField(ctx)
     });
@@ -271,6 +287,7 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
           instanceId: state.instanceId || "",
           epoch: connectionEpoch,
           ...pathDictionaryHelloField(ctx),
+          ...vesselHelloField(ctx),
           ...fleetHelloFields(ctx),
           ...resyncHelloField(ctx)
         });

@@ -18,6 +18,7 @@ import { PacketBuilder, PacketParser } from "../../../codec/packet-codec";
 import { SequenceTracker } from "../../reliability/sequence";
 import { ReplayWindow } from "../../reliability/replay-window";
 import { MetricsPublisher } from "../../metrics/publisher";
+import type { SenderIdentity } from "../../../codec/sender-identity";
 import type { ValueDedupState } from "../../../codec/value-dedup";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/types";
 import { createFleetServerState } from "./fleet";
@@ -30,6 +31,14 @@ import {
   UDP_RATE_LIMIT_WINDOW,
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
+
+/** A sender whose session is gone. */
+export interface DepartedSender {
+  name: string;
+  vessel: SenderIdentity | null;
+  heardAt: number;
+  announcedAt: number;
+}
 
 export interface ClientSession {
   key: string;
@@ -49,6 +58,8 @@ export interface ClientSession {
    * HELLO, after a restart or after a switch of bonding links. Null before that.
    */
   announcedAt: number | null;
+  /** The boat the client is on, from its HELLO; null when it did not say. */
+  vessel: SenderIdentity | null;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -220,11 +231,8 @@ export interface ServerContext {
    * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
    */
   handshakedAddresses: Map<string, number>;
-  /**
-   * Senders whose session was removed while they were not heard elsewhere, by
-   * session key, with performance.now() of their last packet.
-   */
-  departedSenders: Map<string, { name: string; heardAt: number }>;
+  /** Senders whose session was removed, by session key. Some may be back by now. */
+  departedSenders: Map<string, DepartedSender>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
   sourceRefs: SourceRefCache;

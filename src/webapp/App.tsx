@@ -112,7 +112,7 @@ function Dashboard() {
   // The connection on screen when the server stops listing it, as it does while
   // the plugin restarts. It stays, with a notice: replacing it would drop its
   // unsaved edits, or show another connection's settings under its address.
-  // Leaving its address, as by "All connections", lets go of it.
+  // Leaving its address, or its page by "All connections", lets go of it.
   const [lastShown, setLastShown] = useState<{ info: ConnectionInfo; at: string | null } | null>(
     null
   );
@@ -169,6 +169,7 @@ function Dashboard() {
           connectionIndex={Math.max(connections.indexOf(shown), 0)}
           hasSiblings={connections.length > 1}
           missing={missing}
+          onLeave={() => setLastShown(null)}
           tab={route.tab}
           onTab={(tab) => navigate({ connectionId: shown.id, tab })}
           onNotify={notify}

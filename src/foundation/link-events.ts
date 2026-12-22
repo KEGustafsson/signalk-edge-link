@@ -14,6 +14,19 @@ import type { LinkEvent, LinkEventRecord, Metrics } from "./types";
 /** Occurrences kept per cause: enough to tell a repeated fault from a stray packet. */
 export const LINK_EVENTS_KEPT = 3;
 
+/**
+ * What a connection starts with. Everything here is written while it runs, so
+ * what a run left behind says nothing about the next one.
+ */
+export const NO_LINK_EVIDENCE: Readonly<Partial<Metrics>> = {
+  linkStatus: undefined,
+  linkEvents: undefined,
+  lastAckedAt: undefined,
+  lastHeardAt: undefined,
+  lastAcceptedAt: undefined,
+  lastVesselDataAt: undefined
+};
+
 export function noteLinkEvent(metrics: Metrics, event: LinkEvent, detail?: string): void {
   const events = (metrics.linkEvents ??= {});
   const record: LinkEventRecord = (events[event] ??= { times: [] });

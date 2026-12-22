@@ -176,6 +176,11 @@ export interface Metrics {
   outOfRangeAcks?: number;
   /** Client: ms since the last ACK that proved the active link delivers. */
   ackAgeMs?: number;
+  /**
+   * Reliable client: performance.now() of that ACK, unset before the first one.
+   * `ackAgeMs` is its age at the last metrics tick, for display.
+   */
+  lastAckedAt?: number;
   /** Reliable client: link status from the last metrics tick. */
   linkStatus?: ClientLinkStatus;
   /** Recent faults by cause (foundation/link-events.ts). */

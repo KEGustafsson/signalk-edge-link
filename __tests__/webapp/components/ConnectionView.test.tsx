@@ -87,6 +87,7 @@ function Harness({
       connection={connection}
       connectionIndex={0}
       hasSiblings={false}
+      onLeave={jest.fn()}
       tab={tab}
       onTab={setTab}
       onNotify={onNotify}

@@ -10,6 +10,7 @@
 
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientSession } from "./context";
+import { rememberDeparted } from "./senders";
 import { bindBuilderEpochForPeer, preAuthRateLimited } from "./context";
 import { serialAhead } from "../../../foundation/serial";
 
@@ -19,11 +20,6 @@ import {
   UDP_RATE_LIMIT_WINDOW,
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
-
-/** Senders remembered after their session was removed; the oldest are forgotten. */
-const DEPARTED_SENDERS_MAX = 100;
-/** Packets of a sender that changed its address can still arrive from the old one for this long. */
-const HANDOVER_MS = 10_000;
 
 /**
  * Get or create a session object for the given rinfo.
@@ -173,6 +169,7 @@ export function getOrCreateSession(
     lastPacketTime: Date.now(),
     heardAt: performance.now(),
     announcedAt: null,
+    vessel: null,
     // per-session loss window counters
     lossBaseSeq: null,
     lossHighestSeq: null,
@@ -203,60 +200,13 @@ export function getOrCreateSession(
   return session;
 }
 
-/** The connection id a sender announced, without the address its session id carries. */
-export function senderName(session: Pick<ClientSession, "sourceClientInstanceId">): string | null {
-  const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
-  return name && address ? name : null;
-}
-
-/**
- * Whether `session` belongs to a sender that is now heard from another address,
- * as after a restart, a network change or a switch of bonding links.
- *
- * The announced name alone does not tell: several boats may use the same one.
- * A sender that moved announces itself at the new address and is silent at the
- * old one from then on; a second boat keeps talking.
- */
-export function hasMoved(ctx: ServerContext, session: ClientSession): boolean {
-  const name = senderName(session);
-  const announcedAt = session.announcedAt ?? -Infinity;
-  if (!name) return false;
-  for (const other of ctx.clientSessions.values()) {
-    if (
-      other.announcedAt !== null &&
-      other.announcedAt > announcedAt &&
-      other.announcedAt >= session.heardAt - HANDOVER_MS &&
-      senderName(other) === name
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** A sender starts to talk from this address. If it was gone, it is back. */
-export function noteAnnounced(ctx: ServerContext, session: ClientSession): void {
-  session.announcedAt = performance.now();
-  const name = senderName(session);
-  for (const [key, departed] of ctx.departedSenders) {
-    if (departed.name === name) ctx.departedSenders.delete(key);
-  }
-}
-
-/** Remove a session. Who left and when stays known, so the operator can still see it. */
+/** Remove a session. */
 function removeSession(ctx: ServerContext, key: string): void {
   const session = ctx.clientSessions.get(key);
   if (!session) return;
   session.sequenceTracker.reset();
   ctx.clientSessions.delete(key);
-  const name = senderName(session);
-  if (!name || hasMoved(ctx, session)) return;
-  // Deleting first moves the entry to the end, so the oldest one is forgotten.
-  ctx.departedSenders.delete(key);
-  ctx.departedSenders.set(key, { name, heardAt: session.heardAt });
-  if (ctx.departedSenders.size > DEPARTED_SENDERS_MAX) {
-    ctx.departedSenders.delete(ctx.departedSenders.keys().next().value!);
-  }
+  rememberDeparted(ctx, session);
 }
 
 /**

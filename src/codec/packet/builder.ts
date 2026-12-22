@@ -266,6 +266,8 @@ export class PacketBuilder {
       /** PATH_DICTIONARY_ID of the sender's path dictionary, sent when it
        *  encodes paths with the dictionary. */
       pathDictionary?: string;
+      /** Encrypted vessel and its name (codec/sender-identity). */
+      vessel?: string;
     } = {},
     options: { secretKey?: string; protocolVersion?: number } = {}
   ): Buffer {
@@ -301,6 +303,9 @@ export class PacketBuilder {
     }
     if (typeof info.pathDictionary === "string" && info.pathDictionary.length > 0) {
       payload.pathDictionary = info.pathDictionary;
+    }
+    if (typeof info.vessel === "string" && info.vessel.length > 0) {
+      payload.vessel = info.vessel;
     }
     return this._buildPacket(PacketType.HELLO, Buffer.from(JSON.stringify(payload)), {}, options);
   }
