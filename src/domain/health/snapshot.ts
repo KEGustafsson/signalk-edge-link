@@ -66,7 +66,7 @@ export interface ReceiverSnapshot extends CommonSnapshot {
   role: "receiver";
   /** Time since any sender was heard, by data or heartbeat; null when none was. */
   heardAgeMs: number | null;
-  /** Time since the last data this side could use, values or not; null when none. */
+  /** Time since the last keepalive or data this side could use; null when none. */
   acceptedAgeMs: number | null;
   /** What did not match in the packets refused recently, the most telling first. */
   refusals: RefusalReason[];

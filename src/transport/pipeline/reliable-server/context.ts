@@ -231,7 +231,7 @@ export interface ServerContext {
    * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
    */
   handshakedAddresses: Map<string, number>;
-  /** Senders whose session was removed, by session key. Some may be back by now. */
+  /** Senders whose session was removed (see senders.ts). Some may be back by now. */
   departedSenders: Map<string, DepartedSender>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
