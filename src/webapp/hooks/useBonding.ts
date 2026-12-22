@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BondingData } from "../types";
 import { bondingFailoverPath, bondingPath } from "../utils";
+import { withTimeout } from "../utils/withTimeout";
 import { useApi, ApiError, readErrorMessage } from "./useApi";
 
 type Notify = (message: string, type: string) => void;
@@ -25,9 +26,13 @@ export function useBonding(
   const load = useCallback(async () => {
     const epoch = ++epochRef.current;
     try {
-      const res = await request(bondingPath(connId));
+      const controller = new AbortController();
+      const res = await withTimeout(
+        request(bondingPath(connId), { signal: controller.signal }),
+        controller
+      );
       if (!res.ok) return;
-      const data: BondingData = await res.json();
+      const data = await withTimeout<BondingData>(res.json(), controller);
       if (epoch === epochRef.current) setBonding(data);
     } catch {
       // Auth failures raise the token form through useApi; anything else keeps

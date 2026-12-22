@@ -1,17 +1,32 @@
 "use strict";
 
 const createMetrics = require("../lib/metrics");
+const {
+  noteLinkEvent,
+  recentLinkEvent,
+  LINK_EVENTS_KEPT
+} = require("../lib/foundation/link-events");
 const { buildLinkHealth, listLinkPeers } = require("../lib/routes/link-health");
 
-const NOW = 1_800_000_000_000;
+const NOW = 5_000_000;
 const QUALITY = { packetLoss: 0 };
 
+let mono;
+beforeEach(() => {
+  mono = NOW;
+  jest.spyOn(performance, "now").mockImplementation(() => mono);
+});
+afterEach(() => jest.restoreAllMocks());
+
+/** `paths` maps each path to how long ago its value passed. */
 function makeBundle({ state = {}, metrics = {}, paths = {} } = {}) {
   const metricsApi = createMetrics();
-  Object.assign(metricsApi.metrics, { startTime: NOW - 600_000 }, metrics);
+  Object.assign(metricsApi.metrics, { startTime: Date.now() - 600_000 }, metrics);
   for (const [path, ageMs] of Object.entries(paths)) {
-    metricsApi.metrics.pathStats.set(path, { count: 1, bytes: 1, lastUpdate: NOW - ageMs });
+    mono = NOW - ageMs;
+    metricsApi.trackPathStats({ updates: [{ values: [{ path, value: 1 }] }] });
   }
+  mono = NOW;
   return {
     id: "c1",
     name: "c1",
@@ -29,27 +44,62 @@ function makeBundle({ state = {}, metrics = {}, paths = {} } = {}) {
 
 const connected = { linkStatus: { state: "connected", message: "Connected" } };
 const codes = (bundle, quality = QUALITY) =>
-  buildLinkHealth(bundle, quality, NOW).findings.map((f) => f.code);
+  buildLinkHealth(bundle, quality).findings.map((f) => f.code);
 
-function serverState(sessions) {
+function serverState(sessions, departedSenders = []) {
   return {
     isServerMode: true,
     instanceStatus: "Server listening on port 4446",
-    pipelineServer: { getMetrics: () => ({ sessions }) }
+    pipelineServer: { getMetrics: () => ({ sessions, departedSenders }) }
   };
 }
+const session = (name, ageMs, telemetry) => ({
+  name,
+  heardAt: NOW - ageMs,
+  remoteTelemetry: telemetry
+});
+
+describe("link events", () => {
+  test("a fault counts while it repeats within the window", () => {
+    const { metrics } = createMetrics();
+    noteLinkEvent(metrics, "send-failed", "first");
+    noteLinkEvent(metrics, "send-failed", "second");
+    expect(recentLinkEvent(metrics, "send-failed", 1000)).toBeNull();
+    noteLinkEvent(metrics, "send-failed", "third");
+    mono += 400;
+    expect(recentLinkEvent(metrics, "send-failed", 1000)).toEqual({ ageMs: 400, detail: "third" });
+    mono += 600;
+    expect(recentLinkEvent(metrics, "send-failed", 1000)).toBeNull();
+    expect(recentLinkEvent(metrics, "refused-key", 1000)).toBeNull();
+  });
+
+  test("keeps only the latest occurrences, and a reset clears them", () => {
+    const metricsApi = createMetrics();
+    for (let i = 0; i < 100; i++) {
+      metricsApi.recordError("udpSend", `error ${i}`);
+    }
+    expect(metricsApi.metrics.linkEvents["send-failed"].times).toHaveLength(LINK_EVENTS_KEPT);
+    metricsApi.resetMetrics();
+    expect(recentLinkEvent(metricsApi.metrics, "send-failed", 1000)).toBeNull();
+  });
+});
 
 test("vessel data keeps a connected sender ok", () => {
   const bundle = makeBundle({ metrics: connected, paths: { "navigation.position": 500 } });
-  expect(buildLinkHealth(bundle, QUALITY, NOW).level).toBe("ok");
+  expect(buildLinkHealth(bundle, QUALITY).level).toBe("ok");
 });
 
-test("this plugin's own telemetry does not count as vessel data", () => {
-  const bundle = makeBundle({
-    metrics: connected,
-    paths: { "networking.edgeLink.c1.rtt": 500, "networking.modem.rtt": 500 }
-  });
-  expect(codes(bundle)).toEqual(["nothing-to-send"]);
+test("this plugin's own telemetry does not count as vessel data, a modem's does", () => {
+  const own = { "networking.edgeLink.c1.packetLoss": 500, "networking.modem.c1.rtt": 500 };
+  expect(codes(makeBundle({ metrics: connected, paths: own }))).toEqual(["nothing-to-send"]);
+  const modem = { "networking.modem.signalStrength": 500 };
+  expect(codes(makeBundle({ metrics: connected, paths: modem }))).toEqual([]);
+});
+
+test("setting the system clock back does not make old data new", () => {
+  const bundle = makeBundle({ metrics: connected, paths: { "navigation.position": 600_000 } });
+  jest.spyOn(Date, "now").mockReturnValue(1000);
+  expect(codes(bundle)).toEqual(["data-stale"]);
 });
 
 test("an unhealthy link status is a link problem, not a stopped connection", () => {
@@ -64,74 +114,65 @@ test("an unhealthy link status is a link problem, not a stopped connection", () 
 
 test("an unhealthy status set by anything else stops the connection", () => {
   const bundle = makeBundle({
-    state: {
-      isHealthy: false,
-      instanceStatus: "Subscription error - data transmission paused"
-    },
+    state: { isHealthy: false, instanceStatus: "Subscription error - data transmission paused" },
     metrics: connected
   });
-  const health = buildLinkHealth(bundle, QUALITY, NOW);
-  expect(health.findings[0]).toMatchObject({
+  expect(buildLinkHealth(bundle, QUALITY).findings[0]).toMatchObject({
     code: "not-running",
     detail: "Subscription error - data transmission paused"
   });
 });
 
-test("only recent errors explain a silent receiver", () => {
-  const errorsAt = (ageMs) =>
-    Array.from({ length: 5 }, () => ({
-      category: "encryption",
-      message: "v2 authentication failed",
-      timestamp: NOW - ageMs
-    }));
-  const at = (ageMs) =>
-    makeBundle({ state: serverState([]), metrics: { recentErrors: errorsAt(ageMs) } });
-  expect(codes(at(1000))).toEqual(["wrong-key"]);
-  expect(codes(at(3_600_000))).toEqual(["never-heard"]);
+test("a share of lost packets needs enough packets to mean anything", () => {
+  const bundle = makeBundle({ metrics: connected, paths: { "navigation.position": 500 } });
+  bundle.metricsApi.metrics.bandwidth.packetsOut = 5;
+  expect(codes(bundle, { packetLoss: 0.4 })).toEqual([]);
+  bundle.metricsApi.metrics.bandwidth.packetsOut = 500;
+  expect(codes(bundle, { packetLoss: 0.4 })).toEqual(["packet-loss"]);
 });
 
-test("a receiver is in contact while any of its senders is", () => {
+test("the bonding manager's links reach the diagnosis", () => {
+  const getState = () => ({
+    activeLink: "primary",
+    links: { primary: { status: "active" }, backup: { status: "down" } }
+  });
   const bundle = makeBundle({
-    state: serverState([{ lastPacketTime: NOW - 280_000 }, { lastPacketTime: NOW - 2000 }]),
-    metrics: { deltasReceived: 9 },
-    paths: { "navigation.position": 2000 }
+    state: { pipeline: { getBondingManager: () => ({ getState }) } },
+    metrics: connected,
+    paths: { "navigation.position": 500 }
   });
-  expect(buildLinkHealth(bundle, QUALITY, NOW).level).toBe("ok");
+  expect(buildLinkHealth(bundle, QUALITY).headline).toBe("The backup link is down");
 });
 
-test("a Basic receiver takes the sender's own telemetry as a sign of life", () => {
-  const basic = (paths) =>
-    makeBundle({
-      state: { isServerMode: true, options: { protocolVersion: 1, udpPort: 4446 } },
-      metrics: { deltasReceived: 9 },
-      paths
+describe("listLinkPeers", () => {
+  test("a sender that restarted counts once, by its latest session", () => {
+    const { state } = makeBundle({
+      state: serverState([
+        session("aurora", 200_000, { rtt: 900 }),
+        session("aurora", 300, { rtt: 42, packetLoss: 0.01 }),
+        session(null, 900, null),
+        session(null, 700, {})
+      ])
     });
-  expect(codes(basic({ "networking.modem.rtt": 2000 }))).toEqual(["data-stale"]);
-  expect(codes(basic({ "navigation.position": 2000 }))).toEqual([]);
-  expect(codes(basic({ "navigation.position": 600_000 }))).toEqual(["contact-lost"]);
-});
-
-test("peers carry the sender's connection id without its address", () => {
-  const { state } = makeBundle({
-    state: serverState([
-      {
-        instanceId: "home-via-lte@203.0.113.7:51000",
-        lastPacketTime: NOW - 300,
-        remoteTelemetry: { rtt: 42 }
-      },
-      { instanceId: "203.0.113.9:51000", lastPacketTime: NOW - 900, remoteTelemetry: null },
-      { instanceId: null, lastPacketTime: NOW + 50, remoteTelemetry: {} }
-    ])
+    expect(listLinkPeers(state)).toEqual([
+      { name: "aurora", lastSeenMs: 300, rtt: 42, packetLoss: 0.01 },
+      { name: null, lastSeenMs: 700 },
+      { name: null, lastSeenMs: 900 }
+    ]);
   });
-  const peers = listLinkPeers(state, NOW);
-  expect(peers).toEqual([
-    { name: "home-via-lte", lastSeenMs: 300, rtt: 42 },
-    { name: null, lastSeenMs: 900 },
-    { name: null, lastSeenMs: 0 }
-  ]);
-  expect(JSON.stringify(peers)).not.toContain("203.0.113");
-});
 
-test("a sender has no peers", () => {
-  expect(listLinkPeers(makeBundle().state, NOW)).toEqual([]);
+  test("a sender whose session expired stays listed until it returns", () => {
+    const departed = [{ name: "borealis", heardAt: NOW - 3_600_000 }];
+    const gone = makeBundle({ state: serverState([session("aurora", 300)], departed) });
+    expect(listLinkPeers(gone.state)).toEqual([
+      { name: "aurora", lastSeenMs: 300 },
+      { name: "borealis", lastSeenMs: 3_600_000 }
+    ]);
+    const back = makeBundle({ state: serverState([session("borealis", 300)], departed) });
+    expect(listLinkPeers(back.state)).toEqual([{ name: "borealis", lastSeenMs: 300 }]);
+  });
+
+  test("a client has none", () => {
+    expect(listLinkPeers(makeBundle().state)).toEqual([]);
+  });
 });

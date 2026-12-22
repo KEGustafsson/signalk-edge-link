@@ -433,6 +433,10 @@ export async function unpackDecrypt(
     const decrypted = decryptBinary(packet, secretKey, {
       stretchAsciiKey: !!state.options.stretchAsciiKey
     });
+    // Before the content is looked at: a keepalive holds no values, and an idle
+    // vessel sends nothing else.
+    metrics.lastHeardAt = performance.now();
+    metrics.lastAcceptedAt = metrics.lastHeardAt;
 
     const parsed = await decompressAndParse(
       app,

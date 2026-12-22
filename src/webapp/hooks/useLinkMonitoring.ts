@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CongestionData, MonitoringData } from "../types";
 import { congestionPath, monitoringPath } from "../utils";
+import { withTimeout } from "../utils/withTimeout";
 import { useApi } from "./useApi";
 
 interface LinkMonitoring {
@@ -28,8 +29,9 @@ export function useLinkMonitoring(
 
     const getJson = async <T>(url: string): Promise<T | undefined> => {
       try {
-        const res = await request(url);
-        return res.ok ? ((await res.json()) as T) : undefined;
+        const controller = new AbortController();
+        const res = await withTimeout(request(url, { signal: controller.signal }), controller);
+        return res.ok ? ((await withTimeout(res.json(), controller)) as T) : undefined;
       } catch {
         // Auth failures raise the token form through useApi; for anything else
         // the card for this figure stays empty.

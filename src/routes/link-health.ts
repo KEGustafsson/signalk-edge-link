@@ -2,67 +2,69 @@
 
 /** Collects a connection's runtime state into the diagnosis the API reports. */
 
+import { recentLinkEvent } from "../foundation/link-events";
 import { assessLinkHealth } from "../domain/health/link-health";
-import { RECENT_ERROR_MS, type LinkSnapshot } from "../domain/health/snapshot";
+import {
+  PACKET_LOSS_MIN_PACKETS,
+  RECENT_FAULT_MS,
+  type LinkSnapshot,
+  type RefusalReason
+} from "../domain/health/snapshot";
+import type { LinkEvent } from "../foundation/types";
 import type { LinkHealth } from "../shared/link-health";
 import type { EffectiveNetworkQuality, InstanceBundle, InstanceState, Metrics } from "./types";
 
-/** A sender this receiver currently has a session with. */
+/** A sender this receiver has a session with, or had one with before it went quiet. */
 export interface LinkPeer {
   /** The sender's connection id, or null when it did not give one. */
   name: string | null;
   lastSeenMs: number;
   rtt?: number;
+  packetLoss?: number;
 }
 
+interface PipelineSession {
+  name: string | null;
+  heardAt: number;
+  remoteTelemetry?: { rtt?: number; packetLoss?: number } | null;
+}
+
+const since = (time: number | undefined): number | null =>
+  time === undefined ? null : Math.max(0, performance.now() - time);
+
 /**
- * This plugin's own telemetry. It keeps flowing when the vessel's instruments
- * are off, so it must not count as vessel data.
+ * The senders of a reliable receiver; empty in every other mode. A sender that
+ * restarted or changed networks has several sessions for a while: only the
+ * latest one counts.
  */
-const OWN_PATHS = /^networking\.(?:edgeLink|modem)\./;
-
-const age = (now: number, then: number): number => Math.max(0, now - then);
-
-/** Time since the last value of any kind, and since the last one of the vessel. */
-function dataAges(metrics: Metrics, now: number): { any: number | null; vessel: number | null } {
-  let any = 0;
-  let vessel = 0;
-  for (const [path, { lastUpdate }] of metrics.pathStats) {
-    if (lastUpdate > any) any = lastUpdate;
-    if (lastUpdate > vessel && !OWN_PATHS.test(path)) vessel = lastUpdate;
+export function listLinkPeers(state: InstanceState): LinkPeer[] {
+  const { sessions = [], departedSenders = [] } = (state.pipelineServer?.getMetrics?.() ?? {}) as {
+    sessions?: PipelineSession[];
+    departedSenders?: Array<{ name: string; heardAt: number }>;
+  };
+  const peers: LinkPeer[] = [];
+  const named = new Set<string>();
+  const add = (peer: LinkPeer): void => {
+    if (peer.name !== null) {
+      if (named.has(peer.name)) return;
+      named.add(peer.name);
+    }
+    peers.push(peer);
+  };
+  for (const { name, heardAt, remoteTelemetry } of [...sessions].sort(
+    (a, b) => b.heardAt - a.heardAt
+  )) {
+    add({
+      name,
+      lastSeenMs: since(heardAt) ?? 0,
+      ...(typeof remoteTelemetry?.rtt === "number" && { rtt: remoteTelemetry.rtt }),
+      ...(typeof remoteTelemetry?.packetLoss === "number" && {
+        packetLoss: remoteTelemetry.packetLoss
+      })
+    });
   }
-  return {
-    any: any > 0 ? age(now, any) : null,
-    vessel: vessel > 0 ? age(now, vessel) : null
-  };
-}
-
-/**
- * Time since a sender was last heard. Basic (v1) has no sessions, so any value
- * that arrived, the sender's own telemetry included, is the sign of life.
- */
-function peerAge(reliable: boolean, peers: LinkPeer[], anyDataAge: number | null): number | null {
-  if (!reliable) return anyDataAge;
-  return peers.length > 0 ? Math.min(...peers.map((peer) => peer.lastSeenMs)) : null;
-}
-
-/** The senders a reliable receiver has a session with; empty in every other mode. */
-export function listLinkPeers(state: InstanceState, now: number = Date.now()): LinkPeer[] {
-  const { sessions } = (state.pipelineServer?.getMetrics?.() ?? {}) as {
-    sessions?: Array<{
-      instanceId?: string | null;
-      lastPacketTime: number;
-      remoteTelemetry?: { rtt?: number } | null;
-    }>;
-  };
-  return (sessions ?? []).map((session) => ({
-    // Session ids are "<connection id>@<address>:<port>"; the address stays out.
-    name: session.instanceId?.includes("@") ? session.instanceId.split("@")[0] || null : null,
-    lastSeenMs: age(now, session.lastPacketTime),
-    ...(typeof session.remoteTelemetry?.rtt === "number"
-      ? { rtt: session.remoteTelemetry.rtt }
-      : {})
-  }));
+  for (const { name, heardAt } of departedSenders) add({ name, lastSeenMs: since(heardAt) ?? 0 });
+  return peers;
 }
 
 /** A status that is not the link's own report: startup, socket or subscription trouble. */
@@ -71,36 +73,79 @@ function currentFault(state: InstanceState, metrics: Metrics): string | null {
   return state.instanceStatus || "Not started";
 }
 
-export function buildLinkHealth(
-  bundle: InstanceBundle,
-  network: EffectiveNetworkQuality,
-  now: number = Date.now()
-): LinkHealth {
-  const { state } = bundle;
-  const { metrics } = bundle.metricsApi;
-  const reliable = (state.options?.protocolVersion ?? 1) >= 2;
-  const ages = dataAges(metrics, now);
-  const snapshot: LinkSnapshot = {
-    role: state.isServerMode ? "receiver" : "sender",
-    reliable,
-    uptimeMs: age(now, metrics.startTime),
+/** The specific causes first: a mismatched option can also fail as a wrong key. */
+const REFUSALS: Array<[LinkEvent, RefusalReason]> = [
+  ["refused-epoch", "epoch"],
+  ["refused-headers", "headers"],
+  ["refused-key", "key"],
+  ["refused-format", "format"]
+];
+
+function bondingState(state: InstanceState, metrics: Metrics) {
+  const manager = state.pipeline?.getBondingManager?.();
+  const { linkStatus } = metrics;
+  if (linkStatus?.state === "partial") {
+    return { active: "primary", down: [], error: linkStatus.cause ?? linkStatus.message };
+  }
+  if (!manager) return undefined;
+  const { activeLink, links } = manager.getState() as {
+    activeLink: string;
+    links?: Record<string, { status?: string }>;
+  };
+  const down = Object.entries(links ?? {})
+    .filter(([, link]) => link.status === "down")
+    .map(([name]) => name);
+  return { active: activeLink, down, error: null };
+}
+
+function takeSnapshot(
+  { state, metricsApi: { metrics } }: InstanceBundle,
+  network: EffectiveNetworkQuality
+): LinkSnapshot {
+  const repeated = (event: LinkEvent) => recentLinkEvent(metrics, event, RECENT_FAULT_MS);
+  const common = {
+    reliable: (state.options?.protocolVersion ?? 1) >= 2,
+    uptimeMs: Math.max(0, Date.now() - metrics.startTime),
     port: state.options?.udpPort,
-    address: state.isServerMode ? undefined : state.options?.udpAddress,
     fault: currentFault(state, metrics),
+    dataAgeMs: since(metrics.lastVesselDataAt)
+  };
+  if (state.isServerMode) {
+    return {
+      ...common,
+      role: "receiver",
+      heardAgeMs: since(metrics.lastHeardAt),
+      acceptedAgeMs: since(metrics.lastAcceptedAt),
+      refusals: REFUSALS.filter(([event]) => repeated(event)).map(([, reason]) => reason),
+      peers: listLinkPeers(state).map(({ name, lastSeenMs, packetLoss }) => ({
+        name,
+        lastHeardMs: lastSeenMs,
+        packetLoss
+      })),
+      rateLimitedPackets: metrics.rateLimitedPackets ?? 0
+    };
+  }
+  const failure = repeated("send-failed");
+  return {
+    ...common,
+    role: "sender",
+    address: state.options?.udpAddress,
     linkState: metrics.linkStatus?.state,
     lastAckAgeMs: metrics.ackAgeMs,
-    peerAgeMs: peerAge(reliable, listLinkPeers(state, now), ages.any),
-    packetsReceived: metrics.deltasReceived + (metrics.dataPacketsReceived ?? 0),
-    dataAgeMs: ages.vessel,
-    packetLoss: network.packetLoss,
-    recentErrors: (metrics.recentErrors ?? []).filter(
-      (error) => age(now, error.timestamp) < RECENT_ERROR_MS
-    ),
-    rejectedReplies: metrics.rejectedControlPackets ?? 0,
-    unreadableReplies: state.isServerMode ? 0 : metrics.malformedPackets,
-    rateLimitedPackets: metrics.rateLimitedPackets ?? 0,
+    packetLoss:
+      metrics.bandwidth.packetsOut >= PACKET_LOSS_MIN_PACKETS ? network.packetLoss : undefined,
+    sendFailure: failure && { ageMs: failure.ageMs, error: failure.detail ?? "Unknown error" },
+    foreignReplies: repeated("reply-foreign") !== null,
+    unreadableReplies: repeated("reply-unreadable") !== null,
+    bonding: bondingState(state, metrics),
     droppedUpdates: metrics.droppedDeltaCount ?? 0,
     fleetState: metrics.fleet?.state
   };
-  return assessLinkHealth(snapshot);
+}
+
+export function buildLinkHealth(
+  bundle: InstanceBundle,
+  network: EffectiveNetworkQuality
+): LinkHealth {
+  return assessLinkHealth(takeSnapshot(bundle, network));
 }

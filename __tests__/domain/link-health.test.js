@@ -3,11 +3,7 @@
 const { assessLinkHealth } = require("../../lib/domain/health/link-health");
 const { describeDuration } = require("../../lib/domain/health/common");
 const { CONTACT_LOST_MS } = require("../../lib/shared/link-health");
-const {
-  DATA_STALE_MS,
-  STARTUP_GRACE_MS,
-  UNUSABLE_PACKETS_MIN
-} = require("../../lib/domain/health/snapshot");
+const { DATA_STALE_MS, STARTUP_GRACE_MS } = require("../../lib/domain/health/snapshot");
 
 const MINUTE = 60_000;
 
@@ -20,32 +16,31 @@ const healthySender = {
   fault: null,
   linkState: "connected",
   lastAckAgeMs: 200,
-  peerAgeMs: null,
-  packetsReceived: 0,
   dataAgeMs: 1000,
   packetLoss: 0,
-  recentErrors: [],
-  rejectedReplies: 0,
-  unreadableReplies: 0,
-  rateLimitedPackets: 0,
+  sendFailure: null,
+  foreignReplies: false,
+  unreadableReplies: false,
   droppedUpdates: 0
 };
 const healthyReceiver = {
-  ...healthySender,
   role: "receiver",
-  address: undefined,
-  linkState: undefined,
-  lastAckAgeMs: undefined,
-  peerAgeMs: 1000,
-  packetsReceived: 500
+  reliable: true,
+  uptimeMs: 10 * MINUTE,
+  port: 4446,
+  fault: null,
+  dataAgeMs: 1000,
+  heardAgeMs: 200,
+  acceptedAgeMs: 200,
+  refusals: [],
+  peers: [{ name: "aurora", lastHeardMs: 200, packetLoss: 0 }],
+  rateLimitedPackets: 0
 };
 
 const sender = (over = {}) => assessLinkHealth({ ...healthySender, ...over });
 const receiver = (over = {}) => assessLinkHealth({ ...healthyReceiver, ...over });
 const codes = (health) => health.findings.map((f) => f.code);
 const states = (health) => health.checks.map((c) => c.state).join(" ");
-const errors = (count, category, message) =>
-  Array.from({ length: count }, () => ({ category, message }));
 
 describe("a working link", () => {
   test("a sender whose data is acknowledged is ok with nothing to report", () => {
@@ -77,7 +72,7 @@ describe("a working link", () => {
     expect(health.findings[0]).toMatchObject({
       code: "updates-dropped",
       severity: "info",
-      title: "12,000 updates were skipped since the start"
+      title: "12,000 updates were not sent since the start"
     });
   });
 });
@@ -88,11 +83,21 @@ describe("a connection that does not run", () => {
     expect(health.level).toBe("down");
     expect(states(health)).toBe("fail waiting waiting");
     expect(health.findings[0].detail).toBe("Failed to start – port 4446 already in use");
-    expect(health.findings[0].steps[0]).toContain("already uses UDP port 4446");
+  });
+
+  test.each([
+    ["Failed to start – port 4446 already in use", /already uses UDP port 4446/],
+    ["Failed to start – bind EADDRINUSE 0.0.0.0:4446", /already uses UDP port 4446/],
+    ["Failed to start – permission denied for port 4446", /does not let Signal K use/],
+    ["Failed to start – bind EACCES 0.0.0.0:4446", /does not let Signal K use/],
+    ["Subscription error - data transmission paused", /what this connection is set to send/],
+    ["Something else", /server log/]
+  ])("%s", (fault, step) => {
+    expect(receiver({ fault }).findings[0].steps[0]).toMatch(step);
   });
 });
 
-describe("a sender without an answer", () => {
+describe("a sender without an acknowledged delivery", () => {
   const unanswered = { linkState: "unanswered", lastAckAgeMs: undefined };
 
   test("is connecting during the start-up grace time, then down", () => {
@@ -107,16 +112,29 @@ describe("a sender without an answer", () => {
     expect(health.findings[0].detail).toContain("shore.example.com, UDP port 4446");
   });
 
-  test("names replies from another address and replies it cannot verify", () => {
-    expect(codes(sender({ ...unanswered, rejectedReplies: 4 }))).toEqual(["reply-address"]);
-    expect(codes(sender({ ...unanswered, unreadableReplies: 4 }))).toEqual(["reply-unreadable"]);
+  test("is connecting while the first data waits for its answer", () => {
+    expect(codes(sender({ linkState: "connecting" }))).toEqual(["connecting"]);
   });
 
-  test("the same counters say nothing once the link is connected", () => {
-    expect(codes(sender({ rejectedReplies: 4, unreadableReplies: 4 }))).toEqual([]);
+  test("a server that answers but never takes the data differs in its options", () => {
+    const health = sender({ linkState: "unacknowledged" });
+    expect(states(health)).toBe("pass pass fail");
+    expect(codes(health)).toEqual(["data-refused"]);
   });
 
-  test("a server that answered before is reported as lost, with the time", () => {
+  test.each(["unanswered", "unacknowledged", "silent"])(
+    "replies it cannot use explain a link that is %s",
+    (linkState) => {
+      expect(codes(sender({ linkState, foreignReplies: true }))).toEqual(["reply-address"]);
+      expect(codes(sender({ linkState, unreadableReplies: true }))).toEqual(["reply-unreadable"]);
+    }
+  );
+
+  test("the same replies say nothing once the link is connected", () => {
+    expect(codes(sender({ foreignReplies: true, unreadableReplies: true }))).toEqual([]);
+  });
+
+  test("a server that acknowledged data before is reported as lost, with the time", () => {
     const health = sender({ linkState: "silent", lastAckAgeMs: 3 * MINUTE });
     expect(health.level).toBe("down");
     expect(codes(health)).toEqual(["contact-lost"]);
@@ -128,15 +146,39 @@ describe("a sender without an answer", () => {
   });
 });
 
+describe("a sender that cannot send", () => {
+  const failure = (error) => ({ sendFailure: { ageMs: 500, error } });
+
+  test.each([
+    ["getaddrinfo ENOTFOUND shore.example.com (ENOTFOUND)", /cannot be found/],
+    ["send ENETUNREACH 10.0.0.1:4446 (ENETUNREACH)", /no network connection/],
+    ["send EMSGSIZE (EMSGSIZE)", /cannot send/]
+  ])("%s", (error, title) => {
+    const health = sender({ linkState: "unanswered", ...failure(error) });
+    expect(states(health)).toBe("pass fail waiting");
+    expect(codes(health)).toEqual(["cannot-send"]);
+    expect(health.headline).toMatch(title);
+  });
+
+  test("an error does not matter once data gets through again", () => {
+    expect(codes(sender(failure("ENETUNREACH")))).toEqual([]);
+    const basic = { reliable: false, linkState: undefined, ...failure("ENETUNREACH") };
+    expect(codes(sender({ ...basic, dataAgeMs: 100 }))).toEqual(["unconfirmed"]);
+    expect(codes(sender({ ...basic, dataAgeMs: 900 }))).toEqual(["cannot-send"]);
+    expect(codes(sender({ ...basic, dataAgeMs: null }))).toEqual(["cannot-send"]);
+  });
+});
+
 describe("a sender in contact", () => {
-  test("no data at all needs attention after the grace time", () => {
-    expect(codes(sender({ dataAgeMs: null, uptimeMs: STARTUP_GRACE_MS - 1 }))).toEqual([
-      "collecting"
-    ]);
+  test("no data is idle, with steps once the start is over", () => {
+    expect(sender({ dataAgeMs: null, uptimeMs: STARTUP_GRACE_MS - 1 }).findings[0].steps).toEqual(
+      []
+    );
     const health = sender({ dataAgeMs: null });
-    expect(health.level).toBe("attention");
+    expect(health.level).toBe("idle");
     expect(states(health)).toBe("pass pass waiting");
     expect(codes(health)).toEqual(["nothing-to-send"]);
+    expect(health.findings[0].steps).not.toEqual([]);
   });
 
   test("old data is idle, not a fault", () => {
@@ -146,12 +188,32 @@ describe("a sender in contact", () => {
     expect(health.findings[0].detail).toContain("2 minutes ago");
   });
 
+  test("bonding names the link that is down, and why it cannot start", () => {
+    const backupDown = sender({ bonding: { active: "primary", down: ["backup"], error: null } });
+    expect(backupDown.level).toBe("attention");
+    expect(backupDown.headline).toBe("The backup link is down");
+    const afterFailover = sender({
+      bonding: { active: "backup", down: ["primary"], error: null }
+    });
+    expect(afterFailover.headline).toBe("The primary link is down");
+    const broken = sender({
+      linkState: "partial",
+      bonding: { active: "primary", down: [], error: "bind EADDRNOTAVAIL 10.9.9.9" }
+    });
+    expect(codes(broken)).toEqual(["one-link"]);
+    expect(broken.findings[0].detail).toContain("bind EADDRNOTAVAIL 10.9.9.9");
+    expect(codes(sender({ bonding: { active: "primary", down: [], error: null } }))).toEqual([]);
+  });
+
   test("the most severe finding gives the headline", () => {
-    const health = sender({ linkState: "partial", dataAgeMs: DATA_STALE_MS, packetLoss: 0.25 });
+    const health = sender({
+      bonding: { active: "primary", down: ["backup"], error: null },
+      dataAgeMs: DATA_STALE_MS,
+      packetLoss: 0.25
+    });
     expect(health.level).toBe("attention");
     expect(codes(health)).toEqual(["one-link", "packet-loss", "data-stale"]);
-    expect(health.headline).toBe("Running on one link only");
-    expect(states(health)).toBe("pass pass waiting");
+    expect(health.headline).toBe("The backup link is down");
     expect(health.findings[1].title).toContain("25%");
   });
 
@@ -165,75 +227,99 @@ describe("a sender in contact", () => {
   });
 });
 
-describe("a receiver without contact", () => {
-  const silent = { peerAgeMs: null, dataAgeMs: null };
+describe("a receiver", () => {
+  const silent = { heardAgeMs: null, acceptedAgeMs: null, dataAgeMs: null, peers: [] };
 
   test("that never heard anything waits, and says how to be reached", () => {
-    const health = receiver({ ...silent, packetsReceived: 0 });
+    const health = receiver(silent);
     expect(health.level).toBe("idle");
     expect(states(health)).toBe("pass waiting waiting");
     expect(codes(health)).toEqual(["never-heard"]);
   });
 
-  test("that heard a sender before reports how long ago", () => {
-    const health = receiver({ peerAgeMs: CONTACT_LOST_MS, dataAgeMs: CONTACT_LOST_MS });
+  test("that heard a sender before reports when, not when its data was last new", () => {
+    const health = receiver({ heardAgeMs: CONTACT_LOST_MS, dataAgeMs: 8 * 60 * MINUTE });
     expect(health.level).toBe("attention");
     expect(states(health)).toBe("pass fail waiting");
     expect(codes(health)).toEqual(["contact-lost"]);
     expect(health.findings[0].detail).toBe("It was last heard 2 minutes ago.");
   });
 
-  test("an idle sender that still sends heartbeats is in contact", () => {
-    const health = receiver({ peerAgeMs: CONTACT_LOST_MS - 1, dataAgeMs: 60 * MINUTE });
+  test("an idle sender in contact is no fault", () => {
+    const health = receiver({ heardAgeMs: CONTACT_LOST_MS - 1, dataAgeMs: 60 * MINUTE });
     expect(health.level).toBe("idle");
     expect(states(health)).toBe("pass pass waiting");
     expect(codes(health)).toEqual(["data-stale"]);
   });
 
   test.each([
-    ["encryption", "v2 authentication failed", "wrong-key"],
-    [
-      "encryption",
-      "v2 epoch-bound authentication mismatch (peer configuration)",
-      "security-mismatch"
-    ],
-    ["general", "v2 packet error: Invalid magic bytes", "foreign-traffic"]
-  ])("repeated %s errors (%s) explain the silence", (category, message, code) => {
-    const health = receiver({
-      ...silent,
-      packetsReceived: 0,
-      recentErrors: errors(UNUSABLE_PACKETS_MIN, category, message)
-    });
-    expect(health.level).toBe("down");
-    expect(states(health)).toBe("pass fail waiting");
-    expect(codes(health)).toEqual([code]);
+    ["key", "wrong-key"],
+    ["epoch", "security-mismatch"],
+    ["headers", "security-mismatch"],
+    ["format", "foreign-traffic"]
+  ])("a refused %s fails the contact, or the data when the handshake passes", (reason, code) => {
+    const unheard = receiver({ ...silent, refusals: [reason] });
+    expect(states(unheard)).toBe("pass fail waiting");
+    expect(codes(unheard)).toEqual([code]);
+
+    const heard = receiver({ ...silent, heardAgeMs: 500, refusals: [reason] });
+    expect(heard.level).toBe("down");
+    expect(states(heard)).toBe("pass pass fail");
+    expect(codes(heard)).toEqual([code]);
   });
 
-  test("a single stray packet does not", () => {
-    const health = receiver({
-      ...silent,
-      packetsReceived: 0,
-      recentErrors: errors(UNUSABLE_PACKETS_MIN - 1, "encryption", "v2 authentication failed")
-    });
-    expect(codes(health)).toEqual(["never-heard"]);
+  test("the most telling refusal is reported", () => {
+    const health = receiver({ ...silent, refusals: ["epoch", "key"] });
+    expect(health.findings[0].detail).toMatch(/epoch-bound/);
   });
 
-  test("another sender's wrong key is only noted while data flows", () => {
+  test("another sender's refused packets are only noted while data is accepted", () => {
+    const health = receiver({ refusals: ["key"], dataAgeMs: null });
+    expect(health.level).toBe("idle");
+    expect(health.findings[1]).toMatchObject({
+      code: "wrong-key",
+      severity: "info",
+      title: "Some packets are refused: data arrives, but it cannot be unlocked"
+    });
+  });
+
+  test("the sender with the weakest link is named when there are several", () => {
+    const aurora = { name: "aurora", lastHeardMs: 100, packetLoss: 0.4 };
+    const borealis = { name: "borealis", lastHeardMs: 100, packetLoss: 0.2 };
+    expect(receiver({ peers: [borealis, aurora] }).headline).toBe(
+      "Weak connection from aurora: 40% of packets get lost"
+    );
+    expect(receiver({ peers: [aurora] }).headline).toBe("Weak connection: 40% of packets get lost");
+    // Its last figures say nothing about now.
+    const gone = { ...aurora, lastHeardMs: CONTACT_LOST_MS };
+    expect(codes(receiver({ peers: [gone, { ...borealis, packetLoss: 0 }] }))).toEqual([
+      "peers-quiet"
+    ]);
+  });
+
+  test("a sender that went quiet is noted while others are in contact", () => {
     const health = receiver({
-      recentErrors: errors(5, "encryption", "v2 authentication failed")
+      peers: [
+        { name: "aurora", lastHeardMs: 100 },
+        { name: "borealis", lastHeardMs: 3 * 60 * MINUTE },
+        { name: null, lastHeardMs: 3 * 60 * MINUTE }
+      ]
     });
     expect(health.level).toBe("ok");
-    expect(health.findings).toEqual([
-      expect.objectContaining({ code: "wrong-key", severity: "info" })
-    ]);
+    expect(health.findings[0]).toMatchObject({
+      code: "peers-quiet",
+      title: "borealis has gone quiet",
+      detail: "Last heard borealis: 3 hours ago. Other senders are in contact."
+    });
   });
 });
 
 test("every finding explains itself", () => {
   const all = [
     receiver({ fault: "x" }),
-    sender({ linkState: "unanswered" }),
-    sender({ linkState: "silent" }),
+    sender({ linkState: "unanswered", port: undefined, address: undefined }),
+    sender({ linkState: "unacknowledged" }),
+    sender({ linkState: "silent", lastAckAgeMs: undefined }),
     sender({ dataAgeMs: null, packetLoss: 0.5, fleetState: "declined", droppedUpdates: 1 }),
     receiver({ rateLimitedPackets: 3 })
   ].flatMap((health) => health.findings);

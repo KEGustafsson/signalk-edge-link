@@ -15,14 +15,12 @@ const LOADING: ConfigLoadState = { loading: true, error: null, empty: false };
 
 type ConfigFile = "delta_timer.json" | "subscription.json" | "sentence_filter.json";
 
-// Shape checks for what each card reads. The server answers `{}` for a
-// missing, unreadable or unparsable file, which the cards would otherwise
-// render as "Delta Timer:  ms" and similar.
+// Shape checks for what each card reads. The server answers `{}` for a missing
+// file.
 const isDeltaTimer = (v: unknown): v is DeltaTimerConfig =>
   typeof (v as DeltaTimerConfig)?.deltaTimer === "number";
-// `context` may be omitted: the runtime and the config reference default it
-// to "*". Treating such a file as empty showed defaults, and Save then wrote
-// `subscribe: []` over the operator's paths.
+// `context` may be omitted and then means "*". A file without it is not empty:
+// showing defaults for it would let Save write `subscribe: []` over its paths.
 const isSubscription = (v: unknown): v is SubscriptionConfig => {
   const context = (v as SubscriptionConfig)?.context;
   return (
@@ -119,8 +117,8 @@ export function SendSettings({ connId, onNotify }: Props) {
     []
   );
 
-  // Each file loads on its own: a failed GET used to be stored as null with no
-  // error, the card showed defaults, and Save then overwrote the real file.
+  // Each file loads on its own and keeps its error: a card that showed defaults
+  // for a file that failed to load would write them over it on Save.
   const loadFile = useCallback(
     async <T,>(file: ConfigFile, isValid: (v: unknown) => v is T): Promise<FileResult<T>> => {
       try {
@@ -198,8 +196,8 @@ export function SendSettings({ connId, onNotify }: Props) {
     return loadSome(ALL_FILES);
   }, [loadSome]);
 
-  // Retry reloads only the file that failed: reloading all three replaced the
-  // other cards' configs and reset their unsaved edits.
+  // Retry reloads only the file that failed. Reloading all three would reset
+  // unsaved edits in the other cards.
   const retryDeltaTimer = useCallback(() => loadSome(["delta_timer.json"]), [loadSome]);
   const retrySubscription = useCallback(() => loadSome(["subscription.json"]), [loadSome]);
   const retrySentenceFilter = useCallback(() => loadSome(["sentence_filter.json"]), [loadSome]);

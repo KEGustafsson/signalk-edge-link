@@ -99,3 +99,49 @@ describe("legacy serverType: false (client)", () => {
     expect(restart.mock.calls[0][0].connections[0].secretKey).toBe(KEY);
   });
 });
+
+test("GET /connections and the metrics carry the diagnosis; only a client has an address", async () => {
+  const sending = makeBundle("boat", {
+    isHealthy: true,
+    instanceStatus: "Connected",
+    options: { protocolVersion: 3, udpPort: 4446, udpAddress: "shore.example.com", secretKey: KEY }
+  });
+  sending.metricsApi.metrics.linkStatus = { state: "connected", message: "Connected" };
+  const receiving = makeBundle("shore", {
+    isHealthy: true,
+    isServerMode: true,
+    instanceStatus: "Server listening on port 4446",
+    options: { protocolVersion: 3, udpPort: 4446, secretKey: KEY },
+    pipelineServer: { getMetrics: () => ({ sessions: [{ name: "boat", heardAt: 0 }] }) }
+  });
+  const bundles = [sending, receiving];
+  const registry = {
+    get: (id) => bundles.find((b) => b.id === id) || null,
+    getFirst: () => bundles[0],
+    getAll: () => bundles
+  };
+  const router = makeRouter();
+  createRoutes({ debug: jest.fn(), error: jest.fn() }, registry, {}).registerWithRouter(router);
+
+  const { body } = await invoke(router.routes.get("GET /connections"), makeReq());
+  expect(body[0]).toMatchObject({
+    address: "shore.example.com",
+    health: { level: "idle", findings: [{ code: "nothing-to-send" }] }
+  });
+  expect(body[1]).not.toHaveProperty("address");
+  expect(body[1].health.findings[0].code).toBe("never-heard");
+  expect(JSON.stringify(body)).not.toContain(KEY);
+
+  const metricsOf = async (id) =>
+    (
+      await invoke(
+        router.routes.get("GET /connections/:id/metrics"),
+        makeReq({}, { params: { id } })
+      )
+    ).body;
+  expect((await metricsOf("boat")).health).toEqual(body[0].health);
+  expect((await metricsOf("boat")).peers).toEqual([]);
+  expect((await metricsOf("shore")).peers).toEqual([
+    { name: "boat", lastSeenMs: expect.any(Number) }
+  ]);
+});

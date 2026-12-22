@@ -1,15 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { ConnectionInfo } from "../types";
 import { API_BASE, CONNECTIONS_REFRESH_INTERVAL } from "../utils";
+import { withTimeout } from "../utils/withTimeout";
 import { useApi } from "./useApi";
 
 /**
- * Poll the running connection list.
- *
- * Runs on its own timer: it used to be re-fetched only after a successful
- * metrics poll, so an empty list never refreshed and a renamed or removed
- * connection kept its stale id (polled with 404) forever. Skips polls while
- * the page is hidden and polls once when it becomes visible again.
+ * Poll the running connection list, on its own timer: the metrics poll cannot
+ * find out that a connection was renamed or removed. Skips polls while the page
+ * is hidden and polls once when it becomes visible again.
  */
 export function useConnections() {
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
@@ -29,14 +27,15 @@ export function useConnections() {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     try {
-      const res = await request(`${API_BASE}/connections`);
+      const controller = new AbortController();
+      const res = await withTimeout(
+        request(`${API_BASE}/connections`, { signal: controller.signal }),
+        controller
+      );
       if (res.ok) {
-        // An empty array is an answer, not a failure. The plugin aborts its
-        // whole start when any connection fails validation, so `[]` genuinely
-        // means "nothing is running" — treating it as "keep whatever we had"
-        // left stale tabs on screen and sent the metrics poller after instance
-        // IDs that no longer exist, reporting HTTP 404 instead of the truth.
-        const data: unknown = await res.json();
+        // An empty array is an answer: nothing is running. Keeping the previous
+        // list instead would poll connections that no longer exist.
+        const data: unknown = await withTimeout(res.json(), controller);
         const next = Array.isArray(data) ? (data as ConnectionInfo[]) : [];
         confirmedRef.current = true;
         setUnreachable(false);

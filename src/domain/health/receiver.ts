@@ -8,61 +8,79 @@ import {
   type HealthFinding,
   type LinkHealth
 } from "../../shared/link-health";
-import { assemble, describeDuration, portText, secondaryFindings } from "./common";
-import { DATA_STALE_MS, UNUSABLE_PACKETS_MIN, type LinkSnapshot } from "./snapshot";
+import { assemble, describeDuration, lossFinding, portText } from "./common";
+import {
+  DATA_STALE_MS,
+  PACKET_LOSS_ATTENTION,
+  type PeerSnapshot,
+  type ReceiverSnapshot,
+  type RefusalReason
+} from "./snapshot";
 
-const isSecurityMismatch = (message: string): boolean => /epoch-bound/i.test(message);
+type Explanation = Pick<HealthFinding, "code" | "title" | "detail" | "steps">;
 
-/** Traffic that reaches a receiver's port but cannot be used. */
-function unusableTraffic(snap: LinkSnapshot, dataFlows: boolean): HealthFinding | null {
-  const locked = snap.recentErrors.filter((e) => e.category === "encryption");
-  // With good data arriving, unusable packets are someone else's: a second
-  // sender with another key, or stray internet traffic.
-  const severity: FindingSeverity = dataFlows ? "info" : "down";
-  const enough = (count: number): boolean => count >= (dataFlows ? 1 : UNUSABLE_PACKETS_MIN);
-  if (locked.length > 0 && !enough(locked.length)) return null;
-  if (locked.some((e) => isSecurityMismatch(e.message))) {
-    return {
-      code: "security-mismatch",
-      severity,
-      title: "The two ends use different security options",
-      detail:
-        "This side requires epoch-bound authentication, and packets arrive without it, so they are refused.",
-      steps: ["Set the epoch-bound authentication option the same way on both ends."]
-    };
+function refusal(snap: ReceiverSnapshot, reason: RefusalReason): Explanation {
+  switch (reason) {
+    case "epoch":
+      return {
+        code: "security-mismatch",
+        title: "The two ends use different security options",
+        detail:
+          "This side requires epoch-bound authentication, and packets arrive without it, so they are refused.",
+        steps: ["Set the epoch-bound authentication option the same way on both ends."]
+      };
+    case "headers":
+      return {
+        code: "security-mismatch",
+        title: "The two ends use different security options",
+        detail: "Authenticated packet headers are on at one end and off at the other.",
+        steps: ["Set the authenticated packet headers option the same way on both ends."]
+      };
+    case "key":
+      return {
+        code: "wrong-key",
+        title: "Data arrives, but it cannot be unlocked",
+        detail: `Packets reach ${portText(snap)}, but they were locked with a different key or security setting.`,
+        steps: [
+          "Copy the encryption key from one end to the other again.",
+          "Use the same mode (Basic or Advanced) and the same advanced security options on both ends."
+        ]
+      };
+    case "format":
+      return {
+        code: "foreign-traffic",
+        title: "Packets arrive, but not from a matching Edge Link",
+        detail: `Something sends to ${portText(snap)} in a format this side does not understand.`,
+        steps: [
+          "Use the same mode (Basic or Advanced) on both ends.",
+          `Check that nothing else sends to ${portText(snap)}.`
+        ]
+      };
   }
-  if (locked.length > 0) {
-    return {
-      code: "wrong-key",
-      severity,
-      title: dataFlows
-        ? "Some packets cannot be unlocked"
-        : "Data arrives, but it cannot be unlocked",
-      detail: `Packets reach ${portText(snap)}, but they were locked with a different key or security setting.`,
-      steps: [
-        "Copy the encryption key from one end to the other again.",
-        "Use the same mode (Basic or Advanced) and the same advanced security options on both ends."
-      ]
-    };
-  }
-  const foreign = snap.recentErrors.filter((e) => /packet error/i.test(e.message));
-  if (!dataFlows && enough(foreign.length)) {
-    return {
-      code: "foreign-traffic",
-      severity: "down",
-      title: "Packets arrive, but not from a matching Edge Link",
-      detail: `Something sends to ${portText(snap)} in a format this side does not understand.`,
-      steps: [
-        "Use the same mode (Basic or Advanced) on both ends.",
-        `Check that nothing else sends to ${portText(snap)}.`
-      ]
-    };
-  }
-  return null;
 }
 
-function receiverSilence(snap: LinkSnapshot): HealthFinding {
-  if (snap.packetsReceived === 0) {
+/** Traffic that reaches this side's port but cannot be used. */
+function refusalFinding(snap: ReceiverSnapshot): HealthFinding | null {
+  const [reason] = snap.refusals;
+  if (!reason) return null;
+  // While this side accepts data, the rest comes from someone else: a second
+  // sender with another key, or stray traffic from the internet.
+  const accepting = snap.acceptedAgeMs !== null && snap.acceptedAgeMs < DATA_STALE_MS;
+  const severity: FindingSeverity = accepting ? "info" : "down";
+  const explanation = refusal(snap, reason);
+  return {
+    ...explanation,
+    severity,
+    title: accepting
+      ? `Some packets are refused: ${lowerFirst(explanation.title)}`
+      : explanation.title
+  };
+}
+
+const lowerFirst = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
+
+function silenceFinding(snap: ReceiverSnapshot): HealthFinding {
+  if (snap.heardAgeMs === null) {
     return {
       code: "never-heard",
       severity: "idle",
@@ -74,15 +92,11 @@ function receiverSilence(snap: LinkSnapshot): HealthFinding {
       ]
     };
   }
-  const age = snap.peerAgeMs ?? snap.dataAgeMs;
   return {
     code: "contact-lost",
     severity: "attention",
     title: "The sending side has gone quiet",
-    detail:
-      age === null || age === undefined
-        ? "It sent data before, but not any more."
-        : `It was last heard ${describeDuration(age)} ago.`,
+    detail: `It was last heard ${describeDuration(snap.heardAgeMs)} ago.`,
     steps: [
       "Check that the sending Signal K server is on and has a network connection.",
       "Data resumes by itself when it comes back."
@@ -90,44 +104,92 @@ function receiverSilence(snap: LinkSnapshot): HealthFinding {
   };
 }
 
-/** Whether any sender is currently in contact with this receiver. */
-function receiverInContact({ peerAgeMs }: LinkSnapshot): boolean {
-  return peerAgeMs !== null && peerAgeMs !== undefined && peerAgeMs < CONTACT_LOST_MS;
+function staleFinding({ dataAgeMs }: ReceiverSnapshot): HealthFinding | null {
+  if (dataAgeMs !== null && dataAgeMs < DATA_STALE_MS) return null;
+  return {
+    code: "data-stale",
+    severity: "idle",
+    title: "Connected, but no new data arrives",
+    detail:
+      dataAgeMs === null
+        ? "The sending side is in contact but has not sent any values yet. This is normal while its instruments are off."
+        : `The last new value arrived ${describeDuration(dataAgeMs)} ago. This is normal while instruments are off.`,
+    steps: []
+  };
 }
 
-export function assessReceiver(snap: LinkSnapshot): LinkHealth {
-  const inContact = receiverInContact(snap);
-  const dataFlows = snap.dataAgeMs !== null && snap.dataAgeMs < DATA_STALE_MS;
-  const unusable = unusableTraffic(snap, dataFlows || inContact);
-  if (!inContact) {
-    const silence = unusable?.severity === "down" ? unusable : receiverSilence(snap);
+const isQuiet = (peer: PeerSnapshot): boolean => peer.lastHeardMs >= CONTACT_LOST_MS;
+
+/** The sender with the most lost packets, if that is worth reporting. */
+function peerLossFinding(peers: PeerSnapshot[]): HealthFinding | null {
+  const live = peers.filter((peer) => !isQuiet(peer));
+  const worst = live.reduce<PeerSnapshot | null>(
+    (max, peer) => ((peer.packetLoss ?? 0) > (max?.packetLoss ?? 0) ? peer : max),
+    null
+  );
+  return worst && (worst.packetLoss ?? 0) >= PACKET_LOSS_ATTENTION
+    ? lossFinding(worst.packetLoss as number, live.length > 1 ? (worst.name ?? "one sender") : null)
+    : null;
+}
+
+/** Senders that went quiet while others are in contact. Boats come and go, so this is no fault. */
+function quietPeersFinding(peers: PeerSnapshot[]): HealthFinding | null {
+  const quiet = peers.filter((peer) => isQuiet(peer) && peer.name !== null);
+  if (quiet.length === 0) return null;
+  const heard = quiet.map((p) => `${p.name}: ${describeDuration(p.lastHeardMs)} ago`).join(", ");
+  return {
+    code: "peers-quiet",
+    severity: "info",
+    title:
+      quiet.length === 1
+        ? `${quiet[0].name} has gone quiet`
+        : `${quiet.length} senders have gone quiet`,
+    detail: `Last heard ${heard}. Other senders are in contact.`,
+    steps: []
+  };
+}
+
+function rateLimitedFinding(count: number): HealthFinding | null {
+  if (count === 0) return null;
+  return {
+    code: "rate-limited",
+    severity: "info",
+    title: `${count.toLocaleString("en-US")} packets were refused since the start`,
+    detail: "They came in faster than this server accepts, from a sender or from somewhere else.",
+    steps: ["If the number keeps growing, set your senders to send less often."]
+  };
+}
+
+export function assessReceiver(snap: ReceiverSnapshot): LinkHealth {
+  const refused = refusalFinding(snap);
+  const inContact = snap.heardAgeMs !== null && snap.heardAgeMs < CONTACT_LOST_MS;
+  if (refused?.severity === "down") {
+    // In contact and refused: the handshake passes, the data does not.
     return assemble(
-      snap,
+      "receiver",
       "",
-      {
-        running: "pass",
-        contact: silence.severity === "idle" ? "waiting" : "fail",
-        data: "waiting"
-      },
-      [silence]
+      inContact
+        ? { running: "pass", contact: "pass", data: "fail" }
+        : { running: "pass", contact: "fail", data: "waiting" },
+      [refused]
     );
   }
-  const stale: HealthFinding | null = dataFlows
-    ? null
-    : {
-        code: "data-stale",
-        severity: "idle",
-        title: "Connected, but no new data arrives",
-        detail:
-          snap.dataAgeMs === null
-            ? "The sending side is in contact but has not sent any values yet."
-            : `The last new value arrived ${describeDuration(snap.dataAgeMs)} ago. This is normal while instruments are off.`,
-        steps: []
-      };
+  if (!inContact) {
+    const silence = silenceFinding(snap);
+    const contact = silence.severity === "idle" ? "waiting" : "fail";
+    return assemble("receiver", "", { running: "pass", contact, data: "waiting" }, [silence]);
+  }
+  const stale = staleFinding(snap);
   return assemble(
-    snap,
+    "receiver",
     "Receiving data",
-    { running: "pass", contact: "pass", data: dataFlows ? "pass" : "waiting" },
-    [unusable, stale, ...secondaryFindings(snap)].filter((f): f is HealthFinding => f !== null)
+    { running: "pass", contact: "pass", data: stale ? "waiting" : "pass" },
+    [
+      peerLossFinding(snap.peers),
+      stale,
+      refused,
+      quietPeersFinding(snap.peers),
+      rateLimitedFinding(snap.rateLimitedPackets)
+    ]
   );
 }

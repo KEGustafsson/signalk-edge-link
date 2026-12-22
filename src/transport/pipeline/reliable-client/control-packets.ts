@@ -19,6 +19,7 @@ import { handleHelloAck, handleFleetData } from "./fleet";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { resetSourceElision } from "../../../codec/source-elision";
+import { noteLinkEvent } from "../../../foundation/link-events";
 import {
   normalizeAddress,
   refreshHostResolution,
@@ -212,6 +213,7 @@ export async function handleControlPacket(
 
     if (!isExpectedPeer(ctx, rinfo)) {
       metrics.rejectedControlPackets = (metrics.rejectedControlPackets || 0) + 1;
+      noteLinkEvent(metrics, "reply-foreign");
       app.debug(`Dropped control packet from unexpected source ${rinfo.address}:${rinfo.port}`);
       return;
     }
@@ -271,6 +273,7 @@ export async function handleControlPacket(
   } catch (err: unknown) {
     // Ignore parse errors (might be corrupted packet)
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+    noteLinkEvent(metrics, "reply-unreadable");
     app.debug(
       `Failed to parse control packet: ${err instanceof Error ? err.message : String(err)}`
     );

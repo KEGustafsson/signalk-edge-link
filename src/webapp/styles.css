@@ -136,6 +136,10 @@ a {
   text-wrap: balance;
 }
 
+.page-title:focus {
+  outline: none;
+}
+
 .page-intro {
   max-width: 65ch;
   color: var(--el-ink-soft);

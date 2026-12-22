@@ -43,7 +43,7 @@ function Tabs({ tabs, active, onSelect }: TabsProps) {
           type="button"
           role="tab"
           id={`tab-${tab}`}
-          aria-controls={`panel-${tab}`}
+          aria-controls={tab === active ? `panel-${tab}` : undefined}
           aria-selected={tab === active}
           tabIndex={tab === active ? 0 : -1}
           onClick={() => onSelect(tab)}
@@ -103,6 +103,8 @@ interface Props extends PluginConfigProps {
   connectionIndex: number;
   /** False when this is the only connection, so there is no list to go back to. */
   hasSiblings: boolean;
+  /** The server stopped listing it; the view stays for its unsaved edits. */
+  missing?: boolean;
   tab: LinkTab;
   onTab: (tab: LinkTab) => void;
   onNotify: (msg: string, type: string) => void;
@@ -115,6 +117,7 @@ export function ConnectionView({
   connection,
   connectionIndex,
   hasSiblings,
+  missing = false,
   tab,
   onTab,
   onNotify,
@@ -132,9 +135,10 @@ export function ConnectionView({
   const isSender = connection.type === "client";
   const tabs: LinkTab[] = isSender ? ["overview", "send", "details"] : ["overview", "details"];
   const active = tabs.includes(tab) ? tab : "overview";
-  // The settings stay mounted once opened, so changing tabs keeps unsaved edits.
-  const [settingsOpened, setSettingsOpened] = useState(active === "send");
-  if (active === "send" && !settingsOpened) setSettingsOpened(true);
+  // Tabs that hold forms stay mounted once opened, so changing tabs keeps
+  // unsaved edits.
+  const [opened, setOpened] = useState<ReadonlySet<LinkTab>>(new Set([active]));
+  if (!opened.has(active)) setOpened(new Set([...opened, active]));
 
   return (
     <article className="connection">
@@ -143,35 +147,47 @@ export function ConnectionView({
           All connections
         </a>
       )}
-      <h2 className="page-title">{connection.name || connection.id}</h2>
+      <h2 className="page-title" tabIndex={-1}>
+        {connection.name || connection.id}
+      </h2>
       <p className="page-intro">{roleText(connection)}</p>
       <Tabs tabs={tabs} active={active} onSelect={onTab} />
-      <PollStatus status={pollStatus} hasData={metrics !== null} />
+      {missing ? (
+        <div className="notice" data-level="attention" role="alert">
+          <strong>The server does not list this connection at the moment.</strong> It may be
+          restarting. If it was renamed or removed, go to <a href="#/">all connections</a>.
+        </div>
+      ) : (
+        <PollStatus status={pollStatus} hasData={metrics !== null} />
+      )}
 
       <div role="tabpanel" id={`panel-${active}`} aria-labelledby={`tab-${active}`}>
         {active === "overview" && (
           <Overview
             connection={connection}
             metrics={metrics}
-            stale={pollStatus.lastError !== null}
+            stale={missing || pollStatus.lastError !== null}
             refreshTick={refreshTick}
             onNotify={onNotify}
           />
         )}
-        {settingsOpened && (
+        {opened.has("send") && (
           <div hidden={active !== "send"}>
             <SendSettings connId={connection.id} onNotify={onNotify} />
           </div>
         )}
-        {active === "details" && (
-          <TechnicalDetails
-            connection={connection}
-            connectionIndex={connectionIndex}
-            metrics={metrics}
-            refreshTick={refreshTick}
-            onNotify={onNotify}
-            {...pluginConfig}
-          />
+        {opened.has("details") && (
+          <div hidden={active !== "details"}>
+            <TechnicalDetails
+              connection={connection}
+              connectionIndex={connectionIndex}
+              metrics={metrics}
+              refreshTick={refreshTick}
+              visible={active === "details"}
+              onNotify={onNotify}
+              {...pluginConfig}
+            />
+          </div>
         )}
       </div>
     </article>

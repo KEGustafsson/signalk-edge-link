@@ -173,6 +173,38 @@ test("unsaved settings survive a look at another tab", async () => {
   expect(screen.getByLabelText("Delta Timer (ms):")).toHaveValue(2500);
 });
 
+test("unsaved JSON survives a look at another tab and folding the editor", async () => {
+  serve((url) => (url.endsWith("/metrics") ? json(metricsBody()) : json({})));
+  render(<Harness initialTab="details" />);
+  await screen.findByText("Performance Metrics");
+  const disclosure = screen.getByText(/^Edit the whole plugin configuration/).closest("details")!;
+  const toggle = (open: boolean) =>
+    settle(() => {
+      disclosure.open = open;
+      fireEvent(disclosure, new Event("toggle"));
+    });
+  await toggle(true);
+  const editor = screen.getByLabelText("Plugin Config JSON");
+  fireEvent.change(editor, { target: { value: '{"draft": 1}' } });
+  await click(screen.getByRole("tab", { name: "Overview" }));
+  await click(screen.getByRole("tab", { name: "Details" }));
+  await toggle(false);
+  await toggle(true);
+  expect(screen.getByLabelText("Plugin Config JSON")).toHaveValue('{"draft": 1}');
+});
+
+test("a hidden Details tab asks for nothing", async () => {
+  serve((url) => (url.endsWith("/metrics") ? json(metricsBody()) : json({})));
+  jest.useFakeTimers();
+  render(<Harness initialTab="details" />);
+  await act(() => jest.advanceTimersByTimeAsync(100));
+  expect(requests("/monitoring/")).toBe(3);
+  await click(screen.getByRole("tab", { name: "Overview" }));
+  await act(() => jest.advanceTimersByTimeAsync(30000));
+  expect(requests("/monitoring/")).toBe(3);
+  jest.useRealTimers();
+});
+
 test("a receiver has nothing to send, and an old link to that tab opens the overview", async () => {
   serve((url) => (url.endsWith("/metrics") ? json(metricsBody({ mode: "server" })) : json({})));
   render(<Harness connection={{ ...sender, type: "server" }} initialTab="send" />);

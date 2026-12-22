@@ -79,11 +79,26 @@ describe("App", () => {
     expect(await screen.findByText("1 of 2 connections needs your attention")).toBeInTheDocument();
   });
 
-  test("a link to a connection that is gone shows the list", async () => {
+  test("a link to a connection that is gone says so, and never opens another one", async () => {
     openHash("#/connections/removed/details");
+    mockConnections([connection("c1", "ok")]);
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "There is no connection with this address any more."
+    );
+    expect(screen.getByRole("link", { name: /c1/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  test("following a link moves the focus and the page title to the new page", async () => {
     mockConnections([connection("c1", "ok"), connection("c2", "ok")]);
     render(<App />);
-    expect(await screen.findByText("All 2 connections are working")).toBeInTheDocument();
+    await screen.findByText("All 2 connections are working");
+    expect(document.title).toBe("Edge Link");
+    expect(document.body).toHaveFocus();
+    openHash("#/connections/c2");
+    expect(await screen.findByRole("heading", { name: "c2" })).toHaveFocus();
+    expect(document.title).toBe("c2 – Edge Link");
   });
 
   test("a 401 shows a token form; the stored token is used on retry", async () => {
@@ -204,6 +219,55 @@ describe("App", () => {
       down = false;
       await advance(10000);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    test("a connection that vanishes keeps its view and unsaved edits until it is back", async () => {
+      let list = [connection("c1", "ok"), connection("c2", "ok")];
+      (apiFetch as jest.Mock).mockImplementation((url: string) =>
+        Promise.resolve(
+          url.endsWith("/connections")
+            ? mockOkJson(list)
+            : url.endsWith("delta_timer.json")
+              ? mockOkJson({ deltaTimer: 1500 })
+              : { status: 404, ok: false, json: () => Promise.resolve({}), clone: () => ({}) }
+        )
+      );
+      openHash("#/connections/c2/send");
+      render(<App />);
+      await advance(100);
+      const field = screen.getByLabelText("Delta Timer (ms):");
+      expect(field).toHaveValue(1500);
+      fireEvent.change(field, { target: { value: "2500" } });
+
+      const everything = list;
+      for (const left of [[connection("c1", "ok")], []]) {
+        list = left;
+        await advance(10000);
+        expect(screen.getByText(/does not list this connection at the moment/)).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "c2" })).toBeInTheDocument();
+        expect(field).toHaveValue(2500);
+      }
+      list = everything;
+      await advance(10000);
+      expect(screen.queryByText(/does not list this connection/)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Delta Timer (ms):")).toHaveValue(2500);
+    });
+
+    test("a server that never answers is reported, not waited for", async () => {
+      let hang = false;
+      (apiFetch as jest.Mock).mockImplementation((url: string) => {
+        if (hang) return new Promise(() => {});
+        return Promise.resolve(
+          url.endsWith("/connections")
+            ? mockOkJson([connection("c1", "ok"), connection("c2", "ok")])
+            : { status: 404, ok: false }
+        );
+      });
+      render(<App />);
+      await advance(100);
+      hang = true;
+      await advance(20000);
+      expect(screen.getByRole("alert")).toHaveTextContent("cannot reach the Signal K server");
     });
 
     test("a renamed connection moves the dashboard to the new id", async () => {

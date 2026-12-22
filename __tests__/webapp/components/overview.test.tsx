@@ -8,7 +8,11 @@ import {
   ESTIMATE_MIN_UPTIME_MS,
   KeyFigures
 } from "../../../src/webapp/components/overview/KeyFigures";
-import { niceCeiling, RateChart } from "../../../src/webapp/components/overview/RateChart";
+import {
+  latestRun,
+  niceCeiling,
+  RateChart
+} from "../../../src/webapp/components/overview/RateChart";
 import { TopPaths } from "../../../src/webapp/components/overview/TopPaths";
 import { Peers } from "../../../src/webapp/components/overview/Peers";
 import type { MetricsData } from "../../../src/webapp/types";
@@ -42,7 +46,7 @@ const figure = (label: string) =>
 describe("KeyFigures", () => {
   test("estimates a day from the average since the start", () => {
     render(<KeyFigures metrics={metrics()} />);
-    expect(figure("Sending")).toBe("3 KB/sAbout 240 MB a day at this pace");
+    expect(figure("Sending")).toBe("3 KB/sAbout 240 MB a day on average");
     expect(figure("Delay, there and back")).toBe("42 msVery quick");
     expect(figure("Lost packets")).toBe("0%Everything gets through");
     expect(figure("Saved by compression")).toBe("70%Less data than the original");
@@ -59,6 +63,16 @@ describe("KeyFigures", () => {
     render(<KeyFigures metrics={metrics({ networkQuality: {} })} />);
     expect(figure("Delay, there and back")).toBe("–No measurement yet");
     expect(figure("Lost packets")).toBe("–No measurement yet");
+  });
+
+  test("with several senders the figures of one of them are not shown for all", () => {
+    const peers = [
+      { name: "a", lastSeenMs: 1 },
+      { name: "b", lastSeenMs: 1 }
+    ];
+    render(<KeyFigures metrics={metrics({ mode: "server", peers })} />);
+    expect(figure("Delay, there and back")).toBe("–Listed for each sender below");
+    expect(figure("Lost packets")).toBe("–Listed for each sender below");
   });
 
   test("Basic mode says where the figures would come from", () => {
@@ -115,6 +129,27 @@ describe("RateChart", () => {
     expect(screen.getByText("Sent per second, last 10 seconds")).toBeInTheDocument();
   });
 
+  test("points from before a gap are left out", () => {
+    const old = history.map((h) => ({ ...h, timestamp: h.timestamp - 8 * 3_600_000 }));
+    expect(latestRun([...old, ...history], "out")).toEqual([
+      { rate: 1000, agoMs: 10_000 },
+      { rate: 2048, agoMs: 5000 },
+      { rate: 4096, agoMs: 0 }
+    ]);
+    expect(latestRun([], "out")).toEqual([]);
+  });
+
+  test("points are placed by time, not by count", () => {
+    const uneven = [0, 5000, 20_000].map((offset) => ({
+      rateOut: 1024,
+      rateIn: 0,
+      timestamp: 1_800_000_000_000 + offset
+    }));
+    const { container } = render(<RateChart history={uneven} direction="out" />);
+    const line = container.querySelector(".chart-line")?.getAttribute("points");
+    expect(line?.split(" ").map((point) => point.split(",")[0])).toEqual(["0", "150", "600"]);
+  });
+
   test.each([
     [0, 1],
     [3, 5],
@@ -143,21 +178,24 @@ test("TopPaths names values in words and counts the rest", () => {
   expect(screen.getByText("Sending 9 different values in total.")).toBeInTheDocument();
 });
 
-test("Peers lists who is connected, the most recent first", () => {
+test("Peers lists who is in contact first, then who went quiet, without old figures", () => {
   render(
     <Peers
       peers={[
-        { name: null, lastSeenMs: 240_000 },
-        { name: "aurora", lastSeenMs: 900, rtt: 612.3 }
+        { name: "borealis", lastSeenMs: 3 * 3_600_000, rtt: 40, packetLoss: 0.5 },
+        { name: null, lastSeenMs: 20_000 },
+        { name: "aurora", lastSeenMs: 900, rtt: 612.3, packetLoss: 0.02 }
       ]}
     />
   );
+  expect(screen.getByRole("heading")).toHaveTextContent("2 senders in contact");
   const rows = screen.getAllByRole("row").slice(1);
-  expect(
-    within(rows[0])
+  const cells = (row: HTMLElement) =>
+    within(row)
       .getAllByRole("cell")
-      .map((c) => c.textContent)
-  ).toEqual(["aurora", "now", "612 ms"]);
-  expect(rows[1]).toHaveTextContent("Unnamed sender4 min ago–");
-  expect(rows[1]).toHaveAttribute("data-quiet", "true");
+      .map((cell) => cell.textContent);
+  expect(cells(rows[0])).toEqual(["aurora", "now", "612 ms", "2.0%"]);
+  expect(cells(rows[1])).toEqual(["Unnamed sender", "20 s ago", "–", "–"]);
+  expect(cells(rows[2])).toEqual(["borealis", "3 h ago", "–", "–"]);
+  expect(rows[2]).toHaveAttribute("data-quiet", "true");
 });

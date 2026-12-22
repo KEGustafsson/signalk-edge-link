@@ -41,6 +41,8 @@ export interface ClientSession {
   lastAckSentAt: number;
   hasReceivedData: boolean;
   lastPacketTime: number;
+  /** performance.now() of the last authenticated packet, heartbeats included. */
+  heardAt: number;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -210,6 +212,8 @@ export interface ServerContext {
    * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
    */
   handshakedAddresses: Map<string, number>;
+  /** Senders whose session expired, with performance.now() of their last packet. */
+  departedSenders: Map<string, number>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
   sourceRefs: SourceRefCache;
@@ -498,6 +502,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
     replayGuards: new Map<string, ReplayGuard>(),
     handshakedAddresses: new Map<string, number>(),
+    departedSenders: new Map<string, number>(),
     sourceRefs: createSourceRefCache(),
     fleet: createFleetServerState({ state }),
     mut: createMutableState()

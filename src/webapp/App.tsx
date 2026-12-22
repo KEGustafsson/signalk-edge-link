@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { ConnectionInfo } from "./types";
 import { ADMIN_CONFIG_URL, API_BASE } from "./utils";
 import { useConnections } from "./hooks/useConnections";
 import { useRoute } from "./hooks/useRoute";
@@ -102,10 +103,40 @@ function Dashboard() {
     load();
   }, [request, authMessage, notify]);
 
-  // A connection that was renamed or removed falls back to the list, or to the
-  // only connection left.
-  const routed = connections.find((c) => c.id === route.connectionId);
-  const active = routed ?? (connections.length === 1 ? connections[0] : undefined);
+  const active =
+    route.connectionId !== null
+      ? connections.find((c) => c.id === route.connectionId)
+      : connections.length === 1
+        ? connections[0]
+        : undefined;
+  // The connection on screen when the server stops listing it, as it does while
+  // the plugin restarts. It stays, with a notice: replacing it would drop its
+  // unsaved edits, or show another connection's settings under its address.
+  const [lastShown, setLastShown] = useState<ConnectionInfo | null>(null);
+  if (active && active !== lastShown) setLastShown(active);
+  if (!active && lastShown && route.connectionId === null && connections.length > 0) {
+    setLastShown(null);
+  }
+  const missing =
+    !active &&
+    lastShown !== null &&
+    (route.connectionId === lastShown.id || (route.connectionId === null && loaded));
+  const shown = active ?? (missing ? lastShown : null);
+
+  const shownName = shown ? shown.name || shown.id : null;
+  useEffect(() => {
+    document.title = shownName ? `${shownName} – Edge Link` : "Edge Link";
+  }, [shownName]);
+
+  // After a link was followed, keyboard and screen reader users continue at the
+  // new page's heading and not at the top of the document.
+  const routeKey = route.connectionId;
+  const previousKey = useRef(routeKey);
+  useEffect(() => {
+    if (previousKey.current === routeKey) return;
+    previousKey.current = routeKey;
+    document.querySelector<HTMLElement>("main h2")?.focus();
+  }, [routeKey]);
 
   return (
     <>
@@ -117,17 +148,18 @@ function Dashboard() {
         />
       )}
 
-      {active ? (
+      {shown ? (
         // The key remounts the view on every connection switch. Without it the
         // settings of the previous connection stay on screen when the new
         // one's fail to load, and Save would write them to the new connection.
         <ConnectionView
-          key={active.id}
-          connection={active}
-          connectionIndex={connections.indexOf(active)}
+          key={shown.id}
+          connection={shown}
+          connectionIndex={Math.max(connections.indexOf(shown), 0)}
           hasSiblings={connections.length > 1}
+          missing={missing}
           tab={route.tab}
-          onTab={(tab) => navigate({ connectionId: active.id, tab })}
+          onTab={(tab) => navigate({ connectionId: shown.id, tab })}
           onNotify={notify}
           onMetricsUnavailable={refetch}
           pluginConfig={pluginConfig}
@@ -142,15 +174,22 @@ function Dashboard() {
               from the last successful update.
             </div>
           )}
+          {route.connectionId !== null && (
+            <div className="notice" data-level="attention" role="alert">
+              There is no connection with this address any more. These are the ones that exist.
+            </div>
+          )}
           <ConnectionsHome connections={connections} />
         </>
       ) : !loaded ? (
         <p>Loading connections…</p>
       ) : (
-        // `[]` means the plugin is running no connection: none is set up, or
-        // one failed validation and aborted the start.
+        // `[]` means that the plugin runs no connection: none is set up, or the
+        // whole configuration was refused.
         <section className="empty-state">
-          <h2 className="page-title">No connection is running yet</h2>
+          <h2 className="page-title" tabIndex={-1}>
+            No connection is running yet
+          </h2>
           <p>
             A connection sends this boat&apos;s data to another Signal K server, or receives data
             from one.

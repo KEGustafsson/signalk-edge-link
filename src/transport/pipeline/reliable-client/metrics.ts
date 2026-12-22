@@ -195,14 +195,19 @@ function feedCongestionWithoutAck(ctx: ClientContext, ackWait: number): void {
   ctx.congestionControl.updateMetrics({ rtt: -1, packetLoss: 1 });
 }
 
-/** Client link status from the handshake, ACK wait and bonding state. */
+/**
+ * Client link status from the handshake, ACK wait and bonding state.
+ *
+ * Silence is judged by the wait alone, not by packets left in the queue: an
+ * outage can empty the queue (expiry, forced drain) without any ACK.
+ */
 function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { healthy: boolean } {
-  const { mut, retransmitQueue } = ctx;
-  if (retransmitQueue.getSize() > 0 && ackWait >= NO_RESPONSE_STATUS_MS) {
+  const { mut } = ctx;
+  if (ackWait >= NO_RESPONSE_STATUS_MS) {
     return {
-      // A server that never answered needs its address, port and key checked;
-      // one that answered before needs its connection checked.
-      state: mut.serverConfirmed ? "silent" : "unanswered",
+      // Each needs something else checked: the address, port and key; the
+      // security options; the connection.
+      state: !mut.serverConfirmed ? "unanswered" : mut.everAcked ? "silent" : "unacknowledged",
       message: `No response from server for ${Math.round(ackWait / 1000)}s`,
       healthy: false
     };
@@ -214,10 +219,15 @@ function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { h
     return {
       state: "partial",
       message: `Connected on one link; bonding unavailable (retrying): ${mut.bondingError}`,
+      cause: mut.bondingError,
       healthy: false
     };
   }
-  return { state: "connected", message: "Connected", healthy: true };
+  return {
+    state: mut.everAcked || ackWait === 0 ? "connected" : "connecting",
+    message: "Connected",
+    healthy: true
+  };
 }
 
 /**
@@ -230,8 +240,9 @@ function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { h
  */
 function publishLinkStatus(ctx: ClientContext, ackWait: number): void {
   const { state, mut } = ctx;
-  const { state: link, message, healthy } = linkStatus(ctx, ackWait);
-  ctx.metricsApi.metrics.linkStatus = { state: link, message };
+  const { healthy, ...status } = linkStatus(ctx, ackWait);
+  const { message } = status;
+  ctx.metricsApi.metrics.linkStatus = status;
   if (state.stopped || state.socketRecoveryInProgress) {
     return;
   }

@@ -19,8 +19,12 @@ function delayNote(rtt: number): string {
   return "Slow: updates arrive late";
 }
 
-function delayText(rtt: number): string {
+export function delayText(rtt: number): string {
   return rtt < 1 ? "< 1 ms" : `${Math.round(rtt)} ms`;
+}
+
+export function lossText(loss: number): string {
+  return loss === 0 ? "0%" : formatRatioPercent(loss);
 }
 
 function Figure({ label, value, note }: { label: string; value: string; note: string }) {
@@ -42,7 +46,15 @@ export function KeyFigures({ metrics }: { metrics: MetricsData }) {
   const isBasic = metrics.protocolVersion < 2;
   const total = isSender ? bw.bytesOut : bw.bytesIn;
   const perDay = dailyBytes(total, metrics.uptime.milliseconds);
-  const unmeasured = isBasic ? "Only measured in Advanced mode" : "No measurement yet";
+  // The server's own figures describe one of its senders, not all of them.
+  const severalSenders = (metrics.peers?.length ?? 0) > 1;
+  const rtt = isBasic || severalSenders ? undefined : nq?.rtt;
+  const loss = isBasic || severalSenders ? undefined : nq?.packetLoss;
+  const unmeasured = isBasic
+    ? "Only measured in Advanced mode"
+    : severalSenders
+      ? "Listed for each sender below"
+      : "No measurement yet";
   const hasTraffic = (isSender ? bw.packetsOut : bw.packetsIn) > 0;
 
   return (
@@ -53,27 +65,21 @@ export function KeyFigures({ metrics }: { metrics: MetricsData }) {
         note={
           perDay === null
             ? `${formatBytes(total)} since the start`
-            : `About ${formatBytesApprox(perDay)} a day at this pace`
+            : `About ${formatBytesApprox(perDay)} a day on average`
         }
       />
       <Figure
         label="Delay, there and back"
-        value={nq?.rtt === undefined || isBasic ? "–" : delayText(nq.rtt)}
-        note={nq?.rtt === undefined || isBasic ? unmeasured : delayNote(nq.rtt)}
+        value={rtt === undefined ? "–" : delayText(rtt)}
+        note={rtt === undefined ? unmeasured : delayNote(rtt)}
       />
       <Figure
         label="Lost packets"
-        value={
-          nq?.packetLoss === undefined || isBasic || !hasTraffic
-            ? "–"
-            : nq.packetLoss === 0
-              ? "0%"
-              : formatRatioPercent(nq.packetLoss)
-        }
+        value={loss === undefined || !hasTraffic ? "–" : lossText(loss)}
         note={
-          nq?.packetLoss === undefined || isBasic || !hasTraffic
+          loss === undefined || !hasTraffic
             ? unmeasured
-            : nq.packetLoss > 0
+            : loss > 0
               ? "Lost packets are sent again"
               : "Everything gets through"
         }

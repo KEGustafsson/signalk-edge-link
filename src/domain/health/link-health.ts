@@ -7,10 +7,9 @@
  * Pure: the caller supplies a {@link LinkSnapshot} with ages already computed,
  * so every rule can be tested without sockets or clocks.
  *
- * Most counters behind this only ever grow, so a fault that was fixed hours ago
- * still shows in them. Rules that raise the level therefore look at recent
- * errors or at the current state; lifetime counters only add `info` findings or
- * explain a failure that is happening now.
+ * Most counters only grow, so a fault that was fixed hours ago still shows in
+ * them. Rules that raise the level look at what happens now; lifetime counters
+ * only add `info` findings.
  *
  * @module domain/health/link-health
  */
@@ -21,31 +20,39 @@ import { assessReceiver } from "./receiver";
 import { assessSender } from "./sender";
 import type { LinkSnapshot } from "./snapshot";
 
+function faultSteps(snap: LinkSnapshot, fault: string): string[] {
+  if (/already in use|EADDRINUSE/i.test(fault)) {
+    return [
+      `Another connection or program on this computer already uses ${portText(snap)}. Stop it, or choose a different port here and on the sending side.`
+    ];
+  }
+  if (/permission denied|EACCES/i.test(fault)) {
+    return [
+      `This computer does not let Signal K use ${portText(snap)}. Choose a different port here and on the sending side.`
+    ];
+  }
+  if (/subscri/i.test(fault)) {
+    return ["Check what this connection is set to send, then save it again."];
+  }
+  return [
+    "If this message stays, check the connection's settings and the Signal K server log for the cause."
+  ];
+}
+
 function faultFinding(snap: LinkSnapshot, fault: string): HealthFinding {
-  const steps = /already in use/i.test(fault)
-    ? [
-        `Another connection or program on this computer already uses ${portText(snap)}. Stop it, or choose a different port here and on the sending side.`
-      ]
-    : /permission denied/i.test(fault)
-      ? ["Choose a UDP port of 1024 or higher here and on the sending side."]
-      : /subscri/i.test(fault)
-        ? ["Check what this connection is set to send, then save it again."]
-        : [
-            "If this message stays, check the connection's settings and the Signal K server log for the cause."
-          ];
   return {
     code: "not-running",
     severity: "down",
     title: "This connection is not running",
     detail: fault,
-    steps
+    steps: faultSteps(snap, fault)
   };
 }
 
 /** Diagnose one connection. */
 export function assessLinkHealth(snap: LinkSnapshot): LinkHealth {
   if (snap.fault !== null) {
-    return assemble(snap, "", { running: "fail", contact: "waiting", data: "waiting" }, [
+    return assemble(snap.role, "", { running: "fail", contact: "waiting", data: "waiting" }, [
       faultFinding(snap, snap.fault)
     ]);
   }

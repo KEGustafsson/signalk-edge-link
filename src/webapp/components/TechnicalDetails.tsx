@@ -24,6 +24,8 @@ interface Props extends PluginConfigProps {
   metrics: MetricsData | null;
   /** Increments on each metrics poll. */
   refreshTick: number;
+  /** False while another tab is shown: nothing is requested then. */
+  visible: boolean;
   onNotify: (msg: string, type: string) => void;
 }
 
@@ -43,6 +45,7 @@ export function TechnicalDetails({
   connectionIndex,
   metrics,
   refreshTick,
+  visible,
   pluginConfig,
   pluginSchema,
   onPluginConfigSaved,
@@ -52,17 +55,18 @@ export function TechnicalDetails({
   const isAdvanced = (metrics?.protocolVersion ?? 1) >= 2;
   const { monitoring, congestion } = useLinkMonitoring(
     connection.id,
-    isAdvanced,
+    visible && isAdvanced,
     isSender,
     refreshTick
   );
-  const [showEditor, setShowEditor] = useState(false);
+  // Mounted when first opened and kept, so folding it keeps unsaved text.
+  const [editorOpened, setEditorOpened] = useState(false);
 
   const copyReport = async () => {
     const copied = await copyText(buildReport(connection, metrics));
     onNotify(
       copied
-        ? "Report copied. It holds no keys, but it does name this connection's address."
+        ? "Report copied. It holds no keys, but it can name addresses and senders."
         : "This browser did not allow copying.",
       copied ? "success" : "error"
     );
@@ -94,9 +98,9 @@ export function TechnicalDetails({
           <PathAnalyticsCard metrics={metrics} />
         </div>
       )}
-      <details className="disclosure" onToggle={(e) => setShowEditor(e.currentTarget.open)}>
+      <details className="disclosure" onToggle={() => setEditorOpened(true)}>
         <summary>Edit the whole plugin configuration as JSON</summary>
-        {showEditor && (
+        {editorOpened && (
           <ConfigFileEditorCard
             pluginConfig={pluginConfig}
             pluginSchema={pluginSchema}

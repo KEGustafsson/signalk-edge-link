@@ -34,7 +34,7 @@ export function ConnectionsHome({ connections }: { connections: ConnectionInfo[]
   const sorted = [...connections].sort((a, b) => order(a) - order(b));
   return (
     <>
-      <h2 className="page-title">
+      <h2 className="page-title" tabIndex={-1}>
         <span role="status">{summaryText(connections)}</span>
       </h2>
       <ul className="connection-list">

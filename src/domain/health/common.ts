@@ -9,7 +9,7 @@ import type {
   HealthLevel,
   LinkHealth
 } from "../../shared/link-health";
-import { PACKET_LOSS_ATTENTION, type LinkSnapshot } from "./snapshot";
+import type { LinkSnapshot } from "./snapshot";
 
 const LEVEL_ORDER: Record<FindingSeverity, number> = { info: 0, idle: 1, attention: 2, down: 3 };
 
@@ -31,15 +31,15 @@ export function describeDuration(ms: number): string {
 }
 
 /** "UDP port 4446" */
-export const portText = (snap: LinkSnapshot): string =>
+export const portText = (snap: Pick<LinkSnapshot, "port">): string =>
   snap.port === undefined ? "the UDP port" : `UDP port ${snap.port}`;
 
-function lossFinding(snap: LinkSnapshot): HealthFinding | null {
-  if (snap.packetLoss === undefined || snap.packetLoss < PACKET_LOSS_ATTENTION) return null;
+/** `from` names the sender when a server has more than one. */
+export function lossFinding(loss: number, from?: string | null): HealthFinding {
   return {
     code: "packet-loss",
     severity: "attention",
-    title: `Weak connection: ${Math.round(snap.packetLoss * 100)}% of packets get lost`,
+    title: `Weak connection${from ? ` from ${from}` : ""}: ${Math.round(loss * 100)}% of packets get lost`,
     detail:
       "Lost packets are sent again, so data still arrives but later. On a very weak connection some of it can go missing.",
     steps: [
@@ -47,49 +47,6 @@ function lossFinding(snap: LinkSnapshot): HealthFinding | null {
       "Send less: fewer values, or less often."
     ]
   };
-}
-
-const FLEET_FINDINGS: Record<string, Pick<HealthFinding, "code" | "title" | "detail" | "steps">> = {
-  declined: {
-    code: "fleet-off",
-    title: "The server does not share other vessels",
-    detail: "Your own data is still sent.",
-    steps: ["Turn on fleet sharing for the receiving connection, or turn it off here."]
-  },
-  "not-offered": {
-    code: "fleet-unanswered",
-    title: "The server has not answered the request for other vessels",
-    detail: "Your own data is still sent. This side asks again every minute.",
-    steps: ["Update Edge Link on the receiving server to 4.4.0 or later."]
-  }
-};
-
-/** Findings about a link that is otherwise in contact. */
-export function secondaryFindings(snap: LinkSnapshot): HealthFinding[] {
-  const out: HealthFinding[] = [];
-  const loss = lossFinding(snap);
-  if (loss) out.push(loss);
-  const fleet = snap.role === "sender" && snap.fleetState && FLEET_FINDINGS[snap.fleetState];
-  if (fleet) out.push({ ...fleet, severity: "attention" });
-  if (snap.droppedUpdates > 0) {
-    out.push({
-      code: "updates-dropped",
-      severity: "info",
-      title: `${snap.droppedUpdates.toLocaleString("en-US")} updates were skipped since the start`,
-      detail: "They arrived faster than they could be sent.",
-      steps: ["If the number keeps growing, send fewer values or send them less often."]
-    });
-  }
-  if (snap.rateLimitedPackets > 0) {
-    out.push({
-      code: "rate-limited",
-      severity: "info",
-      title: `${snap.rateLimitedPackets.toLocaleString("en-US")} packets were refused since the start`,
-      detail: "A sender sent more packets per second than this server accepts.",
-      steps: ["If the number keeps growing, set that sender to send less often."]
-    });
-  }
-  return out;
 }
 
 const CHECK_LABELS = {
@@ -109,15 +66,17 @@ type CheckStates = Record<HealthCheck["id"], HealthCheck["state"]>;
 
 /** Order the findings and derive the level and headline from the most severe one. */
 export function assemble(
-  snap: LinkSnapshot,
+  role: LinkSnapshot["role"],
   okHeadline: string,
   states: CheckStates,
-  findings: HealthFinding[]
+  findings: Array<HealthFinding | null>
 ): LinkHealth {
-  const sorted = [...findings].sort((a, b) => LEVEL_ORDER[b.severity] - LEVEL_ORDER[a.severity]);
+  const sorted = findings
+    .filter((finding): finding is HealthFinding => finding !== null)
+    .sort((a, b) => LEVEL_ORDER[b.severity] - LEVEL_ORDER[a.severity]);
   const top = sorted[0];
   const level: HealthLevel = !top || top.severity === "info" ? "ok" : top.severity;
-  const labels = CHECK_LABELS[snap.role];
+  const labels = CHECK_LABELS[role];
   return {
     level,
     headline: level === "ok" ? okHeadline : top.title,

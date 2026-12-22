@@ -19,6 +19,7 @@ export interface LinkPeer {
   name: string | null;
   lastSeenMs: number;
   rtt?: number;
+  packetLoss?: number;
 }
 
 export interface BandwidthData {
@@ -47,7 +48,7 @@ export interface BandwidthData {
   metaRateLimitedPackets?: number;
   metaBytesOutFormatted?: string;
   metaBytesInFormatted?: string;
-  /** Up to 30 points, one per BANDWIDTH_HISTORY_INTERVAL_MS (5 s) on the server. */
+  /** Latest points. A Basic connection records one only when it is asked for its rate. */
   history?: Array<{ rateOut: number; rateIn: number; timestamp?: number }>;
 }
 

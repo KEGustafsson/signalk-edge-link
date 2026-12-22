@@ -114,7 +114,7 @@ Full statistics for the first instance. Top-level keys:
 
 `GET /connections/:id/metrics` returns these keys for one connection, adds `instanceId`, and never includes `managementAuth`.
 
-`health` is described under [Connection health](#connection-health). `peers` lists the clients an Advanced (v3) server has a session with, each with the connection ID it announced as `name` (or `null`), `lastSeenMs`, and its reported `rtt` when known. It holds no addresses and is empty everywhere else.
+`health` is described under [Connection health](#connection-health). `peers` lists the clients of an Advanced (v3) server: those in contact and, once their session has expired, those that were. Each has the connection ID it announced as `name` (or `null`), `lastSeenMs`, and its reported `rtt` and `packetLoss` when known. It holds no addresses and is empty everywhere else.
 
 ### GET /network-metrics
 

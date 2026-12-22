@@ -89,13 +89,40 @@ export interface RemoteNetworkQuality {
 }
 
 /**
- * What a reliable client knows about its server: `unanswered` until the first
- * authenticated reply, `silent` when a server that answered before stops,
- * `partial` when bonding runs on one link only.
+ * What a reliable client knows about its server:
+ * - `unanswered`: no authenticated reply yet;
+ * - `connecting`: it replied, and the first data still waits for its ACK;
+ * - `unacknowledged`: it replies, but never acknowledged any data;
+ * - `silent`: it acknowledged data before and stopped;
+ * - `partial`: bonding runs on one link only;
+ * - `connected`: data is acknowledged.
  */
 export interface ClientLinkStatus {
-  state: "unanswered" | "silent" | "partial" | "connected";
+  state: "unanswered" | "connecting" | "unacknowledged" | "silent" | "partial" | "connected";
   message: string;
+  /** `partial` only: why the other link cannot run. */
+  cause?: string;
+}
+
+/**
+ * Causes of a failing link that one counter lumps together. `refused-*`:
+ * packets a server could not use, by what did not match. `reply-*`: a server's
+ * replies a client could not use. `send-failed`: the operating system refused
+ * to send.
+ */
+export type LinkEvent =
+  | "refused-key"
+  | "refused-epoch"
+  | "refused-headers"
+  | "refused-format"
+  | "reply-unreadable"
+  | "reply-foreign"
+  | "send-failed";
+
+export interface LinkEventRecord {
+  /** performance.now() of the latest occurrences, oldest first. */
+  times: number[];
+  detail?: string;
 }
 
 /** Runtime metrics snapshot. */
@@ -150,6 +177,14 @@ export interface Metrics {
   ackAgeMs?: number;
   /** Reliable client: link status from the last metrics tick. */
   linkStatus?: ClientLinkStatus;
+  /** Recent faults by cause (foundation/link-events.ts). */
+  linkEvents?: Partial<Record<LinkEvent, LinkEventRecord>>;
+  /** Server: performance.now() of the last authenticated packet of any sender. */
+  lastHeardAt?: number;
+  /** Server: performance.now() of the last data packet it could use. */
+  lastAcceptedAt?: number;
+  /** performance.now() of the last value that is not this plugin's own telemetry. */
+  lastVesselDataAt?: number;
   /** Receive-side gaps given up on after exhausting NAK rounds. */
   abandonedSequences?: number;
   /** Received updates whose source reference named a source this server did

@@ -1,8 +1,7 @@
 /*
- * Colours and type for every Edge Link screen. Set on the class, not on :root,
- * so the configuration panel can use them inside the Signal K admin page
- * without changing it. `data-theme` forces a theme; without it the device
- * decides.
+ * Colours and type for Edge Link's screens. Set on a class and not on :root, so
+ * that a page which holds more than Edge Link keeps its own. `data-theme`
+ * forces a theme; without it the device decides.
  */
 .edge-link {
   color-scheme: light;

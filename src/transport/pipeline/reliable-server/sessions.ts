@@ -20,6 +20,9 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
+/** Senders remembered after their session expired; the oldest are forgotten. */
+const DEPARTED_SENDERS_MAX = 100;
+
 /**
  * Get or create a session object for the given rinfo.
  */
@@ -115,6 +118,7 @@ export function getOrCreateSession(
   const existing = clientSessions.get(key);
   if (existing) {
     existing.lastPacketTime = Date.now();
+    existing.heardAt = performance.now();
     return existing;
   }
 
@@ -134,6 +138,7 @@ export function getOrCreateSession(
   if (clientSessions.has(key)) {
     const session = clientSessions.get(key)!;
     session.lastPacketTime = Date.now();
+    session.heardAt = performance.now();
     return session;
   }
 
@@ -172,6 +177,7 @@ export function getOrCreateSession(
     lastAckSentAt: 0,
     hasReceivedData: false,
     lastPacketTime: Date.now(),
+    heardAt: performance.now(),
     // per-session loss window counters
     lossBaseSeq: null,
     lossHighestSeq: null,
@@ -202,6 +208,24 @@ export function getOrCreateSession(
   return session;
 }
 
+/** The connection id a sender announced, without the address its session id carries. */
+export function senderName(session: Pick<ClientSession, "sourceClientInstanceId">): string | null {
+  const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
+  return name && address ? name : null;
+}
+
+/** Keep who left and when, so the operator can still see it once the session is gone. */
+function rememberDeparted(ctx: ServerContext, session: ClientSession): void {
+  const name = senderName(session);
+  if (!name) return;
+  // Deleting first moves a returning name to the end, so the oldest is evicted.
+  ctx.departedSenders.delete(name);
+  ctx.departedSenders.set(name, session.heardAt);
+  if (ctx.departedSenders.size > DEPARTED_SENDERS_MAX) {
+    ctx.departedSenders.delete(ctx.departedSenders.keys().next().value!);
+  }
+}
+
 /**
  * Remove sessions that have been idle longer than SESSION_IDLE_TTL_MS.
  */
@@ -221,6 +245,7 @@ export function expireIdleSessions(ctx: ServerContext): void {
     if (session) {
       session.sequenceTracker.reset();
       clientSessions.delete(key);
+      rememberDeparted(ctx, session);
       app.debug(`[v2-server] session expired (idle): ${key}`);
     }
   }

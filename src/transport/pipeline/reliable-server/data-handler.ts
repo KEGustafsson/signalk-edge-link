@@ -237,6 +237,8 @@ async function trackDataSequence(
 
   // Count valid DATA packets for accurate packet loss calculation
   metrics.dataPacketsReceived = (metrics.dataPacketsReceived ?? 0) + 1;
+  metrics.lastAcceptedAt = performance.now();
+  metrics.lastHeardAt = metrics.lastAcceptedAt;
   if (session) {
     session.hasReceivedData = true;
   }

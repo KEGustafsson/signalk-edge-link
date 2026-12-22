@@ -8,11 +8,12 @@ All notable changes to signalk-edge-link are documented here.
 
 - **The dashboard says whether each connection works.** The server diagnoses
   every connection and explains a problem with its likely cause and the steps to
-  fix it, for example a key that does not match, a server that never answered or
-  replies from an unexpected address. The result is `health` in
+  fix it: a key or security option that differs, a server address that cannot be
+  found, a server that never answered, stopped answering or replies from an
+  unexpected address, or a bonding link that is down. The result is `health` in
   `GET /connections` and the metrics responses.
-- A server lists the clients it has a session with (`peers` in the metrics
-  responses, **Connected senders** on the dashboard).
+- A server lists its clients with their last contact, delay and loss (`peers` in
+  the metrics responses), including those that went quiet.
 - Day and night colours, following the device unless set.
 - **Copy report for support** collects a connection's state and counters.
 
@@ -26,6 +27,9 @@ All notable changes to signalk-edge-link are documented here.
 ### Fixed
 
 - A client whose server never answered had a green dot on the dashboard.
+- With `reliability.forceDrainAfterAckIdle`, a client reported "Connected" while
+  its server was down, because the emptied queue read as nothing left to wait
+  for.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

@@ -66,37 +66,40 @@ The dashboard opens on the answer to one question: does each connection work? Wi
 
 The server diagnoses each connection and sends the result with the connection list and the metrics, so the dashboard and scripts read the same verdict ([`health`](api-reference.md#connection-health)).
 
-| Status          | Meaning                                                                              |
-| --------------- | ------------------------------------------------------------------------------------ |
-| Working         | Data moves.                                                                          |
-| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments off. |
-| Needs attention | It works in part, or a sender went quiet.                                            |
-| Not working     | This connection delivers nothing.                                                    |
+| Status          | Meaning                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------- |
+| Working         | Data moves.                                                                              |
+| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off. |
+| Needs attention | It works in part, such as over one bonding link only, or its only sender went quiet.     |
+| Not working     | This connection delivers nothing.                                                        |
 
 Three checks show how far a connection gets: it runs on this server, the other end is in contact, data moves. The first one that fails is where to look. Below a problem the page explains the cause and lists what to do, in the order to try it.
 
 - A Basic (v1) client cannot check contact, because its server never answers. It reads "Sending data, delivery not confirmed".
 - Data means vessel data. The plugin's own telemetry keeps flowing when the instruments are off and does not count.
 - A status that needs action rests on what happens now. Counters that only grow, such as dropped updates, appear as folded notes.
+- When the two ends' security options differ, the receiving side names the option. The sending side can only tell that its data is not accepted.
+- A server with several senders works while any of them is in contact. One that went quiet is noted and stays in the list of senders.
 
 ### Pages of a connection
 
-| Page         | Client | Server | Shows                                                                                                                                                                                                                |
-| ------------ | ------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview     | ✓      | ✓      | Status, data rate with an estimate per day, delay, loss, compression, a rate chart and the values that use most data. On a client with bonding, both links and manual failover. On a server, the senders in contact. |
-| What to send | ✓      | —      | The client's [runtime files](configuration-reference.md#runtime-configuration-files-hot-reload): send interval, subscription and NMEA sentence filter. Saving applies them without a restart.                        |
-| Details      | ✓      | ✓      | Every counter, the JSON editor for the whole plugin configuration, and **Copy report for support**.                                                                                                                  |
+| Page         | Client | Server | Shows                                                                                                                                                                                                                                           |
+| ------------ | ------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview     | ✓      | ✓      | Status, data rate with an estimate per day, delay, loss, compression, a rate chart and the values that use most data. On a client with bonding, both links and manual failover. On a server, each sender with its last contact, delay and loss. |
+| What to send | ✓      | —      | The client's [runtime files](configuration-reference.md#runtime-configuration-files-hot-reload): send interval, subscription and NMEA sentence filter. Saving applies them without a restart.                                                   |
+| Details      | ✓      | ✓      | Every counter, the JSON editor for the whole plugin configuration, and **Copy report for support**.                                                                                                                                             |
 
-The rate and its estimate are hidden while the other end is not in contact: that traffic leaves this server but reaches nobody.
+The figures are hidden while the other end is not in contact: that traffic leaves this server but reaches nobody. A Basic connection records its rate only while someone looks at it, so its chart starts when the page opens.
 
 The page address names the connection and the page, so a reload, the back button and a bookmark return to it. **Auto / Day / Night** sets the colours for this browser; Auto follows the device.
 
-The support report holds the connection's address and counters, and no keys.
+The support report holds counters, recent error texts, and addresses and sender names. It holds no keys.
 
 ### Refreshing and failures
 
 - The page refreshes itself while its browser tab is visible. When it cannot reach the server it says so, marks the status as the last known one and keeps the last figures with their age.
 - A connection whose start failed stays in the list as not working and is retried in the background.
+- When the server stops listing the connection on screen, as it does while the plugin restarts, the page says so and keeps unsaved edits.
 - When no connection runs, the page links to the configuration panel and offers the JSON editor.
 
 ### Settings that do not load

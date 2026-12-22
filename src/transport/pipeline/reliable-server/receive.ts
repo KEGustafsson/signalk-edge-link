@@ -28,6 +28,7 @@ import { resetSessionBaselines, takeHelloResync } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
+import { noteLinkEvent } from "../../../foundation/link-events";
 import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
 import { serialDistance } from "../../../foundation/serial";
 
@@ -72,6 +73,7 @@ function isPacketAccepted(ctx: ServerContext, parsed: ParsedPacket): boolean {
   // frames that lack HMAC authentication.
   if (parsed.version !== protocolVersion) {
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+    noteLinkEvent(metrics, "refused-format");
     app.debug(
       `v2 rejecting packet with mismatched protocol version: got=${parsed.version} expected=${protocolVersion}`
     );
@@ -92,6 +94,7 @@ function isPacketAccepted(ctx: ServerContext, parsed: ParsedPacket): boolean {
     (parsed.type === PacketType.DATA || parsed.type === PacketType.METADATA)
   ) {
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+    noteLinkEvent(metrics, "refused-headers");
     const now = Date.now();
     if (now - mut.lastAuthHeaderMismatchWarnAt >= PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS) {
       mut.lastAuthHeaderMismatchWarnAt = now;
@@ -344,6 +347,7 @@ function reportEpochAuthError(ctx: ServerContext, msg: string): boolean {
     // "packet tampered or wrong key", sending operators after a key mismatch
     // that does not exist.
     metrics.epochAuthMismatches = (metrics.epochAuthMismatches || 0) + 1;
+    noteLinkEvent(metrics, "refused-epoch");
     app.error(
       "v2 epoch-bound authentication mismatch: this receiver requires " +
         "epochBoundAuth and the sender is not using it. Set the same " +
@@ -396,9 +400,13 @@ function reportReceiveError(ctx: ServerContext, error: unknown): void {
     recordError("compression", `v2 decompression error: ${msg}`);
   } else if (msg.includes("CRC") || msg.includes("magic") || msg.includes("Packet")) {
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+    noteLinkEvent(metrics, "refused-format");
     app.error(`v2 packet error: ${msg}`);
     recordError("general", `v2 packet error: ${msg}`);
   } else {
+    if (msg.includes("AUTHENTICATED_HEADER flag not set")) {
+      noteLinkEvent(metrics, "refused-headers");
+    }
     app.error(`v2 receivePacket error: ${msg}`);
     recordError("general", `v2 receivePacket error: ${msg}`);
   }
@@ -424,6 +432,14 @@ function peerAuthEpoch(ctx: ServerContext, rinfo?: { address: string; port: numb
   return ctx.replayGuards.get(`${rinfo.address}:${rinfo.port}`)?.epoch ?? 0;
 }
 
+/** An authenticated packet arrived: its sender is there, whatever happens to its data. */
+function noteHeard(ctx: ServerContext, rinfo?: { address: string; port: number }): void {
+  const now = performance.now();
+  ctx.metrics.lastHeardAt = now;
+  const session = rinfo && ctx.clientSessions.get(`${rinfo.address}:${rinfo.port}`);
+  if (session) session.heardAt = now;
+}
+
 /** Route an accepted, authenticated packet to its type's handler. */
 async function dispatchByType(
   ctx: ServerContext,
@@ -435,8 +451,10 @@ async function dispatchByType(
   switch (parsed.type) {
     case PacketType.HEARTBEAT:
       ctx.app.debug("v2 heartbeat received");
+      noteHeard(ctx, rinfo);
       return;
     case PacketType.HELLO:
+      noteHeard(ctx, rinfo);
       await handleHelloPacket(ctx, parsed, secretKey, rinfo);
       return;
     case PacketType.METADATA:
@@ -485,6 +503,7 @@ export async function receivePacket(
     // Check if this is a v2 packet
     if (!packetParser.isV2Packet(packet)) {
       metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+      noteLinkEvent(metrics, "refused-format");
       app.debug("Received non-v2 packet, ignoring");
       return;
     }

@@ -1,19 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { MetricsData } from "../types";
 import { metricsPath, METRICS_REFRESH_INTERVAL } from "../utils";
+import { withTimeout } from "../utils/withTimeout";
 import { useApi, ApiError } from "./useApi";
 
 /**
  * Poll a connection's metrics endpoint.
  *
- * `onError` is reported at most once per failure streak (and again after a
- * recovery), so a persistent 401/429/503 surfaces to the operator instead of
- * leaving the dashboard on "Loading metrics…" forever. Aborts from unmount or a
- * connection switch are never reported.
+ * `onError` is called once per failure streak, and again after a recovery.
+ * Aborts from unmount or a connection switch are never reported.
  *
- * Returns the last failure (every poll, not once per streak) and the time of
- * the last successful poll, so the metrics card can say how old its figures
- * are and why they stopped updating.
+ * Returns the last failure and the time of the last successful poll, so the
+ * page can say how old its figures are and why they stopped updating.
  */
 export interface MetricsPollStatus {
   /** Last poll failure, cleared by the next success. */
@@ -67,11 +65,11 @@ export function useMetricsPolling(
       inFlight = true;
       try {
         controller = new AbortController();
-        const res = await request(path, { signal: controller.signal });
+        const res = await withTimeout(request(path, { signal: controller.signal }), controller);
         if (stopped) return;
         if (res.ok) {
           reportedFailure = false;
-          const data = await res.json();
+          const data = await withTimeout<MetricsData>(res.json(), controller);
           if (stopped) return;
           setStatus({ lastError: null, updatedAt: Date.now() });
           onDataRef.current(data);
