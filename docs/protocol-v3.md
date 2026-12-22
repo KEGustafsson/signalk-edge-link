@@ -23,7 +23,7 @@ Protocol v2 (reliable transport with a CRC-only, unauthenticated control plane) 
 
 v1 has no control packets to forge, but also no recovery. Use it only on stable, trusted links such as a LAN.
 
-**Both ends must use the same `protocolVersion`.** With a mismatch no data flows: a v3 receiver counts the packets in `malformedPackets`, a Basic (v1) receiver fails to decrypt them and counts `encryptionErrors`.
+**Both ends must use the same `protocolVersion`.** With a mismatch no data flows: the receiver, Advanced or Basic, counts the packets in `malformedPackets`, and its dashboard names the mode as the cause.
 
 ## v1 — Basic encrypted UDP
 

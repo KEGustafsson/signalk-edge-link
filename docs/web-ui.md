@@ -66,31 +66,31 @@ The dashboard opens on the answer to one question: does each connection work? Wi
 
 The server diagnoses each connection and sends the result with the connection list and the metrics, so the dashboard and scripts read the same verdict ([`health`](api-reference.md#connection-health)).
 
-| Status          | Meaning                                                                                  |
-| --------------- | ---------------------------------------------------------------------------------------- |
-| Working         | Data moves.                                                                              |
-| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off. |
-| Needs attention | It works in part, such as over one bonding link only, or its only sender went quiet.     |
-| Not working     | This connection delivers nothing.                                                        |
+| Status          | Meaning                                                                                                     |
+| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| Working         | Data moves.                                                                                                 |
+| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off.                    |
+| Needs attention | It works in part, such as over one bonding link only or with many lost packets, or every sender went quiet. |
+| Not working     | This connection delivers nothing.                                                                           |
 
 Three checks show how far a connection gets: it runs on this server, the other end is in contact, data moves. The first one that fails is where to look. Below a problem the page explains the cause and lists what to do, in the order to try it.
 
 - A Basic (v1) client cannot check contact, because its server never answers. It reads "Sending data, delivery not confirmed".
 - Data means vessel data. The plugin's own telemetry keeps flowing when the instruments are off and does not count.
 - A status that needs action rests on what happens now. Counters that only grow, such as dropped updates, appear as folded notes.
-- When the two ends' mode or security options differ, the receiving side names the difference. The sending side can only tell that its data is not acknowledged.
+- When the two ends do not match, the server names what differs: the mode, the key, `authenticatedHeaders`, or `epochBoundAuth` if it is on at the server only. If that is on at the client only, the client reports replies that cannot be verified. A differing `stretchAsciiKey` looks like a differing key. An Advanced client without answers can only list what to check.
 - Packets that are not Edge Link's, or that come from an Edge Link with another key in the other mode, are noted and change no status: anything on the internet can send them. A Basic server cannot tell packets that are not Edge Link's from ones with a wrong key, and reports both as a key that differs.
 - A server with several senders works while any of them is in contact. An Advanced server lists its senders; one that went quiet is noted and stays in the list. They are listed by their vessel's name, or by their connection ID when the client is an older version.
 
 ### Pages of a connection
 
-| Page         | Client | Server | Shows                                                                                                                                                                                                                                           |
-| ------------ | ------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview     | ✓      | ✓      | Status, data rate with an estimate per day, delay, loss, compression, a rate chart and the values that use most data. On a client with bonding, both links and manual failover. On a server, each sender with its last contact, delay and loss. |
-| What to send | ✓      | —      | The client's [runtime files](configuration-reference.md#runtime-configuration-files-hot-reload): send interval, subscription and NMEA sentence filter. Saving applies them without a restart.                                                   |
-| Details      | ✓      | ✓      | Every counter, the JSON editor for the whole plugin configuration, and **Copy report for support**.                                                                                                                                             |
+| Page         | Client | Server | Shows                                                                                                                                                                                                                                                             |
+| ------------ | ------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview     | ✓      | ✓      | Status, data rate with an estimate per day, compression, a rate chart and the values that use most data. Advanced only: delay and loss; on a client with bonding, both links and manual failover; on a server, each sender with its last contact, delay and loss. |
+| What to send | ✓      | —      | The client's [runtime files](configuration-reference.md#runtime-configuration-files-hot-reload): send interval, subscription and NMEA sentence filter. Saving applies them without a restart.                                                                     |
+| Details      | ✓      | ✓      | The counters, the JSON editor for the whole plugin configuration, and **Copy report for support**. A Basic connection has fewer counters.                                                                                                                         |
 
-The figures are hidden while the other end is not in contact: that traffic leaves this server but reaches nobody. A Basic connection records its rate only while someone looks at it, so its chart starts when the page opens.
+The figures, the chart and the values are hidden while the other end is not in contact: what a client then sends reaches nobody. A Basic connection records its rate only while someone looks at it, so its chart starts when the page opens.
 
 The page address names the connection and the page, so a reload, the back button and a bookmark return to it. **Auto / Day / Night** sets the colours for this browser; Auto follows the device.
 
@@ -99,7 +99,7 @@ The support report holds counters, recent error texts, and addresses and sender 
 ### Refreshing and failures
 
 - The page refreshes itself while its browser tab is visible. When it cannot reach the server it says so, marks the status as the last known one and keeps the last figures with their age.
-- A connection whose start failed stays in the list as not working and is retried in the background.
+- A connection whose start failed stays in the list as not working. It is retried in the background, unless its configuration is invalid ([details](GUIDE.md#7-connections)).
 - When the server stops listing the connection on screen, as it does while the plugin restarts, the page says so and keeps unsaved edits.
 - When no connection runs, the page links to the configuration panel and offers the JSON editor.
 
@@ -140,7 +140,7 @@ A relay runs two connections in one Signal K instance: a server that receives ho
 - Both ends of a hop must run 4.0.0 or later for that hop to report RTT and jitter, because a receiver reports what its peer sends.
 - With fleet sharing, each connection has its own Fleet Sharing section: the server's shows the fleet of vessels connected to the relay, the client's shows the relay's membership in the upstream fleet. Which vessels cross the relay: [Relays](configuration-reference.md#fleet-sharing-advancedv3-only).
 
-A healthy relay shows both connections as working. A working client with a waiting server means hop 2 works and hop 1 has not delivered yet; check the vessel upstream.
+A healthy relay shows both connections as working. If the client is in contact and the server waits for its first data, hop 2 works and hop 1 has not delivered yet; check the vessel upstream. The client reads as working even then if the relay has data of its own.
 
 Each connection publishes its Signal K paths under `networking.edgeLink.<instanceId>.*`, where the instance ID is the slug of the connection name (when two names give the same slug, later connections get `-1`, `-2`, … in configuration order); this keeps the relay's two connections apart. Path list: [metrics.md — Signal K Paths Published](metrics.md#signal-k-paths-published).
 

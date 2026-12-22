@@ -127,7 +127,7 @@ Sending server (vessel):
 
 The default `protocolVersion` is `1` (Basic). Set `3` (Advanced) explicitly.
 
-3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**. If one does not, the page says why and what to do. From the command line:
+3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**, or **Waiting** while the boat has no data to send. Otherwise the page says why and what to do. From the command line:
 
 ```bash
 curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://vessel:3000/plugins/signalk-edge-link/metrics \

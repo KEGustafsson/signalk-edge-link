@@ -72,7 +72,7 @@ A fresh install shows one empty client card. Configure that card in the steps be
 
 1. **Receiving server:** switch the initial card's type to server (or click **Add Server**, then remove the initial card). Set a name, the UDP port, the encryption key and protocol **Advanced**. Save.
 2. **Sending server:** use the initial client card. Set a name, the receiving server's address, the same UDP port, the same key and protocol **Advanced**. Save.
-3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**. If one does not, the page says why and what to do.
+3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**, or **Waiting** while the boat has no data to send. Otherwise the page says why and what to do.
 
 Each Signal K server stores its own list of connections and starts every connection in it. The two lists for the steps above:
 

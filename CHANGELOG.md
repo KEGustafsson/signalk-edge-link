@@ -9,11 +9,12 @@ All notable changes to signalk-edge-link are documented here.
 - **The dashboard says whether each connection works.** The server diagnoses
   every connection and explains a problem with its likely cause and the steps to
   fix it: a key, mode or security option that differs, a server address that
-  cannot be found, a server that never answered, stopped answering or replies from an
-  unexpected address, or a bonding link that is down. The result is `health` in
-  `GET /connections` and the metrics responses.
-- An Advanced (v3) server lists its clients by vessel name with their last contact, delay and
-  loss (`peers` in the metrics responses), including those that went quiet.
+  cannot be found, a server that never answered, stopped answering or replies
+  from an unexpected address, or a bonding link that is down. The result is
+  `health` in `GET /connections` and the metrics responses.
+- An Advanced (v3) server lists its clients by vessel name with their last
+  contact, delay and loss (`peers` in the metrics responses), including those
+  that went quiet.
 - Day and night colours, following the device unless set.
 - `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
   `If-Match`. The dashboard uses it, so a save cannot undo a change that was made
@@ -23,9 +24,10 @@ All notable changes to signalk-edge-link are documented here.
 ### Changed
 
 - **New dashboard.** Several connections start as a list with problems first.
-  A connection opens on an overview with its status, data rate, estimated data
-  use per day, delay and loss; what a client sends and the full counters have
-  their own pages. It works on a phone, and each page has its own address.
+  A connection opens on an overview with its status, data rate and estimated
+  data use per day, in Advanced mode also delay and loss; what a client sends
+  and the full counters have their own pages. It works on a phone, and each page
+  has its own address.
 
 ### Fixed
 
