@@ -28,7 +28,7 @@ Data payloads (v1 packets; v3 DATA, METADATA and FLEET_DATA) are encrypted with 
 [12-byte random IV] [AES-256-GCM ciphertext] [16-byte auth tag]
 ```
 
-v3 control packets are not encrypted: their payload is plaintext with a 16-byte HMAC-SHA256 tag. HELLO's JSON, including protocol version and client ID, is readable on the path; HEARTBEAT carries only the tag. The HELLO `fleet` field, which holds the vessel identity, is AES-256-GCM encrypted on its own.
+v3 control packets are not encrypted: their payload is plaintext with a 16-byte HMAC-SHA256 tag. HELLO's JSON, including protocol version and client ID, is readable on the path; HEARTBEAT carries only the tag. The HELLO fields `fleet` and `vessel`, which hold the vessel identity, are each AES-256-GCM encrypted.
 
 The GCM auth tag detects any change to the IV, ciphertext or tag. It does not cover the cleartext v3 packet header; with `authenticatedHeaders` (default `true`) a separate HMAC tag binds the DATA and METADATA header to the ciphertext. Packets that fail authentication are dropped. On the server a failed tag or decryption counts in `encryptionErrors` (an untagged packet where `authenticatedHeaders` is required counts as a general error); on the client a control packet (ACK, NAK, HELLO_ACK) that fails its HMAC counts in `malformedPackets`.
 
@@ -154,7 +154,7 @@ Every v3 control packet (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_R
 - `NAK`, causing spurious retransmissions;
 - `HELLO`, creating a spurious server session.
 
-The tag proves origin, not freshness: a captured control packet stays valid and can be replayed, and `epochBoundAuth` does not stop a replay within the same epoch. The client accepts control packets only from its configured peer addresses, except that while a configured hostname awaits its first DNS resolution it accepts HMAC-valid packets from any source for up to 30 s. A replayed NAK cannot redirect retransmissions, which always go to the configured peer, but one replayed from an accepted source, or from anywhere during that grace period, still triggers retransmissions and uses up retransmit attempts.
+The tag proves origin, not freshness: a captured control packet stays valid and can be replayed, and `epochBoundAuth` does not stop a replay within the same epoch. The client accepts control packets only from its configured peer addresses, except that while a configured hostname awaits its first DNS resolution it accepts HMAC-valid packets from any source for up to 30 s. A replayed HEARTBEAT makes a client that stopped look in contact on the server's dashboard, which then reports that no new data arrives, and replayed from the client's own address and port it also keeps the session open. A replayed NAK cannot redirect retransmissions, which always go to the configured peer, but one replayed from an accepted source, or from anywhere during that grace period, still triggers retransmissions and uses up retransmit attempts.
 
 Bonding heartbeat probes carry an 8-byte truncated HMAC-SHA256 tag; the server drops unverified probes and the client drops unverified responses. Basic (v1) has no control packets and no reliability layer; use it only on trusted or private links.
 
@@ -204,7 +204,7 @@ The planned key-rotation and key-agreement work is in [future-security-and-proto
 
 ## Management API Security
 
-When `managementApiToken` is set, every management route requires it; with `requireManagementApiToken: true` and no token, the routes fail closed with 403. Token handling, the web UI token sources and the auth telemetry block (which excludes token values, transport secrets, client addresses, user agents and raw request paths) are in [management-tools.md](management-tools.md).
+When `managementApiToken` is set, every management route requires it; with `requireManagementApiToken: true` and no token, the routes fail closed with 403. While neither is set, they are as open as the Signal K server itself; what they return includes the vessel names of a server's clients and when each was last heard. Token handling, the web UI token sources and the auth telemetry block (which excludes token values, transport secrets, client addresses, user agents and raw request paths) are in [management-tools.md](management-tools.md).
 
 Token guessing is limited and logged:
 

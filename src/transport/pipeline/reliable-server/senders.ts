@@ -77,6 +77,13 @@ export const missingSenders = (
     .filter((sender) => !heardElsewhere(ctx, sender))
     .map((sender) => ({ name: displayName(sender), heardAt: sender.heardAt }));
 
+/**
+ * One record for each boat, or for each address while the vessel is unknown.
+ * Another sender can get the address of one that left.
+ */
+const historyKey = (session: ClientSession, { name, vessel }: Sender): string =>
+  JSON.stringify([name, vessel?.context ?? session.key]);
+
 /** Keep who left and when, so the operator can still see it once the session is gone. */
 export function rememberDeparted(ctx: ServerContext, session: ClientSession): void {
   const sender = toSender(session);
@@ -84,7 +91,7 @@ export function rememberDeparted(ctx: ServerContext, session: ClientSession): vo
   for (const [key, old] of ctx.departedSenders) {
     if (isReturn(sender, old)) ctx.departedSenders.delete(key);
   }
-  ctx.departedSenders.set(session.key, sender as DepartedSender);
+  ctx.departedSenders.set(historyKey(session, sender), sender as DepartedSender);
   if (ctx.departedSenders.size > DEPARTED_SENDERS_MAX) {
     ctx.departedSenders.delete(ctx.departedSenders.keys().next().value!);
   }

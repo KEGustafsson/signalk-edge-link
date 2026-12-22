@@ -187,7 +187,7 @@ export interface Metrics {
   linkEvents?: Partial<Record<LinkEvent, LinkEventRecord>>;
   /** Server: performance.now() of the last authenticated packet of any sender. */
   lastHeardAt?: number;
-  /** Server: performance.now() of the last data packet it could use. */
+  /** Server: performance.now() of the last keepalive or data packet it could use. */
   lastAcceptedAt?: number;
   /** performance.now() of the last value that is not this plugin's own telemetry. */
   lastVesselDataAt?: number;

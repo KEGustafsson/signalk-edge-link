@@ -11,6 +11,7 @@
  * @module transport/pipeline/v1-helpers
  */
 
+import { isKeepalive } from "../../codec/keepalive";
 import { DecryptError } from "../../foundation/result";
 import { encryptBinary, decryptBinary } from "../../codec/crypto";
 import { hasReliableHeader } from "../../codec/packet/parser";
@@ -448,11 +449,14 @@ export async function unpackDecrypt(
     if (parsed === null) {
       return;
     }
-    metrics.lastAcceptedAt = performance.now();
 
     metrics.bandwidth.bytesInRaw += parsed.decompressed.length;
 
+    const receivedBefore = metrics.deltasReceived;
     dispatchReceivedDeltas(app, metrics, trackPathStats, parsed.deltas, parsed.decompressed.length);
+    if (metrics.deltasReceived > receivedBefore || isKeepalive(parsed.deltas)) {
+      metrics.lastAcceptedAt = performance.now();
+    }
   } catch (error: unknown) {
     if (error instanceof DecryptError && hasReliableHeader(packet)) {
       refuseAdvancedPacket(app, metrics, packet, secretKey, {

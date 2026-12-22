@@ -10,6 +10,7 @@
  * @module transport/pipeline/reliable-server/data-handler
  */
 
+import { isKeepalive } from "../../../codec/keepalive";
 import { decryptBinary } from "../../../codec/crypto";
 import { decodeDelta } from "../../../codec/path-dictionary";
 import {
@@ -369,8 +370,6 @@ function decodeAndDispatchPayload(
   // Process deltas: payload may be compact-encoded, a plain Array, a bare
   // Delta, or an indexed object.
   const deltas = decodeDeltas(ctx, jsonContent);
-  // Usable, also when it is a keepalive without values.
-  ctx.metrics.lastAcceptedAt = performance.now();
   const deltaCount = Math.min(deltas.length, MAX_DELTAS_PER_PACKET);
 
   if (deltas.length > MAX_DELTAS_PER_PACKET) {
@@ -379,6 +378,7 @@ function decodeAndDispatchPayload(
     );
   }
 
+  const receivedBefore = ctx.metrics.deltasReceived;
   const hooks: DeltaReceiveHooks = {
     onMissingBaseline: makeMissingBaselineHandler(ctx, session, secretKey),
     onUnknownSourceRef: makeUnknownSourceRefHandler(ctx, session, secretKey)
@@ -396,6 +396,9 @@ function decodeAndDispatchPayload(
     );
   }
 
+  if (ctx.metrics.deltasReceived > receivedBefore || isKeepalive(deltas)) {
+    ctx.metrics.lastAcceptedAt = performance.now();
+  }
   app.debug(`v2 received: seq=${parsed.sequence}, ${deltaCount} deltas, ${packet.length} bytes`);
 }
 

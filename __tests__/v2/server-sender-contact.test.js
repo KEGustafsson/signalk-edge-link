@@ -222,7 +222,8 @@ test("a payload that is not an object counts as heard, a keepalive as accepted",
     );
   await hello(alpha, "alpha");
   await send("null");
-  expect(metrics.dataPacketsReceived).toBe(1);
+  await send("[null]");
+  expect(metrics.dataPacketsReceived).toBe(2);
   expect(metrics.lastAcceptedAt).toBeUndefined();
   await send("[]");
   expect(metrics.lastAcceptedAt).toBe(performance.now());
@@ -253,6 +254,18 @@ test("an older client with the same id never replaces boats that are known", asy
   // The older client comes back as itself.
   await hello({ ...at(3), port: 2000 }, "home");
   expect(peers()).toHaveLength(3);
+});
+
+test("a sender that gets the address of one that left does not replace it", async () => {
+  await hello(alpha, "home", { context: "vessels.urn:mrn:imo:mmsi:230000010", name: "Aurora" });
+  wait(6 * MINUTE);
+  await hello(alpha, "other");
+  wait(6 * MINUTE);
+  expect(
+    peers()
+      .map((peer) => peer.name)
+      .sort()
+  ).toEqual(["Aurora", "other"]);
 });
 
 test("a Basic client with this key is recognised; other packets are not", async () => {
