@@ -31,6 +31,10 @@ All notable changes to signalk-edge-link are documented here.
 
 ### Fixed
 
+- A client could get the same local port as another client on the same server,
+  about once in 28,000 starts with two clients and more often with many. Its
+  server's replies then went to the other one, and it reported no response until
+  it was restarted.
 - A client whose server never answered had a green dot on the dashboard.
 - With `reliability.forceDrainAfterAckIdle`, a client reported "Connected" while
   its server was down, because the emptied queue read as nothing left to wait

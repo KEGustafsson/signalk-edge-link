@@ -80,7 +80,7 @@ function scheduleServerRecovery(ctx: ConnectionContext): void {
 
     try {
       app.debug(`[${instanceId}] Attempting server UDP socket recovery`);
-      const socket = ctx.socketManager.create();
+      const socket = ctx.socketManager.create({ reuseAddr: true });
       state.socketUdp = socket;
       attachServerPipeline(ctx);
 
@@ -241,7 +241,7 @@ function bindAndAwaitListening(ctx: ConnectionContext): Promise<void> {
 export async function startServer(ctx: ConnectionContext): Promise<void> {
   const { state, app, instanceId, options, socketManager } = ctx;
   app.debug(`[${instanceId}] Starting server on port ${options.udpPort}`);
-  state.socketUdp = socketManager.create();
+  state.socketUdp = socketManager.create({ reuseAddr: true });
 
   attachServerErrorHandler(ctx);
 

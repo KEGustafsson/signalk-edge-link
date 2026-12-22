@@ -27,6 +27,26 @@ describe("transport/udp-socket-manager", () => {
       mgr.close();
     });
 
+    test("a client's port is its own, a server's can be taken over", async () => {
+      const bindTwice = async (options) => {
+        const [first, second] = [new UdpSocketManager(), new UdpSocketManager()];
+        first.create(options).bind(0);
+        await new Promise((resolve) => first.socket.once("listening", resolve));
+        const outcome = new Promise((resolve) => {
+          second.create(options).once("listening", () => resolve("bound"));
+          second.socket.once("error", (error) => resolve(error.code));
+        });
+        second.bind(first.address().port);
+        const result = await outcome;
+        first.close();
+        second.close();
+        return result;
+      };
+      // Sharing would also let the system give two clients the same port.
+      expect(await bindTwice()).toBe("EADDRINUSE");
+      expect(await bindTwice({ reuseAddr: true })).toBe("bound");
+    });
+
     test("close() is idempotent and drops the socket", () => {
       const mgr = new UdpSocketManager();
       mgr.create();
