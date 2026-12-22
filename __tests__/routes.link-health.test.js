@@ -47,17 +47,16 @@ const connected = { linkStatus: { state: "connected", message: "Connected" } };
 const codes = (bundle, quality = QUALITY) =>
   buildLinkHealth(bundle, quality).findings.map((f) => f.code);
 
-function serverState(sessions, departedSenders = []) {
+function serverState(senders) {
   return {
     isServerMode: true,
     instanceStatus: "Server listening on port 4446",
-    pipelineServer: { getMetrics: () => ({ sessions, departedSenders }) }
+    pipelineServer: { getMetrics: () => ({ senders }) }
   };
 }
-const session = (name, ageMs, telemetry, moved = false) => ({
+const session = (name, ageMs, telemetry) => ({
   name,
   heardAt: NOW - ageMs,
-  moved,
   remoteTelemetry: telemetry && { lastUpdate: Date.now(), ...telemetry }
 });
 
@@ -168,16 +167,13 @@ test("send errors after an ACK count at once, not from the next metrics tick", (
 describe("listLinkPeers", () => {
   test("lists every sender by the time it was last heard, whatever its name", () => {
     const { state } = makeBundle({
-      state: serverState(
-        [
-          session("aurora", 200_000),
-          session("aurora", 300, { rtt: 42, packetLoss: 0.01 }),
-          session("aurora", 100_000, { rtt: 900 }, true),
-          session(null, 900, null),
-          session(null, 700, {})
-        ],
-        [{ name: "borealis", heardAt: NOW - 3_600_000 }]
-      )
+      state: serverState([
+        session("aurora", 200_000),
+        session("aurora", 300, { rtt: 42, packetLoss: 0.01 }),
+        session(null, 900, null),
+        session(null, 700, {}),
+        session("borealis", 3_600_000, null)
+      ])
     });
     expect(listLinkPeers(state)).toEqual([
       { name: "aurora", lastSeenMs: 300, rtt: 42, packetLoss: 0.01 },

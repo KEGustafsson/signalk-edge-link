@@ -112,7 +112,7 @@ test("GET /connections and the metrics carry the diagnosis; only a client has an
     isServerMode: true,
     instanceStatus: "Server listening on port 4446",
     options: { protocolVersion: 3, udpPort: 4446, secretKey: KEY },
-    pipelineServer: { getMetrics: () => ({ sessions: [{ name: "boat", heardAt: 0 }] }) }
+    pipelineServer: { getMetrics: () => ({ senders: [{ name: "boat", heardAt: 0 }] }) }
   });
   const bundles = [sending, receiving];
   const registry = {

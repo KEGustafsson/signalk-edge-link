@@ -12,6 +12,7 @@
 
 import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
 import { keyOptions, reportReceiveError } from "./receive-errors";
+import { announcedSender } from "./senders";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
@@ -223,12 +224,17 @@ function parseHelloInfo(
     app.debug(`v2 hello from client: ${JSON.stringify(info)}`);
     if (session && info && typeof info === "object") {
       applyHelloIdentity(session, info);
-      const { secretKey = "", stretchAsciiKey } = ctx.state.options ?? {};
-      session.vessel = decodeSenderIdentity(info.vessel, secretKey, {
-        stretchAsciiKey: !!stretchAsciiKey
-      });
       // The guard key matches the DATA path: session address/port come from rinfo.
       const peerKey = `${session.address}:${session.port}`;
+      const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
+      // A HELLO from before the last restart is a late or a replayed one.
+      if (!(info.epoch < previousEpoch)) {
+        const { secretKey = "" } = ctx.state.options ?? {};
+        session.sender = announcedSender(
+          session,
+          decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx))
+        );
+      }
       // Mark the handshake first and unconditionally — a pre-H3 peer sends no
       // epoch, and its DATA must still be distinguishable from a rotated-port
       // replay when another peer shares its NAT address.
@@ -238,7 +244,6 @@ function parseHelloInfo(
       // replayed/stale HELLOs). An honoured resync does not seed it: the
       // recovery burst that follows resends packets below the HELLO sequence,
       // possibly more than the window reaches behind a seed.
-      const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
       const helloSequence = parsed.sequence >>> 0;
       const resync = takeHelloResync(ctx, peerKey, info);
       const restarted = applyHelloEpoch(
@@ -248,10 +253,6 @@ function parseHelloInfo(
         resync ? undefined : helloSequence
       );
       applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
-      // A client also repeats its HELLO now and then; that announces nothing.
-      if (session.announcedAt === null || restarted || resync) {
-        session.announcedAt = performance.now();
-      }
       checkPathDictionary(ctx, session, info);
       return { info: info as Record<string, unknown>, restarted };
     }

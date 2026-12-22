@@ -32,12 +32,12 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
-/** A sender whose session is gone. */
-export interface DepartedSender {
+/** Who a client is, as its HELLO said. */
+export interface SenderId {
+  /** Its connection id. */
   name: string;
+  /** The boat it is on; null when it did not say. */
   vessel: SenderIdentity | null;
-  heardAt: number;
-  announcedAt: number;
 }
 
 export interface ClientSession {
@@ -53,13 +53,8 @@ export interface ClientSession {
   lastPacketTime: number;
   /** performance.now() of the last authenticated packet, heartbeats included. */
   heardAt: number;
-  /**
-   * performance.now() when the sender last announced itself here: with its first
-   * HELLO, after a restart or after a switch of bonding links. Null before that.
-   */
-  announcedAt: number | null;
-  /** The boat the client is on, from its HELLO; null when it did not say. */
-  vessel: SenderIdentity | null;
+  /** Null until its HELLO names it. */
+  sender: SenderId | null;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -232,7 +227,7 @@ export interface ServerContext {
    */
   handshakedAddresses: Map<string, number>;
   /** Senders whose session was removed (see senders.ts). Some may be back by now. */
-  departedSenders: Map<string, DepartedSender>;
+  departedSenders: Map<string, SenderId & { heardAt: number }>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
   sourceRefs: SourceRefCache;

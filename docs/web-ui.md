@@ -80,7 +80,7 @@ Three checks show how far a connection gets: it runs on this server, the other e
 - A status that needs action rests on what happens now. Counters that only grow, such as dropped updates, appear as folded notes.
 - When one of these differs between the two ends, the server names it: the mode, the key, `authenticatedHeaders`, or `epochBoundAuth` if it is on at the server only. If that is on at the client only, the client reports replies that cannot be verified. A differing `stretchAsciiKey` looks like a differing key. An Advanced client without answers can only list what to check.
 - Packets that are not Edge Link's, or that come from an Edge Link with another key in the other mode, are noted and change no status: anything on the internet can send them. A packet that looks like one of this connection but does not open with its key is reported as a key that differs. Basic packets have no recognisable form, so a Basic server reports most unknown packets this way.
-- A server with several senders works while any of them is in contact. An Advanced server lists its senders; one that went quiet is noted and stays in the list, up to 100 of them until the connection restarts. They are listed by their vessel's name, or by their connection ID when the client did not send one.
+- A server with several senders works while any of them is in contact. An Advanced server lists them by their vessel's name, or by their connection ID when the client did not send one. A vessel that went quiet is noted and stays in the list, up to 100 of them until the connection restarts.
 
 ### Pages of a connection
 

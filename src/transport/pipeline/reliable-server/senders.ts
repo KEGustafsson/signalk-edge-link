@@ -3,96 +3,91 @@
 /**
  * Signal K Edge Link - Reliable Server Pipeline: who sends to this server
  *
- * Sessions are per source address. This tells which of them are the same boat,
- * and remembers the boats that have left.
+ * Sessions are per source address. A boat can have several, after a restart, a
+ * network change or a switch of bonding links, and it stays known after they
+ * end. The list has one entry for each boat, with the latest time that any of
+ * its sessions was heard.
  *
  * @module transport/pipeline/reliable-server/senders
  */
 
-import type { ClientSession, DepartedSender, ServerContext } from "./context";
+import type { SenderIdentity } from "../../../codec/sender-identity";
+import type { ClientSession, SenderId, ServerContext } from "./context";
 
 /** Senders remembered after their session was removed; the oldest are forgotten. */
 const DEPARTED_SENDERS_MAX = 100;
-/** Packets of a sender that changed its address can still arrive from the old one for this long. */
-const HANDOVER_MS = 10_000;
 
-/** The connection id a sender announced, without the address its session id carries. */
-export function senderName(session: Pick<ClientSession, "sourceClientInstanceId">): string | null {
-  const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
-  return name && address ? name : null;
+export interface ListedSender {
+  /** The vessel's name, or else the connection id. */
+  name: string | null;
+  /** performance.now() of the last authenticated packet. */
+  heardAt: number;
+  /** The link quality that it reported last. */
+  remoteTelemetry: ClientSession["remoteTelemetry"];
 }
 
-type Sender = Omit<DepartedSender, "name"> & { name: string | null };
+/** Boats that joined with the same pairing code share a connection id, so the vessel counts too. */
+const senderKey = ({ name, vessel }: SenderId): string =>
+  JSON.stringify([name, vessel?.context ?? null]);
 
-const toSender = (session: ClientSession): Sender => ({
-  name: senderName(session),
-  vessel: session.vessel,
-  heardAt: session.heardAt,
-  announcedAt: session.announcedAt ?? -Infinity
-});
+const displayName = (sender: SenderId | null): string | null =>
+  sender && (sender.vessel?.name ?? sender.name);
 
-/**
- * Whether `newer` is the boat of `older`, heard again. The connection id alone
- * does not tell: boats that joined with the same pairing code share one. The
- * vessel does. An older client does not send it, and then an equal id is taken
- * as a return, but never for a boat that is known.
- */
-const isReturn = (newer: Sender, older: Sender): boolean =>
-  newer.name === older.name &&
-  (older.vessel === null || newer.vessel?.context === older.vessel.context);
-
-/** What to call a sender: its vessel's name, or else its connection id. */
-export const displayName = ({ name, vessel }: Pick<Sender, "name" | "vessel">): string | null =>
-  vessel?.name ?? name;
+/** The sender that a HELLO announced; null when it named none. */
+export function announcedSender(
+  { sourceClientInstanceId }: Pick<ClientSession, "sourceClientInstanceId">,
+  vessel: SenderIdentity | null
+): SenderId | null {
+  const [name, address] = (sourceClientInstanceId ?? "").split("@");
+  return name && address ? { name, vessel } : null;
+}
 
 /**
- * Whether `sender` is now heard from another address, as after a restart, a
- * network change or a switch of bonding links. A sender that moved announces
- * itself at the new address and is silent at the old one from then on; a second
- * boat with the same name keeps talking.
+ * Everyone in contact, and everyone who was.
+ *
+ * A client that sends no vessel cannot be told from another one with its
+ * connection id. While connected, each session is an entry of its own;
+ * afterwards one entry is left, until a client with that id is back.
  */
-function heardElsewhere(ctx: ServerContext, sender: Sender): boolean {
-  if (sender.name === null) return false;
-  for (const session of ctx.clientSessions.values()) {
-    const other = toSender(session);
-    if (
-      other.announcedAt > sender.announcedAt &&
-      other.announcedAt >= sender.heardAt - HANDOVER_MS &&
-      isReturn(other, sender)
-    ) {
-      return true;
+export function listSenders(ctx: ServerContext): ListedSender[] {
+  const listed = new Map<string, ListedSender>();
+  const add = (key: string, entry: ListedSender) => {
+    const other = listed.get(key) ?? entry;
+    const reportedAt = ({ remoteTelemetry }: ListedSender) => remoteTelemetry?.lastUpdate ?? 0;
+    listed.set(key, {
+      ...(other.heardAt > entry.heardAt ? other : entry),
+      remoteTelemetry: (reportedAt(other) > reportedAt(entry) ? other : entry).remoteTelemetry
+    });
+  };
+  const connected = new Set<string>();
+  for (const { key, sender, heardAt, remoteTelemetry } of ctx.clientSessions.values()) {
+    if (sender) connected.add(senderKey(sender));
+    add(sender?.vessel ? senderKey(sender) : key, {
+      name: displayName(sender),
+      heardAt,
+      remoteTelemetry: remoteTelemetry && { ...remoteTelemetry }
+    });
+  }
+  for (const [key, { heardAt, ...sender }] of ctx.departedSenders) {
+    if (sender.vessel || !connected.has(key)) {
+      add(key, { name: displayName(sender), heardAt, remoteTelemetry: null });
     }
   }
-  return false;
+  return [...listed.values()];
 }
 
-export const hasMoved = (ctx: ServerContext, session: ClientSession): boolean =>
-  heardElsewhere(ctx, toSender(session));
-
-/** The senders that are gone and have not come back. */
-export const missingSenders = (
-  ctx: ServerContext
-): Array<{ name: string | null; heardAt: number }> =>
-  [...ctx.departedSenders.values()]
-    .filter((sender) => !heardElsewhere(ctx, sender))
-    .map((sender) => ({ name: displayName(sender), heardAt: sender.heardAt }));
-
-/**
- * One record for each boat, or for each address while the vessel is unknown.
- * Another sender can get the address of one that left.
- */
-const historyKey = (session: ClientSession, { name, vessel }: Sender): string =>
-  JSON.stringify([name, vessel?.context ?? session.key]);
-
 /** Keep who left and when, so the operator can still see it once the session is gone. */
-export function rememberDeparted(ctx: ServerContext, session: ClientSession): void {
-  const sender = toSender(session);
-  if (sender.name === null || heardElsewhere(ctx, sender)) return;
-  for (const [key, old] of ctx.departedSenders) {
-    if (isReturn(sender, old)) ctx.departedSenders.delete(key);
-  }
-  ctx.departedSenders.set(historyKey(session, sender), sender as DepartedSender);
-  if (ctx.departedSenders.size > DEPARTED_SENDERS_MAX) {
-    ctx.departedSenders.delete(ctx.departedSenders.keys().next().value!);
+export function rememberDeparted(
+  { departedSenders }: ServerContext,
+  { sender, heardAt }: ClientSession
+): void {
+  if (!sender) return;
+  const key = senderKey(sender);
+  const before = departedSenders.get(key)?.heardAt ?? heardAt;
+  // Set anew, so that the first entry is the one that left longest ago.
+  departedSenders.delete(key);
+  departedSenders.set(key, { ...sender, heardAt: Math.max(before, heardAt) });
+  if (departedSenders.size > DEPARTED_SENDERS_MAX) {
+    departedSenders.delete(departedSenders.keys().next().value!);
   }
 }

@@ -12,33 +12,24 @@ import {
   type RefusalReason
 } from "../domain/health/snapshot";
 import type { LinkEvent } from "../foundation/types";
+import type { ListedSender } from "../transport/pipeline/reliable-server/senders";
 import type { LinkHealth } from "../shared/link-health";
 import type { EffectiveNetworkQuality, InstanceBundle, InstanceState, Metrics } from "./types";
 
 /** A sender this receiver has a session with, or had one with before it went quiet. */
 export interface LinkPeer {
-  /** The sender's connection id, or null when it did not give one. */
+  /** The vessel's name, else the connection id, or null when it gave neither. */
   name: string | null;
   lastSeenMs: number;
   rtt?: number;
   packetLoss?: number;
 }
 
-interface PipelineSession {
-  name: string | null;
-  heardAt: number;
-  /** The sender is now heard from another address, under another session. */
-  moved: boolean;
-  remoteTelemetry?: { rtt?: number; packetLoss?: number; lastUpdate?: number } | null;
-}
-
 const since = (time: number | undefined): number | null =>
   time === undefined ? null : Math.max(0, performance.now() - time);
 
 /** The link quality a sender reported, while it is current. */
-function reportedQuality({
-  remoteTelemetry
-}: PipelineSession): Pick<LinkPeer, "rtt" | "packetLoss"> {
+function reportedQuality({ remoteTelemetry }: ListedSender): Pick<LinkPeer, "rtt" | "packetLoss"> {
   if (!remoteTelemetry) return {};
   const { rtt, packetLoss, lastUpdate = 0 } = remoteTelemetry;
   if (Date.now() - lastUpdate > REMOTE_TELEMETRY_TTL_MS) return {};
@@ -50,20 +41,16 @@ function reportedQuality({
 
 /** The senders of a reliable receiver, the last heard first; empty in every other mode. */
 export function listLinkPeers(state: InstanceState): LinkPeer[] {
-  const { sessions = [], departedSenders = [] } = (state.pipelineServer?.getMetrics?.() ?? {}) as {
-    sessions?: PipelineSession[];
-    departedSenders?: Array<{ name: string; heardAt: number }>;
+  const { senders = [] } = (state.pipelineServer?.getMetrics?.() ?? {}) as {
+    senders?: ListedSender[];
   };
-  return [
-    ...sessions
-      .filter((session) => !session.moved)
-      .map((session) => ({
-        name: session.name,
-        lastSeenMs: since(session.heardAt) ?? 0,
-        ...reportedQuality(session)
-      })),
-    ...departedSenders.map(({ name, heardAt }) => ({ name, lastSeenMs: since(heardAt) ?? 0 }))
-  ].sort((a, b) => a.lastSeenMs - b.lastSeenMs);
+  return senders
+    .map((sender) => ({
+      name: sender.name,
+      lastSeenMs: since(sender.heardAt) ?? 0,
+      ...reportedQuality(sender)
+    }))
+    .sort((a, b) => a.lastSeenMs - b.lastSeenMs);
 }
 
 /** A status that is not the link's own report: startup, socket or subscription trouble. */

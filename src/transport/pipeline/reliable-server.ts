@@ -20,7 +20,7 @@
  * @module transport/pipeline/reliable-server
  */
 
-import { displayName, hasMoved, missingSenders, senderName } from "./reliable-server/senders";
+import { listSenders } from "./reliable-server/senders";
 import { METRICS_PUBLISH_INTERVAL } from "../../foundation/constants";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../foundation/types";
 import { createServerContext, type ServerContext } from "./reliable-server/context";
@@ -94,16 +94,13 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
     lastAckSeq: s.lastAckSeq,
     hasReceivedData: s.hasReceivedData,
     lastPacketTime: s.lastPacketTime,
-    heardAt: s.heardAt,
-    name: displayName({ name: senderName(s), vessel: s.vessel }),
-    moved: hasMoved(ctx, s),
     // This client's own reported link telemetry; null until it reports.
     remoteTelemetry: s.remoteTelemetry ? { ...s.remoteTelemetry } : null
   }));
   return {
     sessions,
     totalSessions: clientSessions.size,
-    departedSenders: missingSenders(ctx),
+    senders: listSenders(ctx),
     // Session whose telemetry the single-slot fields (remoteNetworkQuality,
     // rtt, jitter, ...) currently describe; null when none is fresh.
     telemetryOwner:
