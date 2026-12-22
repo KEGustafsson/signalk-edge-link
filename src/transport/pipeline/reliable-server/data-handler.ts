@@ -10,7 +10,6 @@
  * @module transport/pipeline/reliable-server/data-handler
  */
 
-import { isKeepalive } from "../../../codec/keepalive";
 import { decryptBinary } from "../../../codec/crypto";
 import { decodeDelta } from "../../../codec/path-dictionary";
 import {
@@ -396,7 +395,7 @@ function decodeAndDispatchPayload(
     );
   }
 
-  if (ctx.metrics.deltasReceived > receivedBefore || isKeepalive(deltas)) {
+  if (ctx.metrics.deltasReceived > receivedBefore) {
     ctx.metrics.lastAcceptedAt = performance.now();
   }
   app.debug(`v2 received: seq=${parsed.sequence}, ${deltaCount} deltas, ${packet.length} bytes`);

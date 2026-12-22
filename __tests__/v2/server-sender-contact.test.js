@@ -194,22 +194,7 @@ test("a sender whose session makes room for others stays listed", async () => {
   expect(peers()).toContainEqual({ name: "alpha", lastSeenMs: MAX_SESSIONS_PER_IP });
 });
 
-test("a packet too large to use counts as heard, not as accepted", async () => {
-  const sending = builder();
-  const data = (text) =>
-    sending.buildDataPacket(encryptBinary(brotliCompressSync(Buffer.from(text)), SECRET_KEY), {
-      compressed: true,
-      encrypted: true
-    });
-  await hello(alpha, "alpha");
-  await pipeline.receivePacket(data(" ".repeat(MAX_PARSE_PAYLOAD_SIZE + 1)), SECRET_KEY, alpha);
-  expect(metrics.dataPacketsReceived).toBe(1);
-  expect(metrics.lastAcceptedAt).toBeUndefined();
-  await pipeline.receivePacket(data('{"updates":[]}'), SECRET_KEY, alpha);
-  expect(metrics.lastAcceptedAt).toBe(performance.now());
-});
-
-test("a payload that is not an object counts as heard, a keepalive as accepted", async () => {
+test("a payload counts as accepted only when some of it could be used", async () => {
   const sending = builder();
   const send = (text) =>
     pipeline.receivePacket(
@@ -221,11 +206,25 @@ test("a payload that is not an object counts as heard, a keepalive as accepted",
       alpha
     );
   await hello(alpha, "alpha");
-  await send("null");
-  await send("[null]");
-  expect(metrics.dataPacketsReceived).toBe(2);
+  const unusable = [
+    " ".repeat(MAX_PARSE_PAYLOAD_SIZE + 1),
+    "null",
+    "[]",
+    "[null]",
+    // Compact: an update that decoding drops.
+    '[["vessels.self",[null]]]'
+  ];
+  for (const text of unusable) {
+    await send(text);
+  }
+  expect(metrics.dataPacketsReceived).toBe(unusable.length);
+  expect(metrics.lastHeardAt).toBe(performance.now());
   expect(metrics.lastAcceptedAt).toBeUndefined();
-  await send("[]");
+  await send(
+    JSON.stringify([
+      { context: "vessels.self", updates: [{ values: [{ path: "navigation.trip", value: 1 }] }] }
+    ])
+  );
   expect(metrics.lastAcceptedAt).toBe(performance.now());
 });
 

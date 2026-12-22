@@ -154,7 +154,7 @@ Every v3 control packet (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_R
 - `NAK`, causing spurious retransmissions;
 - `HELLO`, creating a spurious server session.
 
-The tag proves origin, not freshness: a captured control packet stays valid and can be replayed, and `epochBoundAuth` does not stop a replay within the same epoch. The client accepts control packets only from its configured peer addresses, except that while a configured hostname awaits its first DNS resolution it accepts HMAC-valid packets from any source for up to 30 s. A replayed HEARTBEAT makes a client that stopped look in contact on the server's dashboard, which then reports that no new data arrives, and replayed from the client's own address and port it also keeps the session open. A replayed NAK cannot redirect retransmissions, which always go to the configured peer, but one replayed from an accepted source, or from anywhere during that grace period, still triggers retransmissions and uses up retransmit attempts.
+The tag proves origin, not freshness: a captured control packet stays valid and can be replayed, and `epochBoundAuth` does not stop a replay within the same epoch. The client accepts control packets only from its configured peer addresses, except that while a configured hostname awaits its first DNS resolution it accepts HMAC-valid packets from any source for up to 30 s. A replayed HEARTBEAT or HELLO counts as contact on the server's dashboard. A replayed NAK cannot redirect retransmissions, which always go to the configured peer, but one replayed from an accepted source, or from anywhere during that grace period, still triggers retransmissions and uses up retransmit attempts.
 
 Bonding heartbeat probes carry an 8-byte truncated HMAC-SHA256 tag; the server drops unverified probes and the client drops unverified responses. Basic (v1) has no control packets and no reliability layer; use it only on trusted or private links.
 
@@ -204,7 +204,7 @@ The planned key-rotation and key-agreement work is in [future-security-and-proto
 
 ## Management API Security
 
-When `managementApiToken` is set, every management route requires it; with `requireManagementApiToken: true` and no token, the routes fail closed with 403. While neither is set, they are as open as the Signal K server itself; what they return includes the vessel names of a server's clients and when each was last heard. Token handling, the web UI token sources and the auth telemetry block (which excludes token values, transport secrets, client addresses, user agents and raw request paths) are in [management-tools.md](management-tools.md).
+When `managementApiToken` is set, every management route requires it; with `requireManagementApiToken: true` and no token, the routes fail closed with 403. The environment variables `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` and `SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN` do the same. With none of the four set, the routes are as open as the Signal K server itself. They return, among other things, the vessel names of a server's clients. Token handling, the web UI token sources and the auth telemetry block (which excludes token values, transport secrets, client addresses, user agents and raw request paths) are in [management-tools.md](management-tools.md).
 
 Token guessing is limited and logged:
 

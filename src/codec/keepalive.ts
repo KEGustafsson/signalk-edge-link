@@ -1,10 +1,9 @@
 "use strict";
 
 /**
- * Signal K Edge Link — packets that only say that the sender is there.
- *
- * An idle Basic (v1) client sends one update without values (see
- * domain/keepalive-manager). Other senders may send an empty list.
+ * Signal K Edge Link — the keepalive of a Basic (v1) client: an update without
+ * values (see domain/keepalive-manager). An Advanced client sends HELLO and
+ * HEARTBEAT packets instead.
  *
  * @module codec/keepalive
  */
@@ -16,6 +15,7 @@ export const isKeepalive = (deltas: readonly unknown[]): boolean =>
   deltas.every(
     (delta) =>
       isDeltaLike(delta) &&
+      (delta.context === undefined || typeof delta.context === "string") &&
       delta.updates.every(
         (update: unknown) =>
           isObject(update) && Array.isArray(update.values) && update.values.length === 0
