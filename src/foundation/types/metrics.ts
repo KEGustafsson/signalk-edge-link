@@ -115,6 +115,7 @@ export type LinkEvent =
   | "refused-epoch"
   | "refused-headers"
   | "refused-format"
+  | "refused-mode"
   | "reply-unreadable"
   | "reply-foreign"
   | "send-failed";

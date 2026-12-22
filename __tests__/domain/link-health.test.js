@@ -147,21 +147,25 @@ describe("a sender without an acknowledged delivery", () => {
 });
 
 describe("a sender that cannot send", () => {
-  const failure = (error) => ({ sendFailure: { ageMs: 500, error } });
+  const failure = (error) => ({ sendFailure: { sinceMs: 500, error } });
 
   test.each([
     ["getaddrinfo ENOTFOUND shore.example.com (ENOTFOUND)", /cannot be found/],
     ["send ENETUNREACH 10.0.0.1:4446 (ENETUNREACH)", /no network connection/],
     ["send EMSGSIZE (EMSGSIZE)", /cannot send/]
   ])("%s", (error, title) => {
-    const health = sender({ linkState: "unanswered", ...failure(error) });
+    const health = sender({ linkState: "unanswered", lastAckAgeMs: undefined, ...failure(error) });
     expect(states(health)).toBe("pass fail waiting");
     expect(codes(health)).toEqual(["cannot-send"]);
     expect(health.headline).toMatch(title);
   });
 
   test("an error does not matter once data gets through again", () => {
-    expect(codes(sender(failure("ENETUNREACH")))).toEqual([]);
+    expect(codes(sender({ lastAckAgeMs: 100, ...failure("ENETUNREACH") }))).toEqual([]);
+    // Connected until the ACK wait runs out, but nothing has left since.
+    expect(codes(sender({ lastAckAgeMs: 900, ...failure("ENETUNREACH") }))).toEqual([
+      "cannot-send"
+    ]);
     const basic = { reliable: false, linkState: undefined, ...failure("ENETUNREACH") };
     expect(codes(sender({ ...basic, dataAgeMs: 100 }))).toEqual(["unconfirmed"]);
     expect(codes(sender({ ...basic, dataAgeMs: 900 }))).toEqual(["cannot-send"]);
@@ -256,7 +260,7 @@ describe("a receiver", () => {
     ["key", "wrong-key"],
     ["epoch", "security-mismatch"],
     ["headers", "security-mismatch"],
-    ["format", "foreign-traffic"]
+    ["mode", "mode-mismatch"]
   ])("a refused %s fails the contact, or the data when the handshake passes", (reason, code) => {
     const unheard = receiver({ ...silent, refusals: [reason] });
     expect(states(unheard)).toBe("pass fail waiting");
@@ -266,6 +270,30 @@ describe("a receiver", () => {
     expect(heard.level).toBe("down");
     expect(states(heard)).toBe("pass pass fail");
     expect(codes(heard)).toEqual([code]);
+  });
+
+  test("packets nobody can attribute never change the verdict", () => {
+    const waiting = receiver({ ...silent, refusals: ["format"] });
+    expect(waiting.level).toBe("idle");
+    expect(states(waiting)).toBe("pass waiting waiting");
+    expect(codes(waiting)).toEqual(["never-heard", "foreign-traffic"]);
+
+    const lost = receiver({ heardAgeMs: CONTACT_LOST_MS, refusals: ["format"] });
+    expect(lost.level).toBe("attention");
+    expect(codes(lost)).toEqual(["contact-lost", "foreign-traffic"]);
+
+    expect(receiver({ refusals: ["format"] }).level).toBe("ok");
+  });
+
+  test("a mode that differs is named from this side", () => {
+    const detail = (reliable) =>
+      receiver({ ...silent, reliable, refusals: ["mode"] }).findings[0].detail;
+    expect(detail(true)).toBe(
+      "This side uses Advanced mode, and the sending side uses Basic mode."
+    );
+    expect(detail(false)).toBe(
+      "This side uses Basic mode, and the sending side uses Advanced mode."
+    );
   });
 
   test("the most telling refusal is reported", () => {

@@ -5,13 +5,18 @@
  * known after its session expires.
  */
 
+const { brotliCompressSync } = require("node:zlib");
 const createMetrics = require("../../lib/metrics");
+const { encryptBinary } = require("../../lib/crypto");
+const { MAX_PARSE_PAYLOAD_SIZE } = require("../../lib/foundation/constants");
+const { LINK_EVENTS_KEPT, recentLinkEvent } = require("../../lib/foundation/link-events");
 const { PacketBuilder } = require("../../lib/packet");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { listLinkPeers } = require("../../lib/routes/link-health");
 
 const SECRET_KEY = "12345678901234567890123456789012";
 const MINUTE = 60_000;
+const MAX_SESSIONS_PER_IP = 5;
 const alpha = { address: "10.0.0.1", port: 1000 };
 
 let elapsed;
@@ -19,7 +24,12 @@ let pipeline;
 let metrics;
 
 const builder = () =>
-  new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY, initialSequence: 100 });
+  new PacketBuilder({
+    protocolVersion: 3,
+    secretKey: SECRET_KEY,
+    initialSequence: 100,
+    authenticatedHeaders: true
+  });
 const hello = (rinfo, name) =>
   pipeline.receivePacket(
     builder().buildHelloPacket({ clientId: name, instanceId: name }),
@@ -81,4 +91,112 @@ test("a sender stays known after its session expired, with the time it was last 
   await hello({ ...alpha, port: 1001 }, "alpha");
   expect(peers()).toContainEqual({ name: "alpha", lastSeenMs: 0 });
   expect(peers()).toHaveLength(2);
+});
+
+test("heartbeats keep an idle sender's session", async () => {
+  await hello(alpha, "alpha");
+  for (let i = 0; i < 10; i++) {
+    wait(MINUTE);
+    await pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, alpha);
+  }
+  expect(pipeline.getMetrics().sessions).toHaveLength(1);
+  expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
+});
+
+test("a sender that moves to another address counts once", async () => {
+  await hello(alpha, "alpha");
+  wait(MINUTE);
+  await pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, alpha);
+  await hello({ ...alpha, port: 1001 }, "alpha");
+  expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
+  // Nor does it leave a record behind when the old session expires.
+  for (let i = 0; i < 6; i++) {
+    wait(MINUTE);
+    await pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, {
+      ...alpha,
+      port: 1001
+    });
+  }
+  expect(pipeline.getMetrics().sessions).toHaveLength(1);
+  expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
+});
+
+test("a sender that returns to its first link after a failover counts once", async () => {
+  const backup = { address: "10.0.0.7", port: 1000 };
+  const switchTo = (rinfo, timestamp) =>
+    pipeline.receivePacket(
+      builder().buildHelloPacket({ clientId: "boat", instanceId: "boat", resync: true, timestamp }),
+      SECRET_KEY,
+      rinfo
+    );
+  await hello(alpha, "boat");
+  wait(MINUTE);
+  await switchTo(backup, Date.now());
+  wait(MINUTE);
+  await switchTo(alpha, Date.now());
+  expect(pipeline.getMetrics().sessions).toHaveLength(2);
+  expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
+});
+
+test("two senders with the same name are told apart while both talk", async () => {
+  const other = { address: "10.0.0.9", port: 1000 };
+  await hello(alpha, "boat");
+  wait(MINUTE);
+  await hello(other, "boat");
+  wait(MINUTE);
+  await pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, alpha);
+  expect(peers()).toEqual([
+    { name: "boat", lastSeenMs: 0 },
+    { name: "boat", lastSeenMs: MINUTE }
+  ]);
+  // And the one that goes quiet stays listed next to the other, which repeats
+  // its HELLO every few minutes.
+  for (let i = 0; i < 6; i++) {
+    wait(MINUTE);
+    await hello(alpha, "boat");
+  }
+  expect(peers()).toEqual([
+    { name: "boat", lastSeenMs: 0 },
+    { name: "boat", lastSeenMs: 7 * MINUTE }
+  ]);
+});
+
+test("a sender whose session makes room for others stays listed", async () => {
+  await hello(alpha, "alpha");
+  for (let i = 1; i <= MAX_SESSIONS_PER_IP; i++) {
+    elapsed += 1;
+    await hello({ ...alpha, port: 2000 + i }, `sender-${i}`);
+  }
+  expect(pipeline.getMetrics().sessions).toHaveLength(MAX_SESSIONS_PER_IP);
+  expect(peers()).toContainEqual({ name: "alpha", lastSeenMs: MAX_SESSIONS_PER_IP });
+});
+
+test("a packet too large to use counts as heard, not as accepted", async () => {
+  const sending = builder();
+  const data = (text) =>
+    sending.buildDataPacket(encryptBinary(brotliCompressSync(Buffer.from(text)), SECRET_KEY), {
+      compressed: true,
+      encrypted: true
+    });
+  await hello(alpha, "alpha");
+  await pipeline.receivePacket(data(" ".repeat(MAX_PARSE_PAYLOAD_SIZE + 1)), SECRET_KEY, alpha);
+  expect(metrics.dataPacketsReceived).toBe(1);
+  expect(metrics.lastAcceptedAt).toBeUndefined();
+  await pipeline.receivePacket(data('{"updates":[]}'), SECRET_KEY, alpha);
+  expect(metrics.lastAcceptedAt).toBe(performance.now());
+});
+
+test("a Basic client with this key is recognised; other packets are not", async () => {
+  const recent = (event) => recentLinkEvent(metrics, event, MINUTE);
+  const send = async (packet) => {
+    for (let i = 0; i < LINK_EVENTS_KEPT; i++) {
+      elapsed += 1000;
+      await pipeline.receivePacket(packet, SECRET_KEY, alpha);
+    }
+  };
+  await send(encryptBinary(Buffer.from("x"), "z".repeat(16) + "0123456789abcdef"));
+  expect(recent("refused-mode")).toBeNull();
+  expect(recent("refused-format")).not.toBeNull();
+  await send(encryptBinary(Buffer.from("x"), SECRET_KEY));
+  expect(recent("refused-mode")).not.toBeNull();
 });

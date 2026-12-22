@@ -13,6 +13,8 @@
 
 import { DecryptError } from "../../foundation/result";
 import { encryptBinary, decryptBinary } from "../../codec/crypto";
+import { hasReliableHeader } from "../../codec/packet/parser";
+import { noteLinkEvent } from "../../foundation/link-events";
 import { encodeDelta, decodeDelta } from "../../codec/path-dictionary";
 import {
   filterDeltaPayload,
@@ -452,6 +454,10 @@ export async function unpackDecrypt(
 
     dispatchReceivedDeltas(app, metrics, trackPathStats, parsed.deltas, parsed.decompressed.length);
   } catch (error: unknown) {
+    // An Advanced client's packets start with a header that Basic ones lack.
+    if (error instanceof DecryptError && hasReliableHeader(packet)) {
+      noteLinkEvent(metrics, "refused-mode");
+    }
     reportUnpackDecryptError(app, recordError, error);
   }
 }

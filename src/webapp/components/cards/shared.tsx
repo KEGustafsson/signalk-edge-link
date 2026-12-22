@@ -117,3 +117,7 @@ export function ConfigLoadNotice({
   }
   return null;
 }
+
+/** Makes the server refuse a save when the file is no longer the version that was loaded. */
+export const versionHeader = (version: string | null | undefined): Record<string, string> =>
+  version ? { "If-Match": version } : {};

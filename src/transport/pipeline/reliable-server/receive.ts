@@ -10,10 +10,12 @@
  * @module transport/pipeline/reliable-server/receive
  */
 
+import { decryptBinary } from "../../../codec/crypto";
 import { DecryptError } from "../../../foundation/result";
 import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
   getOrCreateSession,
+  noteAnnounced,
   sendUDP,
   sendMetaRequest,
   sendFullStatusRequest,
@@ -237,6 +239,10 @@ function parseHelloInfo(
         resync ? undefined : helloSequence
       );
       applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
+      // A client also repeats its HELLO now and then; that announces nothing.
+      if (session.announcedAt === null || restarted || resync) {
+        noteAnnounced(ctx, session);
+      }
       checkPathDictionary(ctx, session, info);
       return { info: info as Record<string, unknown>, restarted };
     }
@@ -437,7 +443,28 @@ function noteHeard(ctx: ServerContext, rinfo?: { address: string; port: number }
   const now = performance.now();
   ctx.metrics.lastHeardAt = now;
   const session = rinfo && ctx.clientSessions.get(`${rinfo.address}:${rinfo.port}`);
-  if (session) session.heardAt = now;
+  if (!session) return;
+  session.heardAt = now;
+  // An idle client sends nothing but heartbeats. It is still there, so its
+  // session must not expire.
+  session.lastPacketTime = Date.now();
+}
+
+/**
+ * Whether a packet without this protocol's header comes from a client with this
+ * key in Basic (v1) mode. Its packets have no header, but they authenticate.
+ * One packet a second is tried: the rest of a flood tells nothing new.
+ */
+function isBasicPacket(ctx: ServerContext, packet: Buffer, secretKey: string): boolean {
+  const now = performance.now();
+  if (now - ctx.mut.lastBasicPacketTryAt < 1000) return false;
+  ctx.mut.lastBasicPacketTryAt = now;
+  try {
+    decryptBinary(packet, secretKey, { stretchAsciiKey: !!ctx.state.options?.stretchAsciiKey });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Route an accepted, authenticated packet to its type's handler. */
@@ -503,7 +530,10 @@ export async function receivePacket(
     // Check if this is a v2 packet
     if (!packetParser.isV2Packet(packet)) {
       metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-      noteLinkEvent(metrics, "refused-format");
+      noteLinkEvent(
+        metrics,
+        isBasicPacket(ctx, packet, secretKey) ? "refused-mode" : "refused-format"
+      );
       app.debug("Received non-v2 packet, ignoring");
       return;
     }

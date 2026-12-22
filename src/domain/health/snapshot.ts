@@ -16,7 +16,7 @@ export const PACKET_LOSS_ATTENTION = 0.1;
 export const PACKET_LOSS_MIN_PACKETS = 50;
 
 /** Why packets that reach a server cannot be used. */
-export type RefusalReason = "key" | "epoch" | "headers" | "format";
+export type RefusalReason = "mode" | "key" | "epoch" | "headers" | "format";
 
 /** A sender in contact with a server, or one that was. */
 export interface PeerSnapshot {
@@ -50,8 +50,8 @@ export interface SenderSnapshot extends CommonSnapshot {
   lastAckAgeMs?: number;
   /** Reliable only, and only once enough packets were sent. */
   packetLoss?: number;
-  /** Repeated send errors that are recent; null when there are none. */
-  sendFailure: { ageMs: number; error: string } | null;
+  /** Repeated send errors that are recent, and when they began; null when there are none. */
+  sendFailure: { sinceMs: number; error: string } | null;
   /** Replies arrive repeatedly, from an address other than the server's. */
   foreignReplies: boolean;
   /** Replies arrive repeatedly, and do not authenticate. */

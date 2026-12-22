@@ -37,6 +37,8 @@ interface FileResult<T> {
   config: T | null;
   state: ConfigLoadState;
   unauthorized: boolean;
+  /** Entity tag of what was loaded. A save sends it back, so it cannot undo a later change. */
+  version?: string | null;
 }
 
 type Setter<T> = (value: T) => void;
@@ -48,6 +50,8 @@ interface ConfigSetters {
   setSentenceFilter: Setter<SentenceFilterConfig | null>;
   setSentenceFilterLoad: Setter<ConfigLoadState>;
 }
+
+type Versions = Partial<Record<ConfigFile, string | null>>;
 
 interface FileHandler {
   isValid: (v: unknown) => v is unknown;
@@ -97,6 +101,7 @@ export function SendSettings({ connId, onNotify }: Props) {
   const [deltaTimerLoad, setDeltaTimerLoad] = useState<ConfigLoadState>(LOADING);
   const [subscriptionLoad, setSubscriptionLoad] = useState<ConfigLoadState>(LOADING);
   const [sentenceFilterLoad, setSentenceFilterLoad] = useState<ConfigLoadState>(LOADING);
+  const [versions, setVersions] = useState<Versions>({});
   const { request, authMessage } = useApi();
   // Bumped by a full load (mount or connection switch): discards every older load.
   const loadEpochRef = useRef(0);
@@ -131,17 +136,20 @@ export function SendSettings({ connId, onNotify }: Props) {
             unauthorized: false
           };
         }
+        const version = res.headers?.get("ETag") ?? null;
         const body: unknown = await res.json();
         return isValid(body)
           ? {
               config: body,
               state: { loading: false, error: null, empty: false },
-              unauthorized: false
+              unauthorized: false,
+              version
             }
           : {
               config: null,
               state: { loading: false, error: null, empty: true },
-              unauthorized: false
+              unauthorized: false,
+              version
             };
       } catch (err: unknown) {
         const e = err as ApiError;
@@ -186,6 +194,10 @@ export function SendSettings({ connId, onNotify }: Props) {
         .map((f, i): [ConfigFile, FileResult<unknown>] => [f, results[i]])
         .filter(([f], i) => fileEpochRef.current[f] === mine[i]);
       for (const [f, r] of current) FILES[f].apply(setters, r);
+      setVersions((old) => ({
+        ...old,
+        ...Object.fromEntries(current.map(([f, r]) => [f, r.version]))
+      }));
       reportLoad(current);
     },
     [loadFile, reportLoad, setters]
@@ -212,9 +224,11 @@ export function SendSettings({ connId, onNotify }: Props) {
       <DeltaTimerCard
         connId={connId}
         config={deltaTimer}
+        version={versions["delta_timer.json"]}
         onNotify={onNotify}
-        onSaved={(cfg) => {
+        onSaved={(cfg, version) => {
           setDeltaTimer(cfg);
+          setVersions((old) => ({ ...old, "delta_timer.json": version }));
           setDeltaTimerLoad({ loading: false, error: null, empty: false });
         }}
         loadState={deltaTimerLoad}
@@ -223,9 +237,11 @@ export function SendSettings({ connId, onNotify }: Props) {
       <SubscriptionCard
         connId={connId}
         config={subscription}
+        version={versions["subscription.json"]}
         onNotify={onNotify}
-        onSaved={(cfg) => {
+        onSaved={(cfg, version) => {
           setSubscription(cfg);
+          setVersions((old) => ({ ...old, "subscription.json": version }));
           setSubscriptionLoad({ loading: false, error: null, empty: false });
         }}
         loadState={subscriptionLoad}
@@ -234,9 +250,11 @@ export function SendSettings({ connId, onNotify }: Props) {
       <SentenceFilterCard
         connId={connId}
         config={sentenceFilter}
+        version={versions["sentence_filter.json"]}
         onNotify={onNotify}
-        onSaved={(cfg) => {
+        onSaved={(cfg, version) => {
           setSentenceFilter(cfg);
+          setVersions((old) => ({ ...old, "sentence_filter.json": version }));
           setSentenceFilterLoad({ loading: false, error: null, empty: false });
         }}
         loadState={sentenceFilterLoad}

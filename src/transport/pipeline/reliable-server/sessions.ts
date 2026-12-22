@@ -20,8 +20,10 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
-/** Senders remembered after their session expired; the oldest are forgotten. */
+/** Senders remembered after their session was removed; the oldest are forgotten. */
 const DEPARTED_SENDERS_MAX = 100;
+/** Packets of a sender that changed its address can still arrive from the old one for this long. */
+const HANDOVER_MS = 10_000;
 
 /**
  * Get or create a session object for the given rinfo.
@@ -41,11 +43,7 @@ function evictOldestSessionIfFull(ctx: ServerContext): void {
     }
   }
   if (oldestKey) {
-    const evicted = clientSessions.get(oldestKey);
-    if (evicted) {
-      evicted.sequenceTracker.reset();
-    }
-    clientSessions.delete(oldestKey);
+    removeSession(ctx, oldestKey);
     app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${oldestKey}`);
   }
 }
@@ -96,11 +94,7 @@ function makeRoomForAddress(ctx: ServerContext, address: string): boolean {
     return false;
   }
 
-  const evicted = clientSessions.get(staleKey);
-  if (evicted) {
-    evicted.sequenceTracker.reset();
-  }
-  clientSessions.delete(staleKey);
+  removeSession(ctx, staleKey);
   app.debug(
     `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${address}: evicted LRU session ${staleKey}`
   );
@@ -178,6 +172,7 @@ export function getOrCreateSession(
     hasReceivedData: false,
     lastPacketTime: Date.now(),
     heardAt: performance.now(),
+    announcedAt: null,
     // per-session loss window counters
     lossBaseSeq: null,
     lossHighestSeq: null,
@@ -214,13 +209,51 @@ export function senderName(session: Pick<ClientSession, "sourceClientInstanceId"
   return name && address ? name : null;
 }
 
-/** Keep who left and when, so the operator can still see it once the session is gone. */
-function rememberDeparted(ctx: ServerContext, session: ClientSession): void {
+/**
+ * Whether `session` belongs to a sender that is now heard from another address,
+ * as after a restart, a network change or a switch of bonding links.
+ *
+ * The announced name alone does not tell: several boats may use the same one.
+ * A sender that moved announces itself at the new address and is silent at the
+ * old one from then on; a second boat keeps talking.
+ */
+export function hasMoved(ctx: ServerContext, session: ClientSession): boolean {
   const name = senderName(session);
-  if (!name) return;
-  // Deleting first moves a returning name to the end, so the oldest is evicted.
-  ctx.departedSenders.delete(name);
-  ctx.departedSenders.set(name, session.heardAt);
+  const announcedAt = session.announcedAt ?? -Infinity;
+  if (!name) return false;
+  for (const other of ctx.clientSessions.values()) {
+    if (
+      other.announcedAt !== null &&
+      other.announcedAt > announcedAt &&
+      other.announcedAt >= session.heardAt - HANDOVER_MS &&
+      senderName(other) === name
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A sender starts to talk from this address. If it was gone, it is back. */
+export function noteAnnounced(ctx: ServerContext, session: ClientSession): void {
+  session.announcedAt = performance.now();
+  const name = senderName(session);
+  for (const [key, departed] of ctx.departedSenders) {
+    if (departed.name === name) ctx.departedSenders.delete(key);
+  }
+}
+
+/** Remove a session. Who left and when stays known, so the operator can still see it. */
+function removeSession(ctx: ServerContext, key: string): void {
+  const session = ctx.clientSessions.get(key);
+  if (!session) return;
+  session.sequenceTracker.reset();
+  ctx.clientSessions.delete(key);
+  const name = senderName(session);
+  if (!name || hasMoved(ctx, session)) return;
+  // Deleting first moves the entry to the end, so the oldest one is forgotten.
+  ctx.departedSenders.delete(key);
+  ctx.departedSenders.set(key, { name, heardAt: session.heardAt });
   if (ctx.departedSenders.size > DEPARTED_SENDERS_MAX) {
     ctx.departedSenders.delete(ctx.departedSenders.keys().next().value!);
   }
@@ -241,13 +274,8 @@ export function expireIdleSessions(ctx: ServerContext): void {
     }
   }
   for (const key of toEvict) {
-    const session = clientSessions.get(key);
-    if (session) {
-      session.sequenceTracker.reset();
-      clientSessions.delete(key);
-      rememberDeparted(ctx, session);
-      app.debug(`[v2-server] session expired (idle): ${key}`);
-    }
+    removeSession(ctx, key);
+    app.debug(`[v2-server] session expired (idle): ${key}`);
   }
 }
 

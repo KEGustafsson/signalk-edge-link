@@ -23,19 +23,20 @@ export function noteLinkEvent(metrics: Metrics, event: LinkEvent, detail?: strin
 }
 
 /**
- * The latest occurrence of `event`, if it happened at least `atLeast` times
- * within `windowMs`. `atLeast` is at most {@link LINK_EVENTS_KEPT}.
+ * The last `atLeast` occurrences of `event`, if they all lie within `windowMs`:
+ * how long ago the first of them was, and the detail of the latest. `atLeast`
+ * is at most {@link LINK_EVENTS_KEPT}.
  */
 export function recentLinkEvent(
   metrics: Metrics,
   event: LinkEvent,
   windowMs: number,
   atLeast: number = LINK_EVENTS_KEPT
-): { ageMs: number; detail: string | undefined } | null {
+): { sinceMs: number; detail: string | undefined } | null {
   const record = metrics.linkEvents?.[event];
   if (!record) return null;
   const now = performance.now();
   const recent = record.times.filter((time) => now - time < windowMs);
   if (recent.length < atLeast) return null;
-  return { ageMs: now - recent[recent.length - 1], detail: record.detail };
+  return { sinceMs: now - recent[recent.length - atLeast], detail: record.detail };
 }

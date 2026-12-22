@@ -6,6 +6,7 @@
  * @module routes/handler-utils
  */
 
+import { createHash } from "crypto";
 import { loadConfigFileSafe } from "../foundation/config-io";
 import type { RouteHandler, RouteRequest, RouteResponse } from "./types";
 
@@ -23,6 +24,57 @@ export async function readRuntimeConfigFile(filePath: string): Promise<unknown> 
     return {};
   }
   throw new Error(`${result.status}: ${result.message}`);
+}
+
+/** The version of a runtime file's content, as an HTTP entity tag. */
+export function contentTag(content: unknown): string {
+  const hash = createHash("sha256").update(JSON.stringify(content)).digest("base64url");
+  return `"${hash.slice(0, 22)}"`;
+}
+
+/** The last write of each file, so that a write checks what the one before it stored. */
+const pendingWrites = new Map<string, Promise<unknown>>();
+
+/**
+ * Store a runtime file for a POST route.
+ *
+ * With an `If-Match` header the file must still hold the version the caller
+ * read. Without it the caller replaces whatever is there.
+ */
+export async function writeRuntimeConfigFile(
+  filePath: string,
+  req: RouteRequest,
+  save: (filePath: string, data: unknown) => Promise<boolean>
+): Promise<"saved" | "failed" | "changed"> {
+  const write = async () => {
+    const expected = req.headers?.["if-match"];
+    if (typeof expected === "string") {
+      const current = contentTag(await readRuntimeConfigFile(filePath));
+      // A compressing proxy marks the tag as weak.
+      if (expected.replace(/^W\//, "") !== current) return "changed";
+    }
+    return (await save(filePath, req.body)) ? "saved" : "failed";
+  };
+  const previous = pendingWrites.get(filePath) ?? Promise.resolve();
+  const current = previous.then(write, write);
+  pendingWrites.set(filePath, current);
+  try {
+    return await current;
+  } finally {
+    if (pendingWrites.get(filePath) === current) pendingWrites.delete(filePath);
+  }
+}
+
+/** Answer a runtime file write that did not happen. */
+export function sendWriteProblem(res: RouteResponse, result: "failed" | "changed"): void {
+  if (result === "changed") {
+    res.status(412).json({
+      error:
+        "This file was changed after you opened it. Reload the page to see what it holds now, then make your change again."
+    });
+    return;
+  }
+  res.status(500).json({ error: "Failed to save configuration file" });
 }
 
 /**

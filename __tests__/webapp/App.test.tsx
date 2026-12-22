@@ -253,6 +253,40 @@ describe("App", () => {
       expect(screen.getByLabelText("Delta Timer (ms):")).toHaveValue(2500);
     });
 
+    test("leaving a connection that vanished leads to the setup", async () => {
+      let list = [connection("c1", "ok")];
+      (apiFetch as jest.Mock).mockImplementation((url: string) =>
+        Promise.resolve(
+          url.endsWith("/connections") ? mockOkJson(list) : { status: 404, ok: false }
+        )
+      );
+      openHash("#/connections/c1");
+      render(<App />);
+      await advance(100);
+      list = [];
+      await advance(10000);
+      expect(screen.getByRole("heading", { name: "c1" })).toBeInTheDocument();
+      openHash("#/");
+      await advance(100);
+      expect(screen.getByText("No connection is running yet")).toBeInTheDocument();
+    });
+
+    test("an empty list that stops refreshing says so too", async () => {
+      let down = false;
+      (apiFetch as jest.Mock).mockImplementation((url: string) => {
+        if (down) return Promise.reject(new TypeError("Failed to fetch"));
+        return Promise.resolve(
+          url.endsWith("/connections") ? mockOkJson([]) : { status: 404, ok: false }
+        );
+      });
+      render(<App />);
+      await advance(100);
+      down = true;
+      await advance(20000);
+      expect(screen.getByRole("alert")).toHaveTextContent("cannot reach the Signal K server");
+      expect(screen.getByText("No connection is running yet")).toBeInTheDocument();
+    });
+
     test("a server that never answers is reported, not waited for", async () => {
       let hang = false;
       (apiFetch as jest.Mock).mockImplementation((url: string) => {

@@ -227,6 +227,28 @@ test("arrow keys move between tabs", async () => {
   expect(details).toHaveFocus();
 });
 
+test("changing tabs during a switch of links does not allow a second one", async () => {
+  let posts = 0;
+  serve((url, init) => {
+    if (init?.method === "POST") {
+      posts++;
+      return new Promise(() => {});
+    }
+    if (url.endsWith("/bonding")) {
+      return json({ enabled: true, mode: "main-backup", activeLink: "primary", links: {} });
+    }
+    return url.endsWith("/metrics") ? json(metricsBody()) : json({});
+  });
+  render(<Harness />);
+  await click(await screen.findByText("Force Failover"));
+  await click(screen.getByRole("tab", { name: "Details" }));
+  await click(screen.getByRole("tab", { name: "Overview" }));
+  const button = screen.getByText("Failing over…");
+  expect(button).toBeDisabled();
+  await click(button);
+  expect(posts).toBe(1);
+});
+
 describe("bonding failover", () => {
   const bonding = (activeLink: string) => ({
     enabled: true,

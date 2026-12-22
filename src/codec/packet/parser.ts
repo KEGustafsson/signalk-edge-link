@@ -84,6 +84,17 @@ function validateHeaderIntegrity(packet: Buffer, payloadLength: number): void {
 
 // --- PacketParser ---
 
+/** Whether `data` starts like a packet of the reliable protocol; Basic (v1) has no header. */
+export function hasReliableHeader(data: Buffer): boolean {
+  return (
+    Buffer.isBuffer(data) &&
+    data.length >= HEADER_SIZE &&
+    data[0] === MAGIC[0] &&
+    data[1] === MAGIC[1] &&
+    SUPPORTED_PROTOCOL_VERSIONS.has(data[2])
+  );
+}
+
 /**
  * Parses reliable-transport (v3) protocol packets
  */
@@ -294,13 +305,7 @@ export class PacketParser {
    * @returns {boolean} True if data starts with a supported packet header
    */
   isV2Packet(data: Buffer): boolean {
-    return (
-      Buffer.isBuffer(data) &&
-      data.length >= HEADER_SIZE &&
-      data[0] === MAGIC[0] &&
-      data[1] === MAGIC[1] &&
-      SUPPORTED_PROTOCOL_VERSIONS.has(data[2])
-    );
+    return hasReliableHeader(data);
   }
 
   /**

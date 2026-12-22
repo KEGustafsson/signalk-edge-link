@@ -58,6 +58,31 @@ describe("SendSettings config file loading", () => {
     );
   });
 
+  test("a save names the version it changes, then the one it made", async () => {
+    const tagged = (body: unknown, tag: string) => ({
+      ...jsonResponse(200, body),
+      headers: new Headers({ ETag: tag })
+    });
+    const sent: Array<string | undefined> = [];
+    (apiFetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        return Promise.resolve(
+          tagged(url.endsWith("delta_timer.json") ? { deltaTimer: 1500 } : {}, '"loaded"')
+        );
+      }
+      sent.push((init.headers as Record<string, string>)["If-Match"]);
+      return Promise.resolve(tagged({ success: true }, '"saved"'));
+    });
+    const onNotify = renderSettings();
+    const field = await screen.findByLabelText("Delta Timer (ms):");
+    await waitFor(() => expect(field).toHaveValue(1500));
+    for (const calls of [1, 2]) {
+      fireEvent.click(screen.getByText("Save Delta Timer"));
+      await waitFor(() => expect(onNotify).toHaveBeenCalledTimes(calls));
+    }
+    expect(sent).toEqual(['"loaded"', '"saved"']);
+  });
+
   test("an empty {} file is flagged and Save stays available", async () => {
     (apiFetch as jest.Mock).mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
     renderSettings();

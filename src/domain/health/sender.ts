@@ -123,10 +123,12 @@ function contactFinding(snap: SenderSnapshot): HealthFinding | null {
           code: "data-refused",
           severity: "down",
           title: "The other end answers, but does not accept the data",
-          detail: "The two ends reach each other, but their security options differ.",
+          detail:
+            "The two ends reach each other, but no data has been accepted yet. The usual reason is that their security options differ.",
           steps: [
+            "Look at the dashboard of the receiving side. If an option differs, it names the option.",
             "Set the advanced security options the same way on both ends.",
-            "The dashboard of the receiving side names the option that does not match."
+            "If they are the same, the network loses most packets. Check the connection on both ends."
           ]
         }
       );
@@ -155,16 +157,16 @@ function contactFinding(snap: SenderSnapshot): HealthFinding | null {
 }
 
 /**
- * Send errors matter while nothing gets through. A Basic sender only knows
- * that a value was sent since.
+ * Send errors matter while nothing gets through. An acknowledgement since the
+ * first of the repeated errors means that only some packets fail to leave. A
+ * Basic sender has no acknowledgements, but counts a value only once it is sent.
  */
 function sendFailureFinding(snap: SenderSnapshot): HealthFinding | null {
-  const { sendFailure, linkState, dataAgeMs } = snap;
+  const { sendFailure } = snap;
   if (!sendFailure) return null;
-  const sentSince = snap.reliable
-    ? linkState === "connected" || linkState === "partial"
-    : dataAgeMs !== null && dataAgeMs < sendFailure.ageMs;
-  return sentSince ? null : cannotSend(snap, sendFailure.error);
+  const throughAgeMs = snap.reliable ? snap.lastAckAgeMs : snap.dataAgeMs;
+  const gotThrough = typeof throughAgeMs === "number" && throughAgeMs < sendFailure.sinceMs;
+  return gotThrough ? null : cannotSend(snap, sendFailure.error);
 }
 
 function bondingFinding({ bonding }: SenderSnapshot): HealthFinding | null {

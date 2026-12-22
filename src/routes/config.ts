@@ -12,7 +12,14 @@ import {
   normalizeServerType
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
-import { wrap, readRuntimeConfigFile, applySavedRuntimeFile } from "./handler-utils";
+import {
+  applySavedRuntimeFile,
+  contentTag,
+  readRuntimeConfigFile,
+  sendWriteProblem,
+  wrap,
+  writeRuntimeConfigFile
+} from "./handler-utils";
 
 /**
  * True when SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN is set, so it overrides the
@@ -498,6 +505,7 @@ function register(router: Router, ctx: RouteContext): void {
         }
 
         const config = await readRuntimeConfigFile(filePath);
+        res.set("ETag", contentTag(config));
         res.contentType("application/json");
         res.send(JSON.stringify(config));
       } catch (error: unknown) {
@@ -533,13 +541,11 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: validationError });
         }
 
-        const success = await saveConfigFile(filePath, req.body);
-        if (success) {
-          const applied = await applySavedRuntimeFile(bundle, req.params.filename);
-          return res.status(200).json({ success: true, applied });
-        }
-
-        return res.status(500).json({ error: "Failed to save configuration file" });
+        const result = await writeRuntimeConfigFile(filePath, req, saveConfigFile);
+        if (result !== "saved") return sendWriteProblem(res, result);
+        const applied = await applySavedRuntimeFile(bundle, req.params.filename);
+        res.set("ETag", contentTag(req.body));
+        return res.status(200).json({ success: true, applied });
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
         if (app?.error) app.error(`[config-file.update] ${req.params.filename}: ${detail}`);

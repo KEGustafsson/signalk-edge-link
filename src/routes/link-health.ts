@@ -2,6 +2,7 @@
 
 /** Collects a connection's runtime state into the diagnosis the API reports. */
 
+import { REMOTE_TELEMETRY_TTL_MS } from "../foundation/constants";
 import { recentLinkEvent } from "../foundation/link-events";
 import { assessLinkHealth } from "../domain/health/link-health";
 import {
@@ -26,45 +27,43 @@ export interface LinkPeer {
 interface PipelineSession {
   name: string | null;
   heardAt: number;
-  remoteTelemetry?: { rtt?: number; packetLoss?: number } | null;
+  /** The sender is now heard from another address, under another session. */
+  moved: boolean;
+  remoteTelemetry?: { rtt?: number; packetLoss?: number; lastUpdate?: number } | null;
 }
 
 const since = (time: number | undefined): number | null =>
   time === undefined ? null : Math.max(0, performance.now() - time);
 
-/**
- * The senders of a reliable receiver; empty in every other mode. A sender that
- * restarted or changed networks has several sessions for a while: only the
- * latest one counts.
- */
+/** The link quality a sender reported, while it is current. */
+function reportedQuality({
+  remoteTelemetry
+}: PipelineSession): Pick<LinkPeer, "rtt" | "packetLoss"> {
+  if (!remoteTelemetry) return {};
+  const { rtt, packetLoss, lastUpdate = 0 } = remoteTelemetry;
+  if (Date.now() - lastUpdate > REMOTE_TELEMETRY_TTL_MS) return {};
+  return {
+    ...(typeof rtt === "number" && { rtt }),
+    ...(typeof packetLoss === "number" && { packetLoss })
+  };
+}
+
+/** The senders of a reliable receiver, the last heard first; empty in every other mode. */
 export function listLinkPeers(state: InstanceState): LinkPeer[] {
   const { sessions = [], departedSenders = [] } = (state.pipelineServer?.getMetrics?.() ?? {}) as {
     sessions?: PipelineSession[];
     departedSenders?: Array<{ name: string; heardAt: number }>;
   };
-  const peers: LinkPeer[] = [];
-  const named = new Set<string>();
-  const add = (peer: LinkPeer): void => {
-    if (peer.name !== null) {
-      if (named.has(peer.name)) return;
-      named.add(peer.name);
-    }
-    peers.push(peer);
-  };
-  for (const { name, heardAt, remoteTelemetry } of [...sessions].sort(
-    (a, b) => b.heardAt - a.heardAt
-  )) {
-    add({
-      name,
-      lastSeenMs: since(heardAt) ?? 0,
-      ...(typeof remoteTelemetry?.rtt === "number" && { rtt: remoteTelemetry.rtt }),
-      ...(typeof remoteTelemetry?.packetLoss === "number" && {
-        packetLoss: remoteTelemetry.packetLoss
-      })
-    });
-  }
-  for (const { name, heardAt } of departedSenders) add({ name, lastSeenMs: since(heardAt) ?? 0 });
-  return peers;
+  return [
+    ...sessions
+      .filter((session) => !session.moved)
+      .map((session) => ({
+        name: session.name,
+        lastSeenMs: since(session.heardAt) ?? 0,
+        ...reportedQuality(session)
+      })),
+    ...departedSenders.map(({ name, heardAt }) => ({ name, lastSeenMs: since(heardAt) ?? 0 }))
+  ].sort((a, b) => a.lastSeenMs - b.lastSeenMs);
 }
 
 /** A status that is not the link's own report: startup, socket or subscription trouble. */
@@ -75,6 +74,7 @@ function currentFault(state: InstanceState, metrics: Metrics): string | null {
 
 /** The specific causes first: a mismatched option can also fail as a wrong key. */
 const REFUSALS: Array<[LinkEvent, RefusalReason]> = [
+  ["refused-mode", "mode"],
   ["refused-epoch", "epoch"],
   ["refused-headers", "headers"],
   ["refused-key", "key"],
@@ -134,7 +134,7 @@ function takeSnapshot(
     lastAckAgeMs: metrics.ackAgeMs,
     packetLoss:
       metrics.bandwidth.packetsOut >= PACKET_LOSS_MIN_PACKETS ? network.packetLoss : undefined,
-    sendFailure: failure && { ageMs: failure.ageMs, error: failure.detail ?? "Unknown error" },
+    sendFailure: failure && { sinceMs: failure.sinceMs, error: failure.detail ?? "Unknown error" },
     foreignReplies: repeated("reply-foreign") !== null,
     unreadableReplies: repeated("reply-unreadable") !== null,
     bonding: bondingState(state, metrics),

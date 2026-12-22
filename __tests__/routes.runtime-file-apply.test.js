@@ -73,6 +73,57 @@ describe("a saved runtime file is applied to the running connection", () => {
     expect(res.body).toEqual({ success: true, applied: false });
   });
 
+  describe.each([
+    ["/connections/:id/config/:filename", { id: "boat", filename: "delta_timer.json" }],
+    ["/config/:filename", { filename: "delta_timer.json" }]
+  ])("%s", (route, params) => {
+    const call = (router, method, content, headers = {}) =>
+      invoke(
+        router.routes.get(`${method} ${route}`),
+        makeReq(content, {
+          params,
+          headers: { "content-type": "application/json", ...headers }
+        })
+      );
+    const onDisk = () => JSON.parse(fs.readFileSync(path.join(dir, "delta_timer.json"), "utf8"));
+
+    test("a save of a version that is no longer there is refused", async () => {
+      const router = setup([clientBundle("boat", dir)]);
+      const read = (await call(router, "GET")).headers.etag;
+      const first = await call(router, "POST", { deltaTimer: 2000 }, { "if-match": read });
+      expect(first.statusCode).toBe(200);
+
+      const late = await call(router, "POST", { deltaTimer: 9000 }, { "if-match": read });
+      expect(late.statusCode).toBe(412);
+      expect(late.body.error).toMatch(/changed after you opened it/);
+      expect(onDisk()).toEqual({ deltaTimer: 2000 });
+
+      // The tag of the save is that of the next read; a proxy may weaken it.
+      const tag = first.headers.etag;
+      expect((await call(router, "GET")).headers.etag).toBe(tag);
+      const next = await call(router, "POST", { deltaTimer: 3000 }, { "if-match": `W/${tag}` });
+      expect(next.statusCode).toBe(200);
+      expect(onDisk()).toEqual({ deltaTimer: 3000 });
+    });
+
+    test("of two saves of the same version at once, one is refused", async () => {
+      const router = setup([clientBundle("boat", dir)]);
+      const read = (await call(router, "GET")).headers.etag;
+      const results = await Promise.all(
+        [2000, 3000].map((deltaTimer) => call(router, "POST", { deltaTimer }, { "if-match": read }))
+      );
+      expect(results.map((res) => res.statusCode)).toEqual([200, 412]);
+      expect(onDisk()).toEqual({ deltaTimer: 2000 });
+    });
+
+    test("a save without a version replaces what is there", async () => {
+      const router = setup([clientBundle("boat", dir)]);
+      await call(router, "POST", { deltaTimer: 2000 });
+      expect((await call(router, "POST", { deltaTimer: 3000 })).statusCode).toBe(200);
+      expect(onDisk()).toEqual({ deltaTimer: 3000 });
+    });
+  });
+
   test("the legacy routes skip a client registered with a configuration error", async () => {
     const reloadRuntimeFile = jest.fn().mockResolvedValue(true);
     const invalid = clientBundle("broken", null);

@@ -5,6 +5,10 @@ import React from "react";
 import { act, render, screen } from "@testing-library/react";
 import { PollStatus } from "../../../src/webapp/components/PollStatus";
 
+// Ages are exact, however slow the machine is.
+beforeEach(() => jest.useFakeTimers({ now: 1_800_000_000_000 }));
+afterEach(() => jest.useRealTimers());
+
 test("a failing first poll says why there are no figures", () => {
   render(
     <PollStatus
@@ -57,11 +61,9 @@ test("recovery is announced in a persistent status region, once", () => {
 });
 
 test("the age keeps counting while nothing else changes, and is not announced", () => {
-  jest.useFakeTimers();
   render(<PollStatus hasData status={{ lastError: null, updatedAt: Date.now() }} />);
   expect(screen.getByText("Updated just now")).toBeInTheDocument();
   act(() => jest.advanceTimersByTime(20000));
   expect(screen.getByText("Updated 20s ago")).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("");
-  jest.useRealTimers();
 });

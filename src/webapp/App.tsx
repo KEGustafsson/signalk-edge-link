@@ -112,16 +112,20 @@ function Dashboard() {
   // The connection on screen when the server stops listing it, as it does while
   // the plugin restarts. It stays, with a notice: replacing it would drop its
   // unsaved edits, or show another connection's settings under its address.
-  const [lastShown, setLastShown] = useState<ConnectionInfo | null>(null);
-  if (active && active !== lastShown) setLastShown(active);
-  if (!active && lastShown && route.connectionId === null && connections.length > 0) {
-    setLastShown(null);
+  // Leaving its address, as by "All connections", lets go of it.
+  const [lastShown, setLastShown] = useState<{ info: ConnectionInfo; at: string | null } | null>(
+    null
+  );
+  if (active && (active !== lastShown?.info || route.connectionId !== lastShown.at)) {
+    setLastShown({ info: active, at: route.connectionId });
   }
-  const missing =
-    !active &&
+  const stays =
     lastShown !== null &&
-    (route.connectionId === lastShown.id || (route.connectionId === null && loaded));
-  const shown = active ?? (missing ? lastShown : null);
+    (route.connectionId === lastShown.info.id ||
+      (route.connectionId === null && lastShown.at === null && connections.length === 0));
+  if (!active && lastShown && !stays) setLastShown(null);
+  const missing = !active && stays;
+  const shown = active ?? (missing ? lastShown.info : null);
 
   const shownName = shown ? shown.name || shown.id : null;
   useEffect(() => {
@@ -148,6 +152,13 @@ function Dashboard() {
         />
       )}
 
+      {unreachable && !shown && (
+        <div className="notice" data-level="attention" role="alert">
+          <strong>This page cannot reach the Signal K server.</strong> What you see below is from
+          the last successful update.
+        </div>
+      )}
+
       {shown ? (
         // The key remounts the view on every connection switch. Without it the
         // settings of the previous connection stay on screen when the new
@@ -168,12 +179,6 @@ function Dashboard() {
         />
       ) : connections.length > 0 ? (
         <>
-          {unreachable && (
-            <div className="notice" data-level="attention" role="alert">
-              <strong>This page cannot reach the Signal K server.</strong> What you see below is
-              from the last successful update.
-            </div>
-          )}
           {route.connectionId !== null && (
             <div className="notice" data-level="attention" role="alert">
               There is no connection with this address any more. These are the ones that exist.

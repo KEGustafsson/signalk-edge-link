@@ -602,6 +602,11 @@ a {
   font-variant-numeric: tabular-nums;
 }
 
+/* A name is one long word; without this it would push the table off a phone. */
+.peer-name {
+  overflow-wrap: anywhere;
+}
+
 .plain-table,
 .path-table {
   width: 100%;

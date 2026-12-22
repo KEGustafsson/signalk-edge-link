@@ -38,8 +38,8 @@ export function Peers({ peers }: { peers: LinkPeer[] }) {
             // Figures from before it went quiet say nothing about now.
             const { rtt, packetLoss } = isQuiet(peer) ? ({} as LinkPeer) : peer;
             return (
-              <tr key={peer.name ?? `unnamed-${i}`} data-quiet={isQuiet(peer)}>
-                <td>{peer.name ?? "Unnamed sender"}</td>
+              <tr key={i} data-quiet={isQuiet(peer)}>
+                <td className="peer-name">{peer.name ?? "Unnamed sender"}</td>
                 <td>{lastHeard(peer.lastSeenMs)}</td>
                 <td>{rtt === undefined ? "–" : delayText(rtt)}</td>
                 <td>{packetLoss === undefined ? "–" : lossText(packetLoss)}</td>

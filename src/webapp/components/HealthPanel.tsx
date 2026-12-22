@@ -67,7 +67,10 @@ export function HealthPanel({ health, stale = false }: { health: LinkHealth; sta
             <StatusIcon level={stale ? "unknown" : CHECK_LEVEL[check.state]} />
             <span>
               {check.label}
-              <span className="visually-hidden">: {CHECK_TEXT[check.state]}</span>
+              <span className="visually-hidden">
+                : {stale && "last known, "}
+                {CHECK_TEXT[check.state]}
+              </span>
             </span>
           </li>
         ))}

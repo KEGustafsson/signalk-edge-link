@@ -8,7 +8,8 @@ import { parseFlag } from "./shared/flag";
 import {
   RATE_LIMIT_WINDOW,
   RATE_LIMIT_MAX_REQUESTS,
-  RATE_LIMIT_MAX_KEYS
+  RATE_LIMIT_MAX_KEYS,
+  REMOTE_TELEMETRY_TTL_MS
 } from "./foundation/constants";
 import {
   loadConfigFile as loadConfigFileShared,
@@ -168,7 +169,6 @@ const ALLOWED_MANAGEMENT_ACTIONS = new Set([
 ]);
 
 function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, pluginRef: PluginRef) {
-  const REMOTE_TELEMETRY_TTL_MS = 15000;
   const managementAuthTelemetry = {
     total: 0,
     allowed: 0,

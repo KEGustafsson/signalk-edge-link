@@ -59,19 +59,11 @@ interface OverviewProps {
   connection: ConnectionInfo;
   metrics: MetricsData | null;
   stale: boolean;
-  refreshTick: number;
-  onNotify: (msg: string, type: string) => void;
+  bonding: ReturnType<typeof useBonding>;
 }
 
-function Overview({ connection, metrics, stale, refreshTick, onNotify }: OverviewProps) {
+function Overview({ connection, metrics, stale, bonding }: OverviewProps) {
   const isSender = connection.type === "client";
-  const isAdvanced = (connection.protocolVersion ?? metrics?.protocolVersion ?? 1) >= 2;
-  const { bonding, failover, failoverPending } = useBonding(
-    connection.id,
-    isSender && isAdvanced,
-    refreshTick,
-    onNotify
-  );
   const health = metrics?.health ?? connection.health;
   const contact = health?.checks.find((check) => check.id === "contact")?.state;
   // A rate without contact reads as data being delivered. It is only leaving.
@@ -91,7 +83,11 @@ function Overview({ connection, metrics, stale, refreshTick, onNotify }: Overvie
           )}
         </>
       )}
-      <BondingCard data={bonding} onFailover={failover} failoverPending={failoverPending} />
+      <BondingCard
+        data={bonding.bonding}
+        onFailover={bonding.failover}
+        failoverPending={bonding.failoverPending}
+      />
       {metrics?.peers && <Peers peers={metrics.peers} />}
       {showFigures && <TopPaths metrics={metrics} />}
     </>
@@ -133,8 +129,17 @@ export function ConnectionView({
   const pollStatus = useMetricsPolling(connection.id, onData, onMetricsUnavailable);
 
   const isSender = connection.type === "client";
+  const isAdvanced = (connection.protocolVersion ?? metrics?.protocolVersion ?? 1) >= 2;
   const tabs: LinkTab[] = isSender ? ["overview", "send", "details"] : ["overview", "details"];
   const active = tabs.includes(tab) ? tab : "overview";
+  // Here and not in the overview: changing tabs must not forget a switch of
+  // links that is still under way, or a second click would undo it.
+  const bonding = useBonding(
+    connection.id,
+    isSender && isAdvanced && active === "overview",
+    refreshTick,
+    onNotify
+  );
   // Tabs that hold forms stay mounted once opened, so changing tabs keeps
   // unsaved edits.
   const [opened, setOpened] = useState<ReadonlySet<LinkTab>>(new Set([active]));
@@ -167,8 +172,7 @@ export function ConnectionView({
             connection={connection}
             metrics={metrics}
             stale={missing || pollStatus.lastError !== null}
-            refreshTick={refreshTick}
-            onNotify={onNotify}
+            bonding={bonding}
           />
         )}
         {opened.has("send") && (

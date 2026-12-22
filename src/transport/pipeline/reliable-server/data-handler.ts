@@ -237,8 +237,7 @@ async function trackDataSequence(
 
   // Count valid DATA packets for accurate packet loss calculation
   metrics.dataPacketsReceived = (metrics.dataPacketsReceived ?? 0) + 1;
-  metrics.lastAcceptedAt = performance.now();
-  metrics.lastHeardAt = metrics.lastAcceptedAt;
+  metrics.lastHeardAt = performance.now();
   if (session) {
     session.hasReceivedData = true;
   }
@@ -497,5 +496,6 @@ export async function handleDataPacket(
     reportPayloadTooLarge(ctx, `more than ${MAX_PARSE_PAYLOAD_SIZE}`);
     return;
   }
+  ctx.metrics.lastAcceptedAt = performance.now();
   decodeAndDispatchPayload(ctx, decompressed, session, packet, parsed, secretKey);
 }

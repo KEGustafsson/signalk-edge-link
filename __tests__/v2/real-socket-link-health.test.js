@@ -181,14 +181,14 @@ describe("both ends name the fault", () => {
       "a Basic client and an Advanced server",
       {},
       basicClient,
-      down("foreign-traffic", "pass fail waiting"),
+      down("mode-mismatch", "pass fail waiting"),
       { level: "ok", checks: "pass unknown pass", codes: ["unconfirmed"] }
     ],
     [
       "an Advanced client and a Basic server",
       basic,
       {},
-      down("wrong-key", "pass fail waiting"),
+      down("mode-mismatch", "pass fail waiting"),
       down("no-reply", "pass fail waiting")
     ]
   ];

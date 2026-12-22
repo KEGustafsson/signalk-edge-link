@@ -70,6 +70,9 @@ test("notes on a working connection stay folded away", () => {
 test("a stale verdict is not shown as the current one", () => {
   render(<HealthPanel health={ok} stale />);
   expect(screen.getByRole("status")).toHaveTextContent("Last known: Sending data");
+  for (const check of screen.getAllByRole("listitem")) {
+    expect(check).toHaveTextContent(/: last known, (yes|no|not yet)$/);
+  }
   expect(screen.getByRole("region", { name: "Connection status" })).toHaveAttribute(
     "data-level",
     "unknown"

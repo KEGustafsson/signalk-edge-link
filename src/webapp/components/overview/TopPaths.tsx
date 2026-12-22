@@ -8,7 +8,6 @@ const SHOWN = 6;
 export function TopPaths({ metrics }: { metrics: MetricsData }) {
   const paths = metrics.pathStats ?? [];
   if (paths.length === 0) return null;
-  const isSender = metrics.mode === "client";
   const widest = Math.max(...paths.slice(0, SHOWN).map((p) => p.percentage), 1);
   return (
     <section className="panel">
@@ -29,11 +28,7 @@ export function TopPaths({ metrics }: { metrics: MetricsData }) {
           </li>
         ))}
       </ul>
-      {paths.length > SHOWN && (
-        <p className="panel-note">
-          {isSender ? "Sending" : "Receiving"} {paths.length} different values in total.
-        </p>
-      )}
+      {paths.length > SHOWN && <p className="panel-note">The Details tab lists more of them.</p>}
     </section>
   );
 }

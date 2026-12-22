@@ -44,7 +44,7 @@ describe("DeltaTimerCard", () => {
     );
 
     fireEvent.click(screen.getByText("Save Delta Timer"));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ deltaTimer: 1000 }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ deltaTimer: 1000 }, null));
     expect(onNotify).toHaveBeenCalledWith(expect.stringContaining("saved"), "success");
   });
 

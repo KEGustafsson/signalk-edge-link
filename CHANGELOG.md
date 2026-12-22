@@ -8,13 +8,16 @@ All notable changes to signalk-edge-link are documented here.
 
 - **The dashboard says whether each connection works.** The server diagnoses
   every connection and explains a problem with its likely cause and the steps to
-  fix it: a key or security option that differs, a server address that cannot be
-  found, a server that never answered, stopped answering or replies from an
+  fix it: a key, mode or security option that differs, a server address that
+  cannot be found, a server that never answered, stopped answering or replies from an
   unexpected address, or a bonding link that is down. The result is `health` in
   `GET /connections` and the metrics responses.
 - A server lists its clients with their last contact, delay and loss (`peers` in
   the metrics responses), including those that went quiet.
 - Day and night colours, following the device unless set.
+- `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
+  `If-Match`. The dashboard uses it, so a save cannot undo a change that was made
+  after the page was opened.
 - **Copy report for support** collects a connection's state and counters.
 
 ### Changed
@@ -30,6 +33,8 @@ All notable changes to signalk-edge-link are documented here.
 - With `reliability.forceDrainAfterAckIdle`, a client reported "Connected" while
   its server was down, because the emptied queue read as nothing left to wait
   for.
+- An Advanced (v3) server dropped the session of an idle client after 5 minutes
+  while its heartbeats still arrived.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

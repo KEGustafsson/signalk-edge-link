@@ -2,12 +2,7 @@
 
 /** Diagnosis rules for the receiving side (server). */
 
-import {
-  CONTACT_LOST_MS,
-  type FindingSeverity,
-  type HealthFinding,
-  type LinkHealth
-} from "../../shared/link-health";
+import { CONTACT_LOST_MS, type HealthFinding, type LinkHealth } from "../../shared/link-health";
 import { assemble, describeDuration, lossFinding, portText } from "./common";
 import {
   DATA_STALE_MS,
@@ -21,6 +16,15 @@ type Explanation = Pick<HealthFinding, "code" | "title" | "detail" | "steps">;
 
 function refusal(snap: ReceiverSnapshot, reason: RefusalReason): Explanation {
   switch (reason) {
+    case "mode":
+      return {
+        code: "mode-mismatch",
+        title: "The two ends use different modes",
+        detail: snap.reliable
+          ? "This side uses Advanced mode, and the sending side uses Basic mode."
+          : "This side uses Basic mode, and the sending side uses Advanced mode.",
+        steps: ["Set the same mode on both ends. Advanced is the better choice over the internet."]
+      };
     case "epoch":
       return {
         code: "security-mismatch",
@@ -49,11 +53,11 @@ function refusal(snap: ReceiverSnapshot, reason: RefusalReason): Explanation {
     case "format":
       return {
         code: "foreign-traffic",
-        title: "Packets arrive, but not from a matching Edge Link",
-        detail: `Something sends to ${portText(snap)} in a format this side does not understand.`,
+        title: `Unknown packets arrive on ${portText(snap)}`,
+        detail: "They do not come from an Edge Link with this key and are ignored.",
         steps: [
-          "Use the same mode (Basic or Advanced) on both ends.",
-          `Check that nothing else sends to ${portText(snap)}.`
+          "If your sender does not get through, check its encryption key and mode.",
+          `Otherwise something else sends to ${portText(snap)}. That does no harm.`
         ]
       };
   }
@@ -63,18 +67,18 @@ function refusal(snap: ReceiverSnapshot, reason: RefusalReason): Explanation {
 function refusalFinding(snap: ReceiverSnapshot): HealthFinding | null {
   const [reason] = snap.refusals;
   if (!reason) return null;
-  // While this side accepts data, the rest comes from someone else: a second
-  // sender with another key, or stray traffic from the internet.
-  const accepting = snap.acceptedAgeMs !== null && snap.acceptedAgeMs < DATA_STALE_MS;
-  const severity: FindingSeverity = accepting ? "info" : "down";
   const explanation = refusal(snap, reason);
-  return {
-    ...explanation,
-    severity,
-    title: accepting
-      ? `Some packets are refused: ${lowerFirst(explanation.title)}`
-      : explanation.title
-  };
+  // Anything on the internet can send these, so they say nothing about the link.
+  if (reason === "format") return { ...explanation, severity: "info" };
+  // While this side accepts data, the rest comes from a second sender.
+  const accepting = snap.acceptedAgeMs !== null && snap.acceptedAgeMs < DATA_STALE_MS;
+  return accepting
+    ? {
+        ...explanation,
+        severity: "info",
+        title: `Some packets are refused: ${lowerFirst(explanation.title)}`
+      }
+    : { ...explanation, severity: "down" };
 }
 
 const lowerFirst = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
@@ -177,7 +181,10 @@ export function assessReceiver(snap: ReceiverSnapshot): LinkHealth {
   if (!inContact) {
     const silence = silenceFinding(snap);
     const contact = silence.severity === "idle" ? "waiting" : "fail";
-    return assemble("receiver", "", { running: "pass", contact, data: "waiting" }, [silence]);
+    return assemble("receiver", "", { running: "pass", contact, data: "waiting" }, [
+      silence,
+      refused
+    ]);
   }
   const stale = staleFinding(snap);
   return assemble(

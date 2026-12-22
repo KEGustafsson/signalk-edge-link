@@ -2,13 +2,15 @@ import React, { useState, useEffect } from "react";
 import { ConfigLoadState, SentenceFilterConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked, versionHeader } from "./shared";
 
 interface Props {
   connId: string;
   config: SentenceFilterConfig | null;
   onNotify: (msg: string, type: string) => void;
-  onSaved: (cfg: SentenceFilterConfig) => void;
+  onSaved: (cfg: SentenceFilterConfig, version: string | null) => void;
+  /** Entity tag of `config`; see {@link versionHeader}. */
+  version?: string | null;
   /** Omitted when the caller does not track loading (Save is then always enabled). */
   loadState?: ConfigLoadState;
   onRetryLoad?: () => void;
@@ -19,6 +21,7 @@ export function SentenceFilterCard({
   config,
   onNotify,
   onSaved,
+  version,
   loadState,
   onRetryLoad
 }: Props) {
@@ -38,11 +41,11 @@ export function SentenceFilterCard({
     try {
       const res = await request(configPath(connId, "sentence_filter.json"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...versionHeader(version) },
         body: JSON.stringify({ excludedSentences })
       });
       if (res.ok) {
-        onSaved({ excludedSentences });
+        onSaved({ excludedSentences }, res.headers?.get("ETag") ?? null);
         onNotify("Sentence filter saved successfully!", "success");
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit

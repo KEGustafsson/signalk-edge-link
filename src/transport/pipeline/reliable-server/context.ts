@@ -26,6 +26,7 @@ import type { FleetServerState, FleetSessionState } from "./fleet";
 import {
   MAX_CLIENT_SESSIONS,
   MAX_REPLAY_GUARDS,
+  REMOTE_TELEMETRY_TTL_MS,
   UDP_RATE_LIMIT_WINDOW,
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
@@ -43,6 +44,11 @@ export interface ClientSession {
   lastPacketTime: number;
   /** performance.now() of the last authenticated packet, heartbeats included. */
   heardAt: number;
+  /**
+   * performance.now() when the sender last announced itself here: with its first
+   * HELLO, after a restart or after a switch of bonding links. Null before that.
+   */
+  announcedAt: number | null;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -163,6 +169,8 @@ export interface ServerMutableState {
   previousSourceConflicts: number;
   lastProtocolVersionMismatchWarnAt: number;
   lastAuthHeaderMismatchWarnAt: number;
+  /** performance.now() of the last packet tried as one from a Basic (v1) client. */
+  lastBasicPacketTryAt: number;
   telemetryOwnerSessionKey: string | null;
   telemetryOwnerLastSeen: number;
 }
@@ -212,8 +220,11 @@ export interface ServerContext {
    * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
    */
   handshakedAddresses: Map<string, number>;
-  /** Senders whose session expired, with performance.now() of their last packet. */
-  departedSenders: Map<string, number>;
+  /**
+   * Senders whose session was removed while they were not heard elsewhere, by
+   * session key, with performance.now() of their last packet.
+   */
+  departedSenders: Map<string, { name: string; heardAt: number }>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
   sourceRefs: SourceRefCache;
@@ -486,7 +497,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
       "networking.edgeLink.retransmitRate",
       "networking.edgeLink.activeLink"
     ]),
-    REMOTE_TELEMETRY_TTL_MS: 15000,
+    REMOTE_TELEMETRY_TTL_MS,
     ackInterval,
     ackResendInterval,
     nakTimeout,
@@ -502,7 +513,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
     replayGuards: new Map<string, ReplayGuard>(),
     handshakedAddresses: new Map<string, number>(),
-    departedSenders: new Map<string, number>(),
+    departedSenders: new Map(),
     sourceRefs: createSourceRefCache(),
     fleet: createFleetServerState({ state }),
     mut: createMutableState()
@@ -521,6 +532,7 @@ function createMutableState(): ServerMutableState {
     previousSourceConflicts: 0,
     lastProtocolVersionMismatchWarnAt: 0,
     lastAuthHeaderMismatchWarnAt: 0,
+    lastBasicPacketTryAt: -Infinity,
     telemetryOwnerSessionKey: null,
     telemetryOwnerLastSeen: 0
   };

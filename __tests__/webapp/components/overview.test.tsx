@@ -162,7 +162,7 @@ describe("RateChart", () => {
   });
 });
 
-test("TopPaths names values in words and counts the rest", () => {
+test("TopPaths names values in words and says where the rest is", () => {
   const pathStats = Array.from({ length: 9 }, (_, i) => ({
     path: i === 0 ? "environment.wind.speedTrue" : `navigation.value${i}`,
     updatesPerMinute: 1,
@@ -175,7 +175,7 @@ test("TopPaths names values in words and counts the rest", () => {
     "environment.wind.speedTrue"
   );
   expect(screen.getAllByRole("listitem")).toHaveLength(6);
-  expect(screen.getByText("Sending 9 different values in total.")).toBeInTheDocument();
+  expect(screen.getByText("The Details tab lists more of them.")).toBeInTheDocument();
 });
 
 test("Peers lists who is in contact first, then who went quiet, without old figures", () => {

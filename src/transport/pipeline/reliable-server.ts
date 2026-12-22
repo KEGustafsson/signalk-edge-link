@@ -28,6 +28,7 @@ import {
   expireIdleSessions,
   sendPeriodicACKs,
   sendFullStatusRequest,
+  hasMoved,
   senderName
 } from "./reliable-server/sessions";
 import { publishServerMetrics } from "./reliable-server/metrics-publish";
@@ -96,13 +97,14 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
     lastPacketTime: s.lastPacketTime,
     heardAt: s.heardAt,
     name: senderName(s),
+    moved: hasMoved(ctx, s),
     // This client's own reported link telemetry; null until it reports.
     remoteTelemetry: s.remoteTelemetry ? { ...s.remoteTelemetry } : null
   }));
   return {
     sessions,
     totalSessions: clientSessions.size,
-    departedSenders: [...ctx.departedSenders].map(([name, heardAt]) => ({ name, heardAt })),
+    departedSenders: [...ctx.departedSenders.values()],
     // Session whose telemetry the single-slot fields (remoteNetworkQuality,
     // rtt, jitter, ...) currently describe; null when none is fresh.
     telemetryOwner:

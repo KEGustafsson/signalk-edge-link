@@ -1,5 +1,6 @@
 "use strict";
 
+const { REMOTE_TELEMETRY_TTL_MS } = require("../lib/foundation/constants");
 const createMetrics = require("../lib/metrics");
 const {
   noteLinkEvent,
@@ -53,10 +54,11 @@ function serverState(sessions, departedSenders = []) {
     pipelineServer: { getMetrics: () => ({ sessions, departedSenders }) }
   };
 }
-const session = (name, ageMs, telemetry) => ({
+const session = (name, ageMs, telemetry, moved = false) => ({
   name,
   heardAt: NOW - ageMs,
-  remoteTelemetry: telemetry
+  moved,
+  remoteTelemetry: telemetry && { lastUpdate: Date.now(), ...telemetry }
 });
 
 describe("link events", () => {
@@ -67,7 +69,10 @@ describe("link events", () => {
     expect(recentLinkEvent(metrics, "send-failed", 1000)).toBeNull();
     noteLinkEvent(metrics, "send-failed", "third");
     mono += 400;
-    expect(recentLinkEvent(metrics, "send-failed", 1000)).toEqual({ ageMs: 400, detail: "third" });
+    expect(recentLinkEvent(metrics, "send-failed", 1000)).toEqual({
+      sinceMs: 400,
+      detail: "third"
+    });
     mono += 600;
     expect(recentLinkEvent(metrics, "send-failed", 1000)).toBeNull();
     expect(recentLinkEvent(metrics, "refused-key", 1000)).toBeNull();
@@ -145,31 +150,34 @@ test("the bonding manager's links reach the diagnosis", () => {
 });
 
 describe("listLinkPeers", () => {
-  test("a sender that restarted counts once, by its latest session", () => {
+  test("lists every sender by the time it was last heard, whatever its name", () => {
     const { state } = makeBundle({
-      state: serverState([
-        session("aurora", 200_000, { rtt: 900 }),
-        session("aurora", 300, { rtt: 42, packetLoss: 0.01 }),
-        session(null, 900, null),
-        session(null, 700, {})
-      ])
+      state: serverState(
+        [
+          session("aurora", 200_000),
+          session("aurora", 300, { rtt: 42, packetLoss: 0.01 }),
+          session("aurora", 100_000, { rtt: 900 }, true),
+          session(null, 900, null),
+          session(null, 700, {})
+        ],
+        [{ name: "borealis", heardAt: NOW - 3_600_000 }]
+      )
     });
     expect(listLinkPeers(state)).toEqual([
       { name: "aurora", lastSeenMs: 300, rtt: 42, packetLoss: 0.01 },
       { name: null, lastSeenMs: 700 },
-      { name: null, lastSeenMs: 900 }
+      { name: null, lastSeenMs: 900 },
+      { name: "aurora", lastSeenMs: 200_000 },
+      { name: "borealis", lastSeenMs: 3_600_000 }
     ]);
   });
 
-  test("a sender whose session expired stays listed until it returns", () => {
-    const departed = [{ name: "borealis", heardAt: NOW - 3_600_000 }];
-    const gone = makeBundle({ state: serverState([session("aurora", 300)], departed) });
-    expect(listLinkPeers(gone.state)).toEqual([
-      { name: "aurora", lastSeenMs: 300 },
-      { name: "borealis", lastSeenMs: 3_600_000 }
-    ]);
-    const back = makeBundle({ state: serverState([session("borealis", 300)], departed) });
-    expect(listLinkPeers(back.state)).toEqual([{ name: "borealis", lastSeenMs: 300 }]);
+  test("a sender's figures are left out once it stops reporting them", () => {
+    const lastUpdate = Date.now() - REMOTE_TELEMETRY_TTL_MS - 1;
+    const { state } = makeBundle({
+      state: serverState([session("aurora", 300, { rtt: 42, packetLoss: 0.5, lastUpdate })])
+    });
+    expect(listLinkPeers(state)).toEqual([{ name: "aurora", lastSeenMs: 300 }]);
   });
 
   test("a client has none", () => {
