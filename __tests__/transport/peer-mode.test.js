@@ -81,8 +81,15 @@ test("a packet this side cannot use counts as heard, a keepalive as accepted", a
   expect(metrics.lastAcceptedAt).toBeUndefined();
   const send = (deltas) =>
     receive(encryptBinary(brotliCompressSync(Buffer.from(JSON.stringify(deltas))), KEY));
-  await send([null]);
-  await send([{ context: 42, updates: [{ values: [] }] }]);
+  const unusable = [
+    [],
+    [null],
+    [{ context: "vessels.self", updates: [] }],
+    [{ context: 42, updates: [{ values: [] }] }]
+  ];
+  for (const deltas of unusable) {
+    await send(deltas);
+  }
   await send([{ context: "vessels.self", updates: [{ values: [{ path: "", value: 1 }] }] }]);
   expect(metrics.lastAcceptedAt).toBeUndefined();
   // What an idle Basic client sends (domain/keepalive-manager).
