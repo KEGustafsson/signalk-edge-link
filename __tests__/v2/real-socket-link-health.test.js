@@ -98,6 +98,14 @@ function diagnose(connection) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Until the other end has acknowledged data. */
+async function acknowledged(connection) {
+  const { metrics } = connection.getMetricsApi();
+  while (!metrics.rttSamples) {
+    await sleep(50);
+  }
+}
+
 async function eventually(connection, expected, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   let last;
@@ -210,6 +218,9 @@ test("a server that stops is reported, also when the queue is drained by force",
   const plain = await start("client-a", client(25320));
   const drained = await start("client-b", client(25320, { reliability }));
   await Promise.all([eventually(plain, OK), eventually(drained, OK)]);
+  // A server that stops between the handshake and its first acknowledgement
+  // looks like one that refuses the data.
+  await Promise.all([acknowledged(plain), acknowledged(drained)]);
 
   receiving.stop();
   const lost = down("contact-lost", "pass fail waiting");
