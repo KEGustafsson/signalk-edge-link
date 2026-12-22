@@ -44,7 +44,9 @@ function refusal(snap: ReceiverSnapshot, reason: RefusalReason): Explanation {
       return {
         code: "wrong-key",
         title: "Data arrives, but it cannot be unlocked",
-        detail: `Packets reach ${portText(snap)}, but they were locked with a different key or security setting.`,
+        detail: snap.reliable
+          ? `Packets reach ${portText(snap)}, but they were locked with a different key or security setting.`
+          : `Packets reach ${portText(snap)}, but this key does not open them. They were locked with another key, or do not come from an Edge Link; Basic mode cannot tell.`,
         steps: [
           "Copy the encryption key from one end to the other again.",
           "Use the same mode (Basic or Advanced) and the same advanced security options on both ends."

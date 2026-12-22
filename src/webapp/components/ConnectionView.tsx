@@ -131,6 +131,13 @@ export function ConnectionView({
   }, []);
   const pollStatus = useMetricsPolling(connection.id, onData, onMetricsUnavailable);
 
+  // With a modifier key or another button the list opens somewhere else, and
+  // this page keeps its edits.
+  const leave = (event: React.MouseEvent) => {
+    const { button, altKey, ctrlKey, metaKey, shiftKey } = event;
+    if (button === 0 && !altKey && !ctrlKey && !metaKey && !shiftKey) onLeave();
+  };
+
   const isSender = connection.type === "client";
   const isAdvanced = (connection.protocolVersion ?? metrics?.protocolVersion ?? 1) >= 2;
   const tabs: LinkTab[] = isSender ? ["overview", "send", "details"] : ["overview", "details"];
@@ -151,7 +158,7 @@ export function ConnectionView({
   return (
     <article className="connection">
       {hasSiblings && (
-        <a className="back-link" href="#/" onClick={onLeave}>
+        <a className="back-link" href="#/" onClick={leave}>
           All connections
         </a>
       )}
@@ -164,7 +171,7 @@ export function ConnectionView({
         <div className="notice" data-level="attention" role="alert">
           <strong>The server does not list this connection at the moment.</strong> It may be
           restarting. If it was renamed or removed, go to{" "}
-          <a href="#/" onClick={onLeave}>
+          <a href="#/" onClick={leave}>
             all connections
           </a>
           .

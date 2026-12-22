@@ -209,6 +209,52 @@ test("a packet too large to use counts as heard, not as accepted", async () => {
   expect(metrics.lastAcceptedAt).toBe(performance.now());
 });
 
+test("a payload that is not an object counts as heard, a keepalive as accepted", async () => {
+  const sending = builder();
+  const send = (text) =>
+    pipeline.receivePacket(
+      sending.buildDataPacket(encryptBinary(brotliCompressSync(Buffer.from(text)), SECRET_KEY), {
+        compressed: true,
+        encrypted: true
+      }),
+      SECRET_KEY,
+      alpha
+    );
+  await hello(alpha, "alpha");
+  await send("null");
+  expect(metrics.dataPacketsReceived).toBe(1);
+  expect(metrics.lastAcceptedAt).toBeUndefined();
+  await send("[]");
+  expect(metrics.lastAcceptedAt).toBe(performance.now());
+});
+
+test("an older client with the same id never replaces boats that are known", async () => {
+  const at = (n) => ({ address: `10.0.0.${n}`, port: 1000 });
+  const boats = ["Aurora", "Borealis"].map((name, i) => ({
+    context: `vessels.urn:mrn:imo:mmsi:23000001${i}`,
+    name
+  }));
+  await hello(at(1), "home", boats[0]);
+  await hello(at(2), "home", boats[1]);
+  wait(MINUTE);
+  await hello(at(3), "home");
+  // All three talk past their announcements, then fall silent.
+  wait(MINUTE);
+  for (const n of [1, 2, 3]) {
+    await pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, at(n));
+  }
+  wait(6 * MINUTE);
+  expect(pipeline.getMetrics().sessions).toHaveLength(0);
+  expect(
+    peers()
+      .map((peer) => peer.name)
+      .sort()
+  ).toEqual(["Aurora", "Borealis", "home"]);
+  // The older client comes back as itself.
+  await hello({ ...at(3), port: 2000 }, "home");
+  expect(peers()).toHaveLength(3);
+});
+
 test("a Basic client with this key is recognised; other packets are not", async () => {
   const recent = (event) => recentLinkEvent(metrics, event, MINUTE);
   const send = async (packet) => {

@@ -27,16 +27,17 @@ Start with the [dashboard](web-ui.md#2-dashboard): it names the usual causes, su
 
 ## Connection Errors
 
-| Symptom                                       | Cause                                   | Fix                                                                              |
-| --------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------- |
-| `ECONNREFUSED`                                | Server not listening, or wrong port     | Check the server is running and `udpPort` matches on both ends                   |
-| `ENETUNREACH`                                 | No route to host                        | Check network connectivity                                                       |
-| `testAddress is only supported on v1 clients` | v1-only fields in a v3 config           | Remove `testAddress`, `testPort` and `pingIntervalTime`                          |
-| `Invalid magic bytes`                         | Basic client sending to Advanced server | Set the same protocol on both ends                                               |
-| `protocol version mismatch` in the log        | Different `protocolVersion` on the ends | Set the same version on both ends and restart                                    |
-| Plugin status `N/M active — <name>: <error>`  | Only the named connection failed        | Fix the reported cause (see below); the retry brings it up without a restart     |
-| Plugin status `Startup failed: <error>`       | Every connection failed                 | Fix the reported cause                                                           |
-| No data flowing                               | See the commands below                  | `deltasSent` rising and `deltasReceived` at 0: firewall, routing or key mismatch |
+| Symptom                                                                   | Cause                                   | Fix                                                                              |
+| ------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------- |
+| `ECONNREFUSED`                                                            | Server not listening, or wrong port     | Check the server is running and `udpPort` matches on both ends                   |
+| `ENETUNREACH`                                                             | No route to host                        | Check network connectivity                                                       |
+| `testAddress is only supported on v1 clients`                             | v1-only fields in a v3 config           | Remove `testAddress`, `testPort` and `pingIntervalTime`                          |
+| `Invalid magic bytes`                                                     | Basic client sending to Advanced server | Set the same protocol on both ends                                               |
+| `the client uses Advanced mode and this connection Basic mode` in the log | Advanced client sending to Basic server | Set the same protocol on both ends                                               |
+| `protocol version mismatch` in the log                                    | Different `protocolVersion` on the ends | Set the same version on both ends and restart                                    |
+| Plugin status `N/M active — <name>: <error>`                              | Only the named connection failed        | Fix the reported cause (see below); the retry brings it up without a restart     |
+| Plugin status `Startup failed: <error>`                                   | Every connection failed                 | Fix the reported cause                                                           |
+| No data flowing                                                           | See the commands below                  | `deltasSent` rising and `deltasReceived` at 0: firewall, routing or key mismatch |
 
 A v3 client connection reports its link in the connection status:
 

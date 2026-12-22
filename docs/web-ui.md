@@ -79,8 +79,8 @@ Three checks show how far a connection gets: it runs on this server, the other e
 - Data means vessel data. The plugin's own telemetry keeps flowing when the instruments are off and does not count.
 - A status that needs action rests on what happens now. Counters that only grow, such as dropped updates, appear as folded notes.
 - When the two ends' mode or security options differ, the receiving side names the difference. The sending side can only tell that its data is not acknowledged.
-- Packets that no Edge Link with this key sent are noted and change no status: anything on the internet can send them.
-- A server with several senders works while any of them is in contact. One that went quiet is noted and stays in the list of senders. Senders are listed by their vessel's name, or by their connection ID when the client is an older version.
+- Packets that are not Edge Link's, or that come from an Edge Link with another key in the other mode, are noted and change no status: anything on the internet can send them. A Basic server cannot tell packets that are not Edge Link's from ones with a wrong key, and reports both as a key that differs.
+- A server with several senders works while any of them is in contact. An Advanced server lists its senders; one that went quiet is noted and stays in the list. They are listed by their vessel's name, or by their connection ID when the client is an older version.
 
 ### Pages of a connection
 

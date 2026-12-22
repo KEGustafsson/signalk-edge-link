@@ -32,13 +32,14 @@ const toSender = (session: ClientSession): Sender => ({
 });
 
 /**
- * Whether two sessions can be the same boat. The connection id alone does not
- * tell: boats that joined with the same pairing code share one. The vessel does,
- * but older clients do not send it.
+ * Whether `newer` is the boat of `older`, heard again. The connection id alone
+ * does not tell: boats that joined with the same pairing code share one. The
+ * vessel does. An older client does not send it, and then an equal id is taken
+ * as a return, but never for a boat that is known.
  */
-const maybeSame = (a: Sender, b: Sender): boolean =>
-  a.name === b.name &&
-  (a.vessel === null || b.vessel === null || a.vessel.context === b.vessel.context);
+const isReturn = (newer: Sender, older: Sender): boolean =>
+  newer.name === older.name &&
+  (older.vessel === null || newer.vessel?.context === older.vessel.context);
 
 /** What to call a sender: its vessel's name, or else its connection id. */
 export const displayName = ({ name, vessel }: Pick<Sender, "name" | "vessel">): string | null =>
@@ -57,7 +58,7 @@ function heardElsewhere(ctx: ServerContext, sender: Sender): boolean {
     if (
       other.announcedAt > sender.announcedAt &&
       other.announcedAt >= sender.heardAt - HANDOVER_MS &&
-      maybeSame(other, sender)
+      isReturn(other, sender)
     ) {
       return true;
     }
@@ -81,7 +82,7 @@ export function rememberDeparted(ctx: ServerContext, session: ClientSession): vo
   const sender = toSender(session);
   if (sender.name === null || heardElsewhere(ctx, sender)) return;
   for (const [key, old] of ctx.departedSenders) {
-    if (maybeSame(old, sender)) ctx.departedSenders.delete(key);
+    if (isReturn(sender, old)) ctx.departedSenders.delete(key);
   }
   ctx.departedSenders.set(session.key, sender as DepartedSender);
   if (ctx.departedSenders.size > DEPARTED_SENDERS_MAX) {

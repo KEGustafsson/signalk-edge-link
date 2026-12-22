@@ -27,6 +27,16 @@ test("the field does not show the vessel to anyone without the key", () => {
   expect(decodeSenderIdentity(field, `x${KEY.slice(1)}`)).toBeNull();
 });
 
+test("whatever is sent can also be read, also in a script of several bytes a character", () => {
+  const longest = `vessels.${"船".repeat(82)}`;
+  const field = encodeSenderIdentity(longest, "⛵".repeat(64), KEY);
+  expect(decodeSenderIdentity(field, KEY)).toEqual({
+    context: longest,
+    name: "⛵".repeat(64)
+  });
+  expect(encodeSenderIdentity(`${longest}船`, "Aurora", KEY)).toBeNull();
+});
+
 test.each([null, "vessels.self", "aircraft.x", `vessels.${"x".repeat(256)}`])(
   "context %j is not sent",
   (context) => {

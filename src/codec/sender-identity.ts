@@ -25,7 +25,9 @@ interface CryptoOptions {
   stretchAsciiKey?: boolean;
 }
 
-const MAX_CONTEXT_LENGTH = 256;
+/** Bytes in the JSON, so that whatever is encoded also fits the field. */
+const MAX_CONTEXT_BYTES = 256;
+/** Characters. */
 const MAX_NAME_LENGTH = 64;
 const MAX_FIELD_LENGTH = 1024;
 
@@ -33,7 +35,7 @@ const isContext = (value: unknown): value is string =>
   typeof value === "string" &&
   value.startsWith("vessels.") &&
   value !== "vessels.self" &&
-  value.length <= MAX_CONTEXT_LENGTH;
+  Buffer.byteLength(JSON.stringify(value)) <= MAX_CONTEXT_BYTES;
 
 /** A name to show: on one line, without control characters, and not too long. */
 function cleanName(value: unknown): string | undefined {

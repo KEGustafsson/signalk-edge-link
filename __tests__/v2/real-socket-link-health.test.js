@@ -99,9 +99,13 @@ function diagnose(connection) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Until the other end has acknowledged data. */
-async function acknowledged(connection) {
+async function acknowledged(connection, timeoutMs = 10000) {
   const { metrics } = connection.getMetricsApi();
+  const deadline = Date.now() + timeoutMs;
   while (!metrics.rttSamples) {
+    if (Date.now() > deadline) {
+      throw new Error(`no data was acknowledged within ${timeoutMs} ms`);
+    }
     await sleep(50);
   }
 }

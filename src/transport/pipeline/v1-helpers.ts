@@ -14,7 +14,7 @@
 import { DecryptError } from "../../foundation/result";
 import { encryptBinary, decryptBinary } from "../../codec/crypto";
 import { hasReliableHeader } from "../../codec/packet/parser";
-import { noteLinkEvent } from "../../foundation/link-events";
+import { refuseAdvancedPacket } from "./peer-mode";
 import { encodeDelta, decodeDelta } from "../../codec/path-dictionary";
 import {
   filterDeltaPayload,
@@ -438,7 +438,6 @@ export async function unpackDecrypt(
     // Before the content is looked at: a keepalive holds no values, and an idle
     // vessel sends nothing else.
     metrics.lastHeardAt = performance.now();
-    metrics.lastAcceptedAt = metrics.lastHeardAt;
 
     const parsed = await decompressAndParse(
       app,
@@ -449,14 +448,17 @@ export async function unpackDecrypt(
     if (parsed === null) {
       return;
     }
+    metrics.lastAcceptedAt = performance.now();
 
     metrics.bandwidth.bytesInRaw += parsed.decompressed.length;
 
     dispatchReceivedDeltas(app, metrics, trackPathStats, parsed.deltas, parsed.decompressed.length);
   } catch (error: unknown) {
-    // An Advanced client's packets start with a header that Basic ones lack.
     if (error instanceof DecryptError && hasReliableHeader(packet)) {
-      noteLinkEvent(metrics, "refused-mode");
+      refuseAdvancedPacket(app, metrics, packet, secretKey, {
+        stretchAsciiKey: !!state.options?.stretchAsciiKey
+      });
+      return;
     }
     reportUnpackDecryptError(app, recordError, error);
   }

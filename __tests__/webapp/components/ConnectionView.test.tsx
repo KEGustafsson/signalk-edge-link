@@ -75,11 +75,15 @@ const noNotify = jest.fn();
 function Harness({
   connection = sender,
   initialTab = "overview",
-  onNotify = noNotify
+  onNotify = noNotify,
+  onLeave = jest.fn(),
+  missing = false
 }: {
   connection?: ConnectionInfo;
   initialTab?: LinkTab;
   onNotify?: jest.Mock;
+  onLeave?: jest.Mock;
+  missing?: boolean;
 }) {
   const [tab, setTab] = React.useState<LinkTab>(initialTab);
   return (
@@ -87,7 +91,8 @@ function Harness({
       connection={connection}
       connectionIndex={0}
       hasSiblings={false}
-      onLeave={jest.fn()}
+      onLeave={onLeave}
+      missing={missing}
       tab={tab}
       onTab={setTab}
       onNotify={onNotify}
@@ -214,6 +219,19 @@ test("a receiver has nothing to send, and an old link to that tab opens the over
   expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
   expect(requests("/config/")).toBe(0);
   expect(requests("/bonding")).toBe(0);
+});
+
+test("only a plain click leaves the page; one that opens the list elsewhere does not", async () => {
+  serve((url) => (url.endsWith("/metrics") ? json(metricsBody()) : json({})));
+  const onLeave = jest.fn();
+  render(<Harness missing onLeave={onLeave} />);
+  const link = screen.getByRole("link", { name: "all connections" });
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }]) {
+    await settle(() => fireEvent.click(link, modifier));
+  }
+  expect(onLeave).not.toHaveBeenCalled();
+  await click(link);
+  expect(onLeave).toHaveBeenCalledTimes(1);
 });
 
 test("arrow keys move between tabs", async () => {

@@ -116,7 +116,7 @@ describe("a sender without an acknowledged delivery", () => {
     expect(codes(sender({ linkState: "connecting" }))).toEqual(["connecting"]);
   });
 
-  test("a server that answers but never takes the data differs in its options", () => {
+  test("a server that answers but never acknowledges data", () => {
     const health = sender({ linkState: "unacknowledged" });
     expect(states(health)).toBe("pass pass fail");
     expect(codes(health)).toEqual(["data-unacknowledged"]);

@@ -10,7 +10,7 @@
  * @module transport/pipeline/reliable-server/receive
  */
 
-import { decryptBinary } from "../../../codec/crypto";
+import { isFromBasicPeer } from "../peer-mode";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { DecryptError } from "../../../foundation/result";
 import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
@@ -463,12 +463,9 @@ function isBasicPacket(ctx: ServerContext, packet: Buffer, secretKey: string): b
   const now = performance.now();
   if (now - ctx.mut.lastBasicPacketTryAt < 1000) return false;
   ctx.mut.lastBasicPacketTryAt = now;
-  try {
-    decryptBinary(packet, secretKey, { stretchAsciiKey: !!ctx.state.options?.stretchAsciiKey });
-    return true;
-  } catch {
-    return false;
-  }
+  return isFromBasicPeer(packet, secretKey, {
+    stretchAsciiKey: !!ctx.state.options?.stretchAsciiKey
+  });
 }
 
 /** Route an accepted, authenticated packet to its type's handler. */

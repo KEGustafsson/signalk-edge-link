@@ -369,6 +369,8 @@ function decodeAndDispatchPayload(
   // Process deltas: payload may be compact-encoded, a plain Array, a bare
   // Delta, or an indexed object.
   const deltas = decodeDeltas(ctx, jsonContent);
+  // Usable, also when it is a keepalive without values.
+  ctx.metrics.lastAcceptedAt = performance.now();
   const deltaCount = Math.min(deltas.length, MAX_DELTAS_PER_PACKET);
 
   if (deltas.length > MAX_DELTAS_PER_PACKET) {
@@ -496,6 +498,5 @@ export async function handleDataPacket(
     reportPayloadTooLarge(ctx, `more than ${MAX_PARSE_PAYLOAD_SIZE}`);
     return;
   }
-  ctx.metrics.lastAcceptedAt = performance.now();
   decodeAndDispatchPayload(ctx, decompressed, session, packet, parsed, secretKey);
 }
