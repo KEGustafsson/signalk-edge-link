@@ -1,12 +1,12 @@
 "use strict";
 
 /**
- * Signal K Edge Link — is a refused packet from this connection's own peer in
- * the other mode?
+ * Signal K Edge Link — is a refused packet from this connection's own peer,
+ * with another mode or security option?
  *
- * Basic (v1) packets have no header and Advanced (v3) packets do, so a receiver
- * refuses the other kind before it knows who sent it. Only a packet that
- * authenticates with the connection's key says something about the link.
+ * A receiver refuses such a packet by its format, before it knows who sent it.
+ * Only a packet that was made with the connection's key says something about the
+ * settings of the other end.
  *
  * @module transport/pipeline/peer-mode
  */
@@ -31,7 +31,7 @@ export function isFromBasicPeer(packet: Buffer, secretKey: string, options: KeyO
   }
 }
 
-/** For a Basic receiver: `packet` comes from a client with this key in Advanced mode. */
+/** `packet` comes from a client with this key in Advanced mode, whatever its security options. */
 function isFromAdvancedPeer(packet: Buffer, secretKey: string, options: KeyOptions): boolean {
   try {
     // Checks the tag of every packet but DATA and METADATA. Theirs can be bound
@@ -48,6 +48,20 @@ function isFromAdvancedPeer(packet: Buffer, secretKey: string, options: KeyOptio
   } catch {
     return false;
   }
+}
+
+/**
+ * For an Advanced receiver: note why `packet` was refused. `event` names the
+ * option it lacks or has too much; with another key it says nothing about that.
+ */
+export function noteOptionMismatch(
+  metrics: Metrics,
+  event: "refused-epoch" | "refused-headers",
+  packet: Buffer,
+  secretKey: string,
+  options: KeyOptions
+): void {
+  noteLinkEvent(metrics, isFromAdvancedPeer(packet, secretKey, options) ? event : "refused-key");
 }
 
 /** Refuse a packet with a header on a Basic (v1) receiver. */

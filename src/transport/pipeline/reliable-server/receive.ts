@@ -10,9 +10,9 @@
  * @module transport/pipeline/reliable-server/receive
  */
 
-import { isFromBasicPeer } from "../peer-mode";
+import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
+import { keyOptions, reportReceiveError } from "./receive-errors";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
-import { DecryptError } from "../../../foundation/result";
 import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
   getOrCreateSession,
@@ -67,7 +67,12 @@ async function handleHeartbeatProbe(
  * Returns false (after recording the metric/warning) when the packet must be
  * dropped.
  */
-function isPacketAccepted(ctx: ServerContext, parsed: ParsedPacket): boolean {
+function isPacketAccepted(
+  ctx: ServerContext,
+  parsed: ParsedPacket,
+  packet: Buffer,
+  secretKey: string
+): boolean {
   const { app, metrics, protocolVersion, authenticatedHeaders, mut } = ctx;
   const { PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS } = ctx;
 
@@ -96,7 +101,7 @@ function isPacketAccepted(ctx: ServerContext, parsed: ParsedPacket): boolean {
     (parsed.type === PacketType.DATA || parsed.type === PacketType.METADATA)
   ) {
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    noteLinkEvent(metrics, "refused-headers");
+    noteOptionMismatch(metrics, "refused-headers", packet, secretKey, keyOptions(ctx));
     const now = Date.now();
     if (now - mut.lastAuthHeaderMismatchWarnAt >= PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS) {
       mut.lastAuthHeaderMismatchWarnAt = now;
@@ -339,90 +344,6 @@ async function handleMetadataDispatch(
 }
 
 /**
- * Report the two ways epoch-bound authentication refuses a packet, which have
- * the same symptom and completely different remedies.
- *
- * Reporting them with one message was worse than reporting neither: it told
- * operators "the sender is not using it" while the sender was using it, which
- * points at the wrong machine and at a setting that is already correct.
- *
- * @returns true when the error was one of these, so the caller stops.
- */
-function reportEpochAuthError(ctx: ServerContext, msg: string): boolean {
-  const { app, metrics, recordError } = ctx;
-
-  if (msg.includes("EPOCH_BOUND_AUTH flag not set")) {
-    // The sender genuinely is not binding: a configuration mismatch, NOT an
-    // attack and NOT a key problem. The generic auth branch reported it as
-    // "packet tampered or wrong key", sending operators after a key mismatch
-    // that does not exist.
-    metrics.epochAuthMismatches = (metrics.epochAuthMismatches || 0) + 1;
-    noteLinkEvent(metrics, "refused-epoch");
-    app.error(
-      "v2 epoch-bound authentication mismatch: this receiver requires " +
-        "epochBoundAuth and the sender is not using it. Set the same " +
-        "epochBoundAuth value on both ends of this hop."
-    );
-    recordError("encryption", "v2 epoch-bound authentication mismatch (peer configuration)");
-    return true;
-  }
-
-  if (msg.includes("requires an established peer epoch")) {
-    // The sender IS binding, but no HELLO has established its epoch yet, so
-    // there is nothing to verify against. That is the ordinary startup window:
-    // a client whose first DATA overtakes its own HELLO produces a short burst
-    // and then works. Reported as transient, at debug, because an error-level
-    // line here reads as a fault on a link that is about to come up.
-    metrics.epochAuthPending = (metrics.epochAuthPending || 0) + 1;
-    app.debug(
-      "v2 epoch-bound authentication: no established epoch for this peer yet; " +
-        "packet refused until its HELLO completes. A brief burst at startup is " +
-        "expected. Persisting means the HELLO is not arriving — check that this " +
-        "peer's DATA and HELLO leave from the same address and port."
-    );
-    return true;
-  }
-
-  return false;
-}
-
-/** Map a caught receivePacket error to the right log + recordError category. */
-function reportReceiveError(ctx: ServerContext, error: unknown): void {
-  const { app, metrics, recordError } = ctx;
-  const msg = error instanceof Error ? error.message : String(error);
-  if (reportEpochAuthError(ctx, msg)) {
-    return;
-  }
-  if (error instanceof DecryptError) {
-    const hint = error.keyMismatchHint
-      ? " (possible stretchAsciiKey or key-format mismatch between peers)"
-      : "";
-    app.error(`v2 decryption/authentication failed${hint}: ${msg}`);
-    recordError("encryption", `v2 decryption/authentication failed${hint}`);
-  } else if (msg.includes("Unsupported state") || msg.includes("auth")) {
-    app.error("v2 authentication failed: packet tampered or wrong key");
-    recordError("encryption", "v2 authentication failed");
-  } else if (msg.includes("decrypt")) {
-    app.error(`v2 decryption error: ${msg}`);
-    recordError("encryption", `v2 decryption error: ${msg}`);
-  } else if (msg.includes("decompress")) {
-    app.error(`v2 decompression error: ${msg}`);
-    recordError("compression", `v2 decompression error: ${msg}`);
-  } else if (msg.includes("CRC") || msg.includes("magic") || msg.includes("Packet")) {
-    metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    noteLinkEvent(metrics, "refused-format");
-    app.error(`v2 packet error: ${msg}`);
-    recordError("general", `v2 packet error: ${msg}`);
-  } else {
-    if (msg.includes("AUTHENTICATED_HEADER flag not set")) {
-      noteLinkEvent(metrics, "refused-headers");
-    }
-    app.error(`v2 receivePacket error: ${msg}`);
-    recordError("general", `v2 receivePacket error: ${msg}`);
-  }
-}
-
-/**
  * The epoch an incoming packet's auth tag must be bound to.
  *
  * Strictly a read-only lookup. This runs on EVERY inbound datagram, before any
@@ -463,9 +384,7 @@ function isBasicPacket(ctx: ServerContext, packet: Buffer, secretKey: string): b
   const now = performance.now();
   if (now - ctx.mut.lastBasicPacketTryAt < 1000) return false;
   ctx.mut.lastBasicPacketTryAt = now;
-  return isFromBasicPeer(packet, secretKey, {
-    stretchAsciiKey: !!ctx.state.options?.stretchAsciiKey
-  });
+  return isFromBasicPeer(packet, secretKey, keyOptions(ctx));
 }
 
 /** Route an accepted, authenticated packet to its type's handler. */
@@ -544,12 +463,12 @@ export async function receivePacket(
       epoch: peerAuthEpoch(ctx, rinfo)
     });
 
-    if (!isPacketAccepted(ctx, parsed)) {
+    if (!isPacketAccepted(ctx, parsed, packet, secretKey)) {
       return;
     }
 
     await dispatchByType(ctx, packet, parsed, secretKey, rinfo);
   } catch (error: unknown) {
-    reportReceiveError(ctx, error);
+    reportReceiveError(ctx, error, packet, secretKey);
   }
 }

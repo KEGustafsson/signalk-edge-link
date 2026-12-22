@@ -1,14 +1,15 @@
 "use strict";
 
 /**
- * A Basic (v1) receiver and Advanced (v3) packets: only a packet made with the
- * connection's key says that the two ends use different modes.
+ * What a refused packet says about the other end: only one that was made with
+ * the connection's key tells its mode and security options.
  */
 
 const createMetrics = require("../../lib/metrics");
 const { encryptBinary } = require("../../lib/crypto");
 const { PacketBuilder } = require("../../lib/packet");
 const { recentLinkEvent } = require("../../lib/foundation/link-events");
+const { createPipeline } = require("../../lib/pipeline-factory");
 const { unpackDecrypt } = require("../../lib/transport/pipeline/v1-helpers");
 const { brotliCompressSync } = require("node:zlib");
 
@@ -80,4 +81,43 @@ test("a packet this side cannot use counts as heard, a keepalive as accepted", a
   expect(metrics.lastAcceptedAt).toBeUndefined();
   await receive(encryptBinary(brotliCompressSync(Buffer.from("[]")), KEY));
   expect(metrics.lastAcceptedAt).toBeDefined();
+});
+
+describe("an Advanced receiver and a security option that differs", () => {
+  const rinfo = { address: "10.0.0.1", port: 1000 };
+  let server;
+
+  function start(options) {
+    const metricsApi = createMetrics();
+    const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+    const state = {
+      options: { secretKey: KEY, udpPort: 12345, protocolVersion: 3, reliability: {}, ...options },
+      socketUdp: { send: (_buffer, _port, _address, done) => done && done(null) },
+      instanceId: null
+    };
+    server = createPipeline(3, "server", app, state, metricsApi);
+    return {
+      receive: (packet) => server.receivePacket(packet, KEY, rinfo),
+      noted: (event) => recentLinkEvent(metricsApi.metrics, event, 60_000, 1) !== null
+    };
+  }
+
+  afterEach(() => server.stop());
+
+  test.each([
+    ["the client does not bind to the epoch", { epochBoundAuth: true }, {}, "refused-epoch"],
+    ["only the client signs headers", { authenticatedHeaders: false }, {}, "refused-headers"],
+    ["only the server signs headers", {}, { authenticatedHeaders: false }, "refused-headers"]
+  ])("%s", async (_what, serverOptions, clientOptions, event) => {
+    const own = start(serverOptions);
+    await own.receive(data(KEY, clientOptions));
+    expect(own.noted(event)).toBe(true);
+    server.stop();
+
+    // With another key the options say nothing; the key is what differs.
+    const other = start(serverOptions);
+    await other.receive(data(OTHER, clientOptions));
+    expect(other.noted(event)).toBe(false);
+    expect(other.noted("refused-key")).toBe(true);
+  });
 });
