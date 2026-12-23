@@ -60,7 +60,7 @@ describe("a saved runtime file is applied to the running connection", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ success: true, applied: true });
-    expect(reloadRuntimeFile).toHaveBeenCalledWith("subscription.json");
+    expect(reloadRuntimeFile).toHaveBeenCalledWith("subscription.json", body);
   });
 
   test("POST /config/:filename reports applied: false when the reload fails", async () => {
@@ -199,11 +199,19 @@ describe("a saved runtime file is applied to the running connection", () => {
       expect(onDisk()).toEqual({ deltaTimer: 2000 });
     });
 
+    // Also when the file holds the submitted content again afterwards.
+    test("a save counts as applied only if the connection uses what was submitted", async () => {
+      const router = setup([clientBundle("boat", dir, { reloadRuntimeFile: async () => false })]);
+      const res = await call(router, "POST", { deltaTimer: 2000 });
+      expect(res.body).toEqual({ success: true, applied: false });
+      expect(onDisk()).toEqual({ deltaTimer: 2000 });
+    });
+
     test("a save does not count as applied when an editor changed the file meanwhile", async () => {
       const edited = { deltaTimer: 5000 };
-      const reloadRuntimeFile = async () => {
+      const reloadRuntimeFile = async (_name, content) => {
         fs.writeFileSync(path.join(dir, "delta_timer.json"), JSON.stringify(edited));
-        return true;
+        return content.deltaTimer === edited.deltaTimer;
       };
       const router = setup([clientBundle("boat", dir, { reloadRuntimeFile })]);
       const res = await call(router, "POST", { deltaTimer: 2000 });
@@ -258,6 +266,6 @@ describe("a saved runtime file is applied to the running connection", () => {
     );
 
     expect(res.statusCode).toBe(200);
-    expect(reloadRuntimeFile).toHaveBeenCalledWith("subscription.json");
+    expect(reloadRuntimeFile).toHaveBeenCalledWith("subscription.json", body);
   });
 });

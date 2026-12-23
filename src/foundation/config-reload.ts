@@ -41,7 +41,12 @@ export interface DebouncedConfigHandler {
   (): void;
   /** Resolves false when the load failed (already logged), true otherwise. */
   flush(): Promise<boolean>;
+  /** Whether this is the content of the file that was applied last. */
+  uses(content: string): boolean;
 }
+
+const hashOf = (content: string): string =>
+  crypto.createHash(CONTENT_HASH_ALGORITHM).update(content).digest("hex");
 
 /** Mutable serialization state shared between the producer and queued callers. */
 interface SerializationState {
@@ -82,7 +87,7 @@ async function runLoadInner(opts: DebounceHandlerOpts): Promise<void> {
     throw new Error(`${name} file is empty — keeping previous configuration`);
   }
 
-  const contentHash = crypto.createHash(CONTENT_HASH_ALGORITHM).update(content).digest("hex");
+  const contentHash = hashOf(content);
 
   if (contentHash === state.configContentHashes[name]) {
     app.debug(`[${instanceId}] ${name} file unchanged, skipping`);
@@ -187,6 +192,8 @@ export function createDebouncedConfigHandler(opts: DebounceHandlerOpts): Debounc
       return false;
     }
   };
+
+  handleChange.uses = (content) => state.configContentHashes[name] === hashOf(content);
 
   return handleChange;
 }

@@ -10,6 +10,7 @@ jest.mock("ping-monitor", () =>
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { saveConfigFile } = require("../../lib/foundation/config-io");
 const createPlugin = require("../../lib/index");
 
 const KEY = "12345678901234567890123456789012";
@@ -292,6 +293,24 @@ describe("connection manager", () => {
       expect(bundle.state.deltaTimerTime).toBe(250);
 
       await expect(bundle.reloadRuntimeFile("other.json")).resolves.toBe(false);
+
+      // A save asks for what it has written. An editor can have written after it.
+      const contents = {
+        "delta_timer.json": [{ deltaTimer: 300 }, { deltaTimer: 250 }],
+        "sentence_filter.json": [{ excludedSentences: ["GSV"] }, { excludedSentences: [] }],
+        "subscription.json": [
+          { context: "*", subscribe: [{ path: "navigation.position" }] },
+          { context: "*", subscribe: [{ path: "*" }] }
+        ]
+      };
+      for (const [name, [saved, edited]] of Object.entries(contents)) {
+        const file = path.join(bundle.state.runtimeDir, name);
+        await saveConfigFile(file, saved);
+        await expect(bundle.reloadRuntimeFile(name, saved)).resolves.toBe(true);
+        fs.writeFileSync(file, JSON.stringify(edited));
+        await expect(bundle.reloadRuntimeFile(name, saved)).resolves.toBe(false);
+      }
+      expect(bundle.state.deltaTimerTime).toBe(250);
 
       // A stop while the files are read leaves them unused.
       fs.writeFileSync(bundle.state.deltaTimerFile, JSON.stringify({ deltaTimer: 500 }));

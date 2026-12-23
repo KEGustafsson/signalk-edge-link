@@ -72,7 +72,7 @@ async function storedTag(filePath: string): Promise<string | null> {
  * Store a runtime file for a POST route and apply it to the running connection.
  *
  * With an `If-Match` header the file must still hold the version the caller
- * read. Without it the caller replaces whatever is there, and always a broken file.
+ * read, unless it is broken. Without it the caller replaces whatever is there.
  */
 export async function writeRuntimeConfigFile(
   { saveConfigFile }: RouteContext,
@@ -92,10 +92,7 @@ export async function writeRuntimeConfigFile(
     // also with other settings. Then it has another state. The bundle is new each time.
     if (lookUp()?.state !== bundle.state) return { problem: "gone" };
     if (!(await saveConfigFile(filePath, req.body))) return { problem: "failed" };
-    const applied = await applySavedRuntimeFile(bundle, name);
-    // The connection has read what an editor wrote meanwhile, if one did.
-    const stored = await storedTag(filePath).catch(() => null);
-    return { applied: applied && stored === fileTag(filePath, req.body) };
+    return { applied: await applySavedRuntimeFile(bundle, name, req.body) };
   };
   const previous = pendingWrites.get(filePath) ?? Promise.resolve();
   const current = previous.then(write, write);
@@ -129,16 +126,20 @@ export function sendWriteProblem(res: RouteResponse, problem: WriteProblem): voi
 /**
  * Apply a just-saved runtime file to the running connection instead of waiting
  * for the file watcher, which can lag after an atomic rename. Returns false
- * when the connection did not confirm the file was applied (load failed,
- * subscription waiting for a retry, connection not running); the file stays
- * saved either way.
+ * when the connection did not confirm that it uses this content (load failed,
+ * subscription waiting for a retry, connection not running, or it has read what
+ * somebody else wrote meanwhile); the file stays saved either way.
  */
-async function applySavedRuntimeFile(bundle: InstanceBundle, filename: string): Promise<boolean> {
+async function applySavedRuntimeFile(
+  bundle: InstanceBundle,
+  filename: string,
+  content: unknown
+): Promise<boolean> {
   if (typeof bundle.reloadRuntimeFile !== "function") {
     return false;
   }
   try {
-    return await bundle.reloadRuntimeFile(filename);
+    return await bundle.reloadRuntimeFile(filename, content);
   } catch {
     return false;
   }

@@ -68,7 +68,8 @@ export function createConnectionManager({
     name: inst.getName(),
     state: inst.getState(),
     metricsApi: inst.getMetricsApi(),
-    reloadRuntimeFile: (filename: string) => inst.reloadRuntimeFile(filename)
+    reloadRuntimeFile: (filename: string, content?: unknown) =>
+      inst.reloadRuntimeFile(filename, content)
   });
 
   // ── Registry ──────────────────────────────────────────────────────────────

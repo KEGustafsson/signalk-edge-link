@@ -76,6 +76,9 @@ export async function loadConfigFile(filePath: string, logger?: Logger): Promise
   return result.status === "ok" ? result.data : null;
 }
 
+/** What a file holds once `saveConfigFile` has written these data to it. */
+export const configText = (data: unknown): string => JSON.stringify(data, null, 2);
+
 /**
  * Saves configuration data to a JSON file.
  * @param filePath - Full path to the config file
@@ -101,7 +104,7 @@ export async function saveConfigFile(
 
   try {
     fileHandle = await fs.open(tempPath, "w");
-    await fileHandle.writeFile(JSON.stringify(data, null, 2), "utf-8");
+    await fileHandle.writeFile(configText(data), "utf-8");
     await fileHandle.sync();
     await fileHandle.close();
     fileHandle = undefined;
