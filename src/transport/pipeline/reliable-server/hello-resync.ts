@@ -17,7 +17,7 @@
  * @module transport/pipeline/reliable-server/hello-resync
  */
 
-import type { ServerContext, ClientSession } from "./context";
+import type { ClientSession, ReplayGuard, ServerContext } from "./context";
 import type { HelloOrder } from "./fleet-replay";
 
 /** Drop a session's expected sequence and packet-loss window. */
@@ -57,12 +57,12 @@ export function resetSessionBaselines(session: ClientSession, nextSequence?: num
 
 /**
  * Whether a HELLO is outdated: a copy of one that this `address:port` sent, or
- * one that was overtaken on the way. Neither its epoch nor its timestamp is then
- * higher than all before it, and it does not show who is there now.
+ * one that was overtaken on the way. It then does not show who is there now.
  *
- * A restarted client has a higher epoch, also when its clock was set back.
- * Another client at the same address can have a lower one, but sends later. A
- * HELLO with neither, from a client before 2.8, cannot be judged and passes.
+ * A higher epoch than before is a restart, also when the clock was set back. In
+ * the run with the highest epoch the timestamps rise. Another client at the same
+ * address can have a lower epoch, but sends later than all before it. A HELLO
+ * with neither, from a client before 2.8, cannot be judged and passes.
  */
 export function isOldHello(
   ctx: ServerContext,
@@ -70,6 +70,13 @@ export function isOldHello(
   { epoch, ts }: HelloOrder
 ): boolean {
   const guard = ctx.replayGuards.get(peerKey);
-  if (!guard || (!epoch && !ts)) return false;
-  return epoch <= guard.epoch && ts <= guard.helloTs;
+  if (!guard || (!epoch && !ts) || epoch > guard.epoch) return false;
+  return ts <= (epoch === guard.epoch ? guard.epochHelloTs : guard.helloTs);
+}
+
+/** Remember when an accepted HELLO was sent. Call it before the HELLO raises the guard's epoch. */
+export function noteHelloOrder(guard: ReplayGuard, { epoch, ts }: HelloOrder): void {
+  if (epoch > guard.epoch) guard.epochHelloTs = ts;
+  else if (epoch === guard.epoch) guard.epochHelloTs = Math.max(guard.epochHelloTs, ts);
+  guard.helloTs = Math.max(guard.helloTs, ts);
 }

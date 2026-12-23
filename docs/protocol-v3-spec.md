@@ -219,26 +219,29 @@ sends one when the server acknowledges DATA after 5 seconds or more without an a
 the server may have a new session for it by then, or see a new address. That one
 is repeated once, after 30 seconds.
 
-A HELLO is outdated when neither its `epoch` nor its `timestamp` is higher than
-in every HELLO that the server has accepted from the same address and port, as in
-a copy of an accepted one. A HELLO that carries neither (from a client before
-2.8.0) cannot be judged and is never outdated. The server ignores an outdated
+The server compares a HELLO with those it has accepted from the same address and
+port. With a higher `epoch` than all of them it is current, whatever its
+`timestamp`: the client restarted. With the highest `epoch` so far it is current
+when its `timestamp` is higher than in every HELLO of that `epoch`; with a lower
+one, when its `timestamp` is higher than in every HELLO. Any other is outdated, as
+is a copy of an accepted one. A HELLO with neither field (from a client before
+2.8.0) cannot be judged and counts as current. The server ignores an outdated
 HELLO, except in a session that DATA created and that no current HELLO has named:
-there it still tells who the client is, until another HELLO does. It never counts
-as contact, and its `resync` is not honoured. The exception lets in a client
-before 4.4.0 whose clock was set back.
+there it still tells who the client is, until another HELLO does. This lets in a
+client before 4.4.0 whose clock was set back. An outdated HELLO never counts as
+contact.
 
 Optional `"resync": true`: sent by a bonded client after a failover or
 failback, on the new link, until the server answers there. The session behind
 that link may still expect a sequence from before the last switch, while the
-packets since then went over the other link. The server honours the field
-unless the HELLO is outdated (above), so a copied one has no effect. It then
-drops the session's expected sequence, its loss window and its value-dedup
-cache, and re-arms its full-status requests; the next DATA starts a new baseline. The per-peer replay window for DATA is
-not reset. A HELLO with a strictly higher `epoch` (a restarted client) drops
-the same session state whether or not it carries `resync`, since the new
-process has no dedup baseline either. A server built before this field
-ignores it.
+packets since then went over the other link. The server honours the field on a
+current HELLO (above) that carries a `timestamp`, so a copied one has no effect.
+It then drops the session's expected sequence, its loss window and its
+value-dedup cache, and re-arms its full-status requests; the next DATA starts a
+new baseline. The per-peer replay window for DATA is not reset. A HELLO with a
+strictly higher `epoch` (a restarted client) drops the same session state whether
+or not it carries `resync`, since the new process has no dedup baseline either. A
+server built before this field ignores it.
 
 ### METADATA Packet (0x06)
 

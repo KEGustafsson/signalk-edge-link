@@ -153,8 +153,10 @@ export interface ReplayGuard {
    * rejected as a rotated-port replay and silently dropped.
    */
   handshaked: boolean;
-  /** The latest timestamp of a HELLO from here. With `epoch` it tells an outdated one. */
+  /** The latest timestamp of all HELLOs from here (see isOldHello). */
   helloTs: number;
+  /** The latest timestamp of those that carried `epoch`. */
+  epochHelloTs: number;
   /**
    * This guard had accepted DATA before any peer at its address handshaked.
    * The unhandshaked-port rule does not apply to it: it belongs to a client
@@ -287,7 +289,8 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
     metaWindow: new ReplayWindow(),
     lastSeen: now,
     handshaked: false,
-    helloTs: 0
+    helloTs: 0,
+    epochHelloTs: 0
   };
   replayGuards.set(peerKey, guard);
   return guard;

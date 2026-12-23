@@ -35,7 +35,7 @@ import {
   preAuthRateLimited,
   verifyHbProbe
 } from "./context";
-import { isOldHello, resetSessionBaselines } from "./hello-resync";
+import { isOldHello, noteHelloOrder, resetSessionBaselines } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -264,10 +264,10 @@ function applyHello(
   const guard = getReplayGuard(ctx, peerKey);
   const previousEpoch = guard.epoch;
   applyHelloIdentity(session, info);
-  identifySender(ctx, session, { vessel, epoch: order.epoch });
+  identifySender(ctx, session, { vessel, epoch: order.epoch }, isOld);
   if (!isOld) {
     session.isNameCurrent = true;
-    guard.helloTs = Math.max(guard.helloTs, order.ts);
+    noteHelloOrder(guard, order);
     noteHeard(ctx, session);
   }
   // Mark the handshake first and unconditionally — a pre-H3 peer sends no

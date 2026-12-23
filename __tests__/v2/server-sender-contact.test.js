@@ -45,11 +45,25 @@ const helloPacket = (name, vessel, more) =>
   });
 const hello = (rinfo, ...sender) =>
   pipeline.receivePacket(helloPacket(...sender), SECRET_KEY, rinfo);
-const dataPacket = () =>
-  client.buildDataPacket(encryptBinary(brotliCompressSync(Buffer.from("[]")), SECRET_KEY), {
-    compressed: true,
-    encrypted: true
-  });
+const dataPacket = (deltas = []) =>
+  client.buildDataPacket(
+    encryptBinary(brotliCompressSync(Buffer.from(JSON.stringify(deltas))), SECRET_KEY),
+    { compressed: true, encrypted: true }
+  );
+/** The packet in which a client reports its round-trip time. */
+const reportPacket = (rtt) =>
+  dataPacket([
+    {
+      context: "vessels.self",
+      updates: [
+        {
+          source: { label: "signalk-edge-link-client-telemetry", type: "plugin" },
+          timestamp: new Date().toISOString(),
+          values: [{ path: "networking.edgeLink.rtt", value: rtt }]
+        }
+      ]
+    }
+  ]);
 const heartbeat = (rinfo) =>
   pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, rinfo);
 const peers = () => listLinkPeers({ pipelineServer: pipeline });
@@ -358,10 +372,22 @@ describe("a HELLO that is not the newest of its client", () => {
 
   test("a restarted client whose clock was set back is not outdated", async () => {
     const early = helloPacket("home", aurora, { epoch: 2 });
-    await hello(alpha, "home", aurora, { epoch: 1 });
+    const next = helloPacket("home", aurora, { epoch: 2 });
+    const before = helloPacket("home", aurora, { epoch: 1 });
+    await pipeline.receivePacket(before, SECRET_KEY, alpha);
     wait(MINUTE);
     await pipeline.receivePacket(early, SECRET_KEY, alpha);
     expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
+    // Nor are its next ones, while its clock is still behind.
+    wait(MINUTE);
+    await pipeline.receivePacket(next, SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
+    // Copies are.
+    wait(MINUTE);
+    await pipeline.receivePacket(early, SECRET_KEY, alpha);
+    await pipeline.receivePacket(next, SECRET_KEY, alpha);
+    await pipeline.receivePacket(before, SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
   });
 
   test("a name taken from an outdated one can be corrected by any other", async () => {
@@ -382,6 +408,28 @@ describe("a HELLO that is not the newest of its client", () => {
     await hello(alpha, "boat");
     await pipeline.receivePacket(copy, SECRET_KEY, alpha);
     expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }, left]);
+  });
+
+  test("an outdated one discards nothing", async () => {
+    const copy = helloPacket("previous", borealis, { epoch: 1 });
+    const own = helloPacket("boat");
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    await hello(alpha, "boat");
+    wait(6 * MINUTE);
+    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
+    await pipeline.receivePacket(own, SECRET_KEY, alpha);
+    await pipeline.receivePacket(reportPacket(40), SECRET_KEY, alpha);
+    const reading = [metrics.rtt, pipeline.getMetrics().telemetryOwner];
+    expect(reading).toEqual([40, "10.0.0.1:1000"]);
+    // Data that is being read when the copy arrives is kept too.
+    const accepted = metrics.dataPacketsReceived;
+    const data = pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    await data;
+    expect(metrics.dataPacketsReceived).toBe(accepted + 1);
+    expect([metrics.rtt, pipeline.getMetrics().telemetryOwner]).toEqual(reading);
+    await pipeline.receivePacket(own, SECRET_KEY, alpha);
+    expect(peers()[0]).toEqual({ name: "boat", lastSeenMs: 0, rtt: 40 });
   });
 
   test("a boat named only by an outdated one was not heard", async () => {

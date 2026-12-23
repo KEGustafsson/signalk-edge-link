@@ -55,17 +55,25 @@ function isSameClient(known: SenderId | null, sender: SenderId): known is Sender
   return known.epoch === sender.epoch && (sender.epoch > 0 || known.name === sender.name);
 }
 
-/** Take over from a HELLO who sends from this session's address now. */
+/**
+ * Take over from a HELLO who sends from this session's address. An outdated one
+ * can correct a name, but does not show that someone else sends now.
+ */
 export function identifySender(
   ctx: ServerContext,
   session: ClientSession,
-  { vessel, epoch }: Pick<SenderId, "vessel" | "epoch">
+  { vessel, epoch }: Pick<SenderId, "vessel" | "epoch">,
+  isOld: boolean
 ): void {
   const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
   const sender: SenderId = { name: name && address ? name : null, vessel, epoch };
   const known = session.sender;
   if (isSameClient(known, sender)) {
     Object.assign(known, sender, { vessel: vessel ?? known.vessel });
+    return;
+  }
+  if (known && isOld) {
+    Object.assign(known, sender);
     return;
   }
   rememberDeparted(ctx, session);
