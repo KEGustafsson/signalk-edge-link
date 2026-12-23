@@ -17,8 +17,9 @@
  * @module transport/pipeline/reliable-server/hello-resync
  */
 
-import type { ClientSession, ReplayGuard, ServerContext } from "./context";
-import type { HelloOrder } from "./fleet-replay";
+import { getReplayGuard } from "./context";
+import type { ServerContext, ClientSession } from "./context";
+import { helloNewer, helloOrder } from "./fleet-replay";
 
 /** Drop a session's expected sequence and packet-loss window. */
 export function resetSessionSequence(session: ClientSession): void {
@@ -56,27 +57,24 @@ export function resetSessionBaselines(session: ClientSession, nextSequence?: num
 }
 
 /**
- * Whether a HELLO is outdated: a copy of one that this `address:port` sent, or
- * one that was overtaken on the way. It then does not show who is there now.
- *
- * A higher epoch than before is a restart, also when the clock was set back. In
- * the run with the highest epoch the timestamps rise. Another client at the same
- * address can have a lower epoch, but sends later than all before it. A HELLO
- * with neither, from a client before 2.8, cannot be judged and passes.
+ * Record this HELLO's order for the peer and report whether it is a resync
+ * request to honour: `resync: true` on a HELLO strictly newer, by epoch and
+ * then timestamp, than every earlier HELLO from this `address:port`. A copied
+ * or reordered HELLO is not newer, so replaying a captured resync HELLO does
+ * nothing. The client's HELLO timestamps strictly increase, so each retry of
+ * a resync HELLO is honoured, matching the client, which resets its own
+ * baselines on every retry.
  */
-export function isOldHello(
+export function takeHelloResync(
   ctx: ServerContext,
   peerKey: string,
-  { epoch, ts }: HelloOrder
+  info: Record<string, unknown>
 ): boolean {
-  const guard = ctx.replayGuards.get(peerKey);
-  if (!guard || (!epoch && !ts) || epoch > guard.epoch) return false;
-  return ts <= (epoch === guard.epoch ? guard.epochHelloTs : guard.helloTs);
-}
-
-/** Remember when an accepted HELLO was sent. Call it before the HELLO raises the guard's epoch. */
-export function noteHelloOrder(guard: ReplayGuard, { epoch, ts }: HelloOrder): void {
-  if (epoch > guard.epoch) guard.epochHelloTs = ts;
-  else if (epoch === guard.epoch) guard.epochHelloTs = Math.max(guard.epochHelloTs, ts);
-  guard.helloTs = Math.max(guard.helloTs, ts);
+  const guard = getReplayGuard(ctx, peerKey);
+  const order = helloOrder(info);
+  if (!helloNewer(order, guard.lastHello)) {
+    return false;
+  }
+  guard.lastHello = order;
+  return info.resync === true;
 }

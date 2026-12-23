@@ -45,25 +45,11 @@ const helloPacket = (name, vessel, more) =>
   });
 const hello = (rinfo, ...sender) =>
   pipeline.receivePacket(helloPacket(...sender), SECRET_KEY, rinfo);
-const dataPacket = (deltas = []) =>
-  client.buildDataPacket(
-    encryptBinary(brotliCompressSync(Buffer.from(JSON.stringify(deltas))), SECRET_KEY),
-    { compressed: true, encrypted: true }
-  );
-/** The packet in which a client reports its round-trip time. */
-const reportPacket = (rtt) =>
-  dataPacket([
-    {
-      context: "vessels.self",
-      updates: [
-        {
-          source: { label: "signalk-edge-link-client-telemetry", type: "plugin" },
-          timestamp: new Date().toISOString(),
-          values: [{ path: "networking.edgeLink.rtt", value: rtt }]
-        }
-      ]
-    }
-  ]);
+const dataPacket = () =>
+  client.buildDataPacket(encryptBinary(brotliCompressSync(Buffer.from("[]")), SECRET_KEY), {
+    compressed: true,
+    encrypted: true
+  });
 const heartbeat = (rinfo) =>
   pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, rinfo);
 const peers = () => listLinkPeers({ pipelineServer: pipeline });
@@ -220,10 +206,6 @@ describe("a boat that says which one it is", () => {
       { name: "Aurora", lastSeenMs: MINUTE }
     ];
     expect(peers()).toEqual(both);
-    // Copies of either say nothing about who is there now.
-    await pipeline.receivePacket(first, SECRET_KEY, alpha);
-    await pipeline.receivePacket(second, SECRET_KEY, alpha);
-    expect(peers()).toEqual(both);
     wait(MINUTE);
     await hello(alpha, "home", aurora, { epoch: 7 });
     expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
@@ -284,193 +266,26 @@ test("a client that does not say which boat it is on is listed while it is conne
   expect(peers()).toEqual([]);
 });
 
-describe("a HELLO that is not the newest of its client", () => {
-  const contact = () => [peers(), metrics.lastHeardAt];
+test("a late HELLO from before a client knew its vessel does not rename it", async () => {
+  const run = { epoch: 7 };
+  const late = helloPacket("home", null, run);
+  await hello(alpha, "home", aurora, run);
+  await pipeline.receivePacket(late, SECRET_KEY, alpha);
+  expect(names()).toEqual(["Aurora"]);
+});
 
-  test.each([
-    ["earlier in the same run", ["home", aurora, { epoch: 2 }]],
-    ["before a restart", ["home", aurora, { epoch: 1 }]],
-    ["another boat that was there before", ["other", borealis, { epoch: 3 }]]
-  ])("changes nothing when it is from %s", async (_, sender) => {
-    const old = helloPacket(...sender);
-    await pipeline.receivePacket(old, SECRET_KEY, alpha);
-    wait(MINUTE);
-    await hello(alpha, "home", aurora, { epoch: 2 });
-    wait(MINUTE);
-    const before = contact();
-    await pipeline.receivePacket(old, SECRET_KEY, alpha);
-    expect(contact()).toEqual(before);
-    expect(peers()[0]).toEqual({ name: "Aurora", lastSeenMs: MINUTE });
-    expect(pipeline.getMetrics().sessions).toMatchObject([
-      { clientId: "home", instanceId: "home@10.0.0.1:1000" }
-    ]);
-  });
-
-  /** A HELLO without an epoch and a timestamp, as no client of ours sends. */
-  const bare = (name) => {
-    const packets = builder();
-    jest
-      .spyOn(JSON, "stringify")
-      .mockReturnValueOnce(`{"clientId":"${name}","instanceId":"${name}"}`);
-    return packets.buildHelloPacket({ clientId: name });
-  };
-
-  test("is accepted when it has neither an epoch nor a timestamp to judge by", async () => {
-    for (const name of ["boat", "boat"]) {
-      wait(6 * MINUTE);
-      await pipeline.receivePacket(bare(name), SECRET_KEY, alpha);
-      expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
-    }
-  });
-
-  test("one that cannot be judged does not let an older one in", async () => {
-    const old = helloPacket("boat");
-    await pipeline.receivePacket(old, SECRET_KEY, alpha);
-    await hello(alpha, "boat");
-    await pipeline.receivePacket(bare("boat"), SECRET_KEY, alpha);
-    wait(MINUTE);
-    await pipeline.receivePacket(old, SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: "boat", lastSeenMs: MINUTE }]);
-  });
-
-  test.each([["the first"], ["a later"]])(
-    "%s one from before the client knew its vessel is outdated too",
-    async (which) => {
-      const run = { epoch: 7 };
-      if (which === "a later") {
-        await hello(alpha, "home", null, run);
-      }
-      const late = helloPacket("home", null, run);
-      await hello(alpha, "home", aurora, run);
-      wait(MINUTE);
-      await pipeline.receivePacket(late, SECRET_KEY, alpha);
-      expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
-    }
-  );
-
-  test("a boat that does not know its vessel yet can have the lower epoch", async () => {
-    await hello(alpha, "home", aurora, { epoch: 2000 });
-    wait(MINUTE);
-    await hello(alpha, "home", null, { epoch: 1000 });
-    expect(peers()).toEqual([
-      { name: "home", lastSeenMs: 0 },
-      { name: "Aurora", lastSeenMs: MINUTE }
-    ]);
-  });
-
-  test("a copy stays outdated, however many clients were there since", async () => {
-    const copy = helloPacket("home", aurora, { epoch: 100 });
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    for (let i = 1; i <= 20; i++) {
-      await hello(alpha, `other-${i}`, null, { epoch: i });
-    }
-    wait(MINUTE);
-    const before = contact();
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    expect(contact()).toEqual(before);
-  });
-
-  test("a restarted client whose clock was set back is not outdated", async () => {
-    const early = helloPacket("home", aurora, { epoch: 2 });
-    const next = helloPacket("home", aurora, { epoch: 2 });
-    const before = helloPacket("home", aurora, { epoch: 1 });
-    await pipeline.receivePacket(before, SECRET_KEY, alpha);
-    wait(MINUTE);
-    await pipeline.receivePacket(early, SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
-    // Nor are its next ones, while its clock is still behind.
-    wait(MINUTE);
-    await pipeline.receivePacket(next, SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
-    // Copies are.
-    wait(MINUTE);
-    await pipeline.receivePacket(early, SECRET_KEY, alpha);
-    await pipeline.receivePacket(next, SECRET_KEY, alpha);
-    await pipeline.receivePacket(before, SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
-  });
-
-  test("a name taken from an outdated one can be corrected by any other", async () => {
-    const copy = helloPacket("previous", borealis, { epoch: 1 });
-    const own = helloPacket("boat");
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    await hello(alpha, "boat");
-    wait(6 * MINUTE);
-    const left = peers().find((peer) => peer.name === "Borealis");
-    // The boat returns with its clock set back, and its data comes first.
-    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    expect(names()).toEqual(["Borealis"]);
-    await pipeline.receivePacket(own, SECRET_KEY, alpha);
-    // The other boat did not call in the meantime.
-    expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }, left]);
-    // A current one is final.
-    await hello(alpha, "boat");
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }, left]);
-  });
-
-  test("an outdated one discards nothing", async () => {
-    const copy = helloPacket("previous", borealis, { epoch: 1 });
-    const own = helloPacket("boat");
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    await hello(alpha, "boat");
-    wait(6 * MINUTE);
-    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
-    await pipeline.receivePacket(own, SECRET_KEY, alpha);
-    await pipeline.receivePacket(reportPacket(40), SECRET_KEY, alpha);
-    const reading = [metrics.rtt, pipeline.getMetrics().telemetryOwner];
-    expect(reading).toEqual([40, "10.0.0.1:1000"]);
-    // Data that is being read when the copy arrives is kept too.
-    const accepted = metrics.dataPacketsReceived;
-    const data = pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    await data;
-    expect(metrics.dataPacketsReceived).toBe(accepted + 1);
-    expect([metrics.rtt, pipeline.getMetrics().telemetryOwner]).toEqual(reading);
-    await pipeline.receivePacket(own, SECRET_KEY, alpha);
-    expect(peers()[0]).toEqual({ name: "boat", lastSeenMs: 0, rtt: 40 });
-  });
-
-  test("a boat named only by an outdated one was not heard", async () => {
-    const copy = helloPacket("home", aurora, { epoch: 1 });
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    wait(6 * MINUTE);
-    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
-    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
-    wait(6 * MINUTE);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 12 * MINUTE }]);
-  });
-
-  // Clients before 4.4 use their clock as it is, also after it was set back.
-  test("still names the client of a session that only DATA has created", async () => {
-    const old = helloPacket("boat");
-    await hello(alpha, "boat");
-    wait(6 * MINUTE);
-    expect(pipeline.getMetrics().sessions).toEqual([]);
-    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: null, lastSeenMs: 0 }]);
-    wait(MINUTE);
-    send.mockClear();
-    await pipeline.receivePacket(old, SECRET_KEY, alpha);
-    // It says who is there, but not that they are there now.
-    expect(peers()).toEqual([{ name: "boat", lastSeenMs: MINUTE }]);
-    expect(send).toHaveBeenCalledTimes(1);
-    send.mockClear();
-    await pipeline.receivePacket(old, SECRET_KEY, alpha);
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  test("does not bring back a client whose session has ended", async () => {
-    const packet = helloPacket("home", aurora, { epoch: 1 });
-    await pipeline.receivePacket(packet, SECRET_KEY, alpha);
-    wait(6 * MINUTE);
-    send.mockClear();
-    await pipeline.receivePacket(packet, SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 6 * MINUTE }]);
-    expect(pipeline.getMetrics().sessions).toEqual([]);
-    expect(send).not.toHaveBeenCalled();
-  });
+// Clients before 4.4 use their clock as it is.
+test("a returning client is named at once, also with its clock set back", async () => {
+  const early = helloPacket("boat");
+  await hello(alpha, "boat");
+  wait(6 * MINUTE);
+  await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
+  expect(peers()).toEqual([{ name: null, lastSeenMs: 0 }]);
+  send.mockClear();
+  await pipeline.receivePacket(early, SECRET_KEY, alpha);
+  expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
+  // The server asks it for its metadata.
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 test("data counts as contact, a repeated packet does not", async () => {

@@ -264,12 +264,21 @@ describe("when another client gets the address", () => {
     clock.mockRestore();
   });
 
-  test("a client that renames itself while it runs keeps its readings", async () => {
+  test("a client that learns its vessel while it runs keeps its readings", async () => {
     await hello("alpha", 1);
     const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
-    await hello("alpha-renamed", 1);
+    const vessel = encodeSenderIdentity("vessels.urn:mrn:imo:mmsi:230000011", "Aurora", SECRET_KEY);
+    await hello("alpha", 1, { vessel });
     await late;
-    expect(reported()).toMatchObject([{ name: "alpha-renamed", remoteTelemetry: { rtt: 42 } }]);
+    expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { rtt: 42 } }]);
     expect(metrics.rtt).toBe(42);
+  });
+
+  test("another client with the same epoch does not inherit the readings", async () => {
+    await hello("alpha", 1);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("bravo", 1);
+    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+    expect(metrics.rtt).toBeUndefined();
   });
 });

@@ -34,11 +34,10 @@ const displayName = (sender: SenderId | null): string | null =>
 /** Keep which vessel left and when, so the operator can still see it once the session is gone. */
 export function rememberDeparted(
   { departedVessels }: ServerContext,
-  { sender, heardAt, isNameCurrent }: ClientSession
+  { sender, heardAt }: ClientSession
 ): void {
   const context = sender?.vessel?.context;
-  // An outdated HELLO can name a vessel other than the one that was heard.
-  if (!context || heardAt === null || !isNameCurrent) return;
+  if (!context || heardAt === null) return;
   if ((departedVessels.get(context)?.heardAt ?? -Infinity) > heardAt) return;
   // Set anew, so that the first entry is the one that left longest ago.
   departedVessels.delete(context);
@@ -48,32 +47,27 @@ export function rememberDeparted(
   }
 }
 
-/** Whether the sender that a HELLO names is the one known at its address. */
+/**
+ * Whether the sender that a HELLO names is the one known at its address. One that
+ * did not know its vessel yet is recognised by its connection and run.
+ */
 function isSameClient(known: SenderId | null, sender: SenderId): known is SenderId {
   if (!known) return false;
   if (known.vessel && sender.vessel) return known.vessel.context === sender.vessel.context;
-  return known.epoch === sender.epoch && (sender.epoch > 0 || known.name === sender.name);
+  return known.name === sender.name && known.epoch === sender.epoch;
 }
 
-/**
- * Take over from a HELLO who sends from this session's address. An outdated one
- * can correct a name, but does not show that someone else sends now.
- */
+/** Take over from a HELLO who sends from this session's address now. */
 export function identifySender(
   ctx: ServerContext,
   session: ClientSession,
-  { vessel, epoch }: Pick<SenderId, "vessel" | "epoch">,
-  isOld: boolean
+  { vessel, epoch }: Pick<SenderId, "vessel" | "epoch">
 ): void {
   const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
   const sender: SenderId = { name: name && address ? name : null, vessel, epoch };
   const known = session.sender;
   if (isSameClient(known, sender)) {
     Object.assign(known, sender, { vessel: vessel ?? known.vessel });
-    return;
-  }
-  if (known && isOld) {
-    Object.assign(known, sender);
     return;
   }
   rememberDeparted(ctx, session);

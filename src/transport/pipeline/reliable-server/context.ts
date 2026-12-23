@@ -23,7 +23,6 @@ import type { ValueDedupState } from "../../../codec/value-dedup";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/types";
 import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
-import type { HelloOrder } from "./fleet-replay";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -56,13 +55,11 @@ export interface ClientSession {
   lastPacketTime: number;
   /**
    * performance.now() of the last packet that shows its sender is there: a
-   * heartbeat, new data or a new HELLO. Null before the first one.
+   * HELLO, a heartbeat or new data. Null before the first one.
    */
   heardAt: number | null;
   /** Null until its HELLO names it, then the same object until another client takes over. */
   sender: SenderId | null;
-  /** The HELLO that named it was not outdated. Until then any other one can name it anew. */
-  isNameCurrent: boolean;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -153,10 +150,12 @@ export interface ReplayGuard {
    * rejected as a rotated-port replay and silently dropped.
    */
   handshaked: boolean;
-  /** The latest timestamp of all HELLOs from here (see isOldHello). */
-  helloTs: number;
-  /** The latest timestamp of those that carried `epoch`. */
-  epochHelloTs: number;
+  /**
+   * Order (epoch, then timestamp) of the newest HELLO seen from this peer.
+   * A HELLO `resync` request is honoured only on a HELLO newer than this, so
+   * a replayed one does nothing (hello-resync.ts).
+   */
+  lastHello: { epoch: number; ts: number };
   /**
    * This guard had accepted DATA before any peer at its address handshaked.
    * The unhandshaked-port rule does not apply to it: it belongs to a client
@@ -289,8 +288,7 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
     metaWindow: new ReplayWindow(),
     lastSeen: now,
     handshaked: false,
-    helloTs: 0,
-    epochHelloTs: 0
+    lastHello: { epoch: 0, ts: 0 }
   };
   replayGuards.set(peerKey, guard);
   return guard;
