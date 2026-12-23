@@ -219,6 +219,11 @@ sends one when the server acknowledges DATA after 5 seconds or more without an a
 the server may have a new session for it by then, or see a new address. That one
 is repeated once, after 30 seconds.
 
+Every authenticated HELLO counts as contact and names the client at its address
+and port, whether or not it is newer than earlier ones. Only `epoch`, `resync`
+and `fleet` depend on the order. The [security guide](security.md#advanced-v3-control-plane-authentication)
+says what a replay can do.
+
 Optional `"resync": true`: sent by a bonded client after a failover or
 failback, on the new link, until the server answers there. The session behind
 that link may still expect a sequence from before the last switch, while the

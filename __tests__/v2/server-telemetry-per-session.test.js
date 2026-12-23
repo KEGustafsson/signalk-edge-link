@@ -7,7 +7,7 @@
 
 const zlib = require("zlib");
 const { promisify } = require("util");
-const { PacketBuilder } = require("../../lib/packet");
+const { PacketBuilder, PacketType } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
 const { encodeSenderIdentity } = require("../../lib/codec/sender-identity");
 const createMetrics = require("../../lib/metrics");
@@ -153,6 +153,7 @@ describe("when another client gets the address", () => {
   let metrics;
   let pipeline;
   let client;
+  let sent;
 
   const hello = (name, epoch, more = {}, from = rinfo) =>
     pipeline.receivePacket(
@@ -186,11 +187,17 @@ describe("when another client gets the address", () => {
         udpPort: 12345,
         protocolVersion: 3,
         authenticatedHeaders: false,
-        reliability: {}
+        reliability: { nakTimeout: 10 }
       },
-      socketUdp: { send: (b, p, a, cb) => cb && cb(null) },
+      socketUdp: {
+        send: (packet, _port, _address, done) => {
+          sent.push(packet);
+          done?.(null);
+        }
+      },
       instanceId: null
     };
+    sent = [];
     const metricsApi = createMetrics();
     metrics = metricsApi.metrics;
     pipeline = createPipeline(3, "server", app, state, metricsApi);
@@ -277,8 +284,23 @@ describe("when another client gets the address", () => {
   test("another client with the same epoch does not inherit the readings", async () => {
     await hello("alpha", 1);
     await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    // It has a packet sequence of its own.
+    client = new PacketBuilder({
+      protocolVersion: 3,
+      secretKey: SECRET_KEY,
+      initialSequence: 1_000_000
+    });
     await hello("bravo", 1);
     expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
     expect(metrics.rtt).toBeUndefined();
+
+    sent.length = 0;
+    for (const rtt of [900, 901]) {
+      await pipeline.receivePacket(telemetryPacket({ rtt }), SECRET_KEY, rinfo);
+      expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: { rtt } }]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent.filter((packet) => packet[3] === PacketType.NAK)).toEqual([]);
+    expect(metrics.duplicatePackets ?? 0).toBe(0);
   });
 });
