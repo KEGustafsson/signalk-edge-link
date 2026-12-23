@@ -37,11 +37,16 @@ export function fileTag(filePath: string, content: unknown): string {
   return `"${hash.slice(0, 22)}"`;
 }
 
-/** The last write of each file, so that a write checks what the one before it stored. */
+/**
+ * The last write of each file, so that a write checks what the one before it
+ * stored, and does not replace it before the connection has loaded it.
+ */
 const pendingWrites = new Map<string, Promise<unknown>>();
 
+type WriteProblem = "failed" | "changed";
+
 /**
- * Store a runtime file for a POST route.
+ * Store a runtime file for a POST route and apply it to the running connection.
  *
  * With an `If-Match` header the file must still hold the version the caller
  * read. Without it the caller replaces whatever is there.
@@ -49,16 +54,18 @@ const pendingWrites = new Map<string, Promise<unknown>>();
 export async function writeRuntimeConfigFile(
   filePath: string,
   req: RouteRequest,
-  save: (filePath: string, data: unknown) => Promise<boolean>
-): Promise<"saved" | "failed" | "changed"> {
-  const write = async () => {
+  save: (filePath: string, data: unknown) => Promise<boolean>,
+  apply: () => Promise<boolean>
+): Promise<{ applied: boolean } | { problem: WriteProblem }> {
+  const write = async (): Promise<{ applied: boolean } | { problem: WriteProblem }> => {
     const expected = req.headers?.["if-match"];
     if (typeof expected === "string") {
       const current = fileTag(filePath, await readRuntimeConfigFile(filePath));
       // A compressing proxy marks the tag as weak.
-      if (expected.replace(/^W\//, "") !== current) return "changed";
+      if (expected.replace(/^W\//, "") !== current) return { problem: "changed" };
     }
-    return (await save(filePath, req.body)) ? "saved" : "failed";
+    if (!(await save(filePath, req.body))) return { problem: "failed" };
+    return { applied: await apply() };
   };
   const previous = pendingWrites.get(filePath) ?? Promise.resolve();
   const current = previous.then(write, write);
@@ -71,8 +78,8 @@ export async function writeRuntimeConfigFile(
 }
 
 /** Answer a runtime file write that did not happen. */
-export function sendWriteProblem(res: RouteResponse, result: "failed" | "changed"): void {
-  if (result === "changed") {
+export function sendWriteProblem(res: RouteResponse, problem: WriteProblem): void {
+  if (problem === "changed") {
     res.status(412).json({
       error:
         "This file was changed after you opened it. Reload the page to see what it holds now, then make your change again."

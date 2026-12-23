@@ -188,8 +188,7 @@ function processDelta(
   // Before dispatch: dispatch fans the delta out to the fleet synchronously.
   noteUplink(ctx, session, deltaMessage.context);
 
-  // Without a session it is dropped: it says nothing about the client there now.
-  ingestRemoteTelemetry(ctx, deltaMessage, hooks.senderReplaced ? null : session);
+  ingestRemoteTelemetry(ctx, deltaMessage, session);
   if (!Array.isArray(deltaMessage.updates) || deltaMessage.updates.length === 0) {
     return;
   }
@@ -207,20 +206,20 @@ function processDelta(
  * otherwise records the accepted packet's bookkeeping (counters, full-status
  * trigger, loss window) and returns true to continue with payload processing.
  */
-async function trackDataSequence(
+function trackDataSequence(
   ctx: ServerContext,
   session: ClientSession | null,
   parsed: ParsedPacket,
   secretKey: string,
   rinfo?: { address: string; port: number }
-): Promise<boolean> {
+): boolean {
   const { app, state, metrics } = ctx;
 
   const seqResult = session
     ? session.sequenceTracker.processSequence(parsed.sequence)
     : { duplicate: false, resynced: false, lateArrival: false, recovered: false };
 
-  if (await rejectAlreadySeenPacket(ctx, session, parsed, seqResult, rinfo)) {
+  if (rejectAlreadySeenPacket(ctx, session, parsed, seqResult, rinfo)) {
     return false;
   }
   if (session) {
@@ -360,8 +359,7 @@ function decodeAndDispatchPayload(
   session: ClientSession | null,
   packet: Buffer,
   parsed: ParsedPacket,
-  secretKey: string,
-  senderAtReceipt: ClientSession["sender"] | undefined
+  secretKey: string
 ): void {
   const { app } = ctx;
   const jsonContent = parsePayloadContent(ctx, decompressed, parsed);
@@ -382,8 +380,6 @@ function decodeAndDispatchPayload(
 
   const receivedBefore = ctx.metrics.deltasReceived;
   const hooks: DeltaReceiveHooks = {
-    // identifySender() replaces the object for another client only.
-    senderReplaced: senderAtReceipt !== undefined && session?.sender !== senderAtReceipt,
     onMissingBaseline: makeMissingBaselineHandler(ctx, session, secretKey),
     onUnknownSourceRef: makeUnknownSourceRefHandler(ctx, session, secretKey)
   };
@@ -420,19 +416,14 @@ function allocateDataSession(
   return session;
 }
 
-/** The peer's current replay-guard epoch (0 without a guard), read-only. */
-function peerEpoch(ctx: ServerContext, peerKey: string | null): number {
-  return peerKey ? (ctx.replayGuards.get(peerKey)?.epoch ?? 0) : 0;
-}
-
 /**
  * Decompress, capped at the parse limit: anything larger is refused anyway.
  * Null for an over-limit payload, which is still sequence-tracked (and so
  * ACKed) before being dropped.
  */
-async function decompressOrNull(decrypted: Buffer): Promise<Buffer | null> {
+function decompressOrNull(decrypted: Buffer): Buffer | null {
   try {
-    return await decompressForParse(decrypted);
+    return decompressForParse(decrypted);
   } catch (err: unknown) {
     if (err instanceof PayloadTooLargeError) {
       return null;
@@ -442,16 +433,17 @@ async function decompressOrNull(decrypted: Buffer): Promise<Buffer | null> {
 }
 
 /**
- * Handle a DATA (0x05) packet. Mirrors the original `receivePacket` DATA branch
- * exactly. Caller has already validated version / authenticatedHeaders.
+ * Handle a DATA (0x05) packet. Caller has already validated version /
+ * authenticatedHeaders. Nothing in here waits, so a HELLO that arrives after the
+ * packet cannot change whose data it is.
  */
-export async function handleDataPacket(
+export function handleDataPacket(
   ctx: ServerContext,
   packet: Buffer,
   parsed: ParsedPacket,
   secretKey: string,
   rinfo?: { address: string; port: number }
-): Promise<void> {
+): void {
   const { metrics, stretchAsciiKey, clientSessions } = ctx;
   const peerKey = rinfo ? `${rinfo.address}:${rinfo.port}` : null;
 
@@ -461,32 +453,17 @@ export async function handleDataPacket(
   if (udpPacketRateLimited(ctx, existingDataSession, rinfo, "DATA")) {
     return;
   }
-  const epochAtReceipt = peerEpoch(ctx, peerKey);
-  const senderAtReceipt = existingDataSession?.sender;
 
   // Decrypt (authenticates the payload via AES-GCM; throws on bad tag)
   const decrypted = decryptBinary(parsed.payload, secretKey, { stretchAsciiKey });
-  const decompressed = await decompressOrNull(decrypted);
-
-  // A HELLO raising this peer's epoch was handled while this packet was
-  // decompressing, so it belongs to the previous epoch. Processing it now
-  // would set the new epoch's replay window and tracker baseline from an
-  // unrelated sequence space.
-  if (peerEpoch(ctx, peerKey) !== epochAtReceipt) {
-    ctx.app.debug(
-      `v2 DATA seq=${parsed.sequence >>> 0} from ${peerKey} predates its epoch change; dropped`
-    );
-    return;
-  }
-
+  const decompressed = decompressOrNull(decrypted);
   if (decompressed) {
     metrics.bandwidth.bytesInRaw += decompressed.length;
   }
 
   // Replay gate before any session is allocated: allocating first could evict
   // another session at the per-address cap for a packet about to be refused.
-  const liveSession = peerKey ? (clientSessions.get(peerKey) ?? null) : null;
-  if (await rejectReplayedDataPacket(ctx, liveSession, parsed, rinfo)) {
+  if (rejectReplayedDataPacket(ctx, existingDataSession, parsed, rinfo)) {
     return;
   }
 
@@ -498,7 +475,7 @@ export async function handleDataPacket(
     return;
   }
 
-  if (!(await trackDataSequence(ctx, session, parsed, secretKey, rinfo))) {
+  if (!trackDataSequence(ctx, session, parsed, secretKey, rinfo)) {
     return;
   }
 
@@ -506,5 +483,5 @@ export async function handleDataPacket(
     reportPayloadTooLarge(ctx, `more than ${MAX_PARSE_PAYLOAD_SIZE}`);
     return;
   }
-  decodeAndDispatchPayload(ctx, decompressed, session, packet, parsed, secretKey, senderAtReceipt);
+  decodeAndDispatchPayload(ctx, decompressed, session, packet, parsed, secretKey);
 }

@@ -227,28 +227,41 @@ describe("when another client gets the address", () => {
     expect([metrics.rtt, metrics.jitter]).toEqual([900, undefined]);
   });
 
-  test("a report still being read when it starts a new epoch does not count for it", async () => {
-    await hello("alpha", 1);
-    const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
-    await hello("bravo", 2);
-    await late;
-    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
-    expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
-  });
-
   test.each([
-    ["the same", 1],
-    ["no", undefined]
-  ])("nor for another client with %s epoch, but its data does", async (_, epoch) => {
-    await hello("alpha", epoch);
+    ["a new", 1, 2],
+    ["the same", 1, 1],
+    ["no", undefined, undefined]
+  ])("nor a report that came just before it, with %s epoch", async (_, first, second) => {
+    await hello("alpha", first);
     const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
-    await hello("bravo", epoch);
+    await hello("bravo", second);
     await late;
     expect(metrics.dataPacketsReceived).toBe(1);
     expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
     expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
     await pipeline.receivePacket(telemetryPacket({ jitter: 7 }), SECRET_KEY, rinfo);
     expect(metrics.remoteNetworkQuality).toEqual({ jitter: 7, lastUpdate: expect.any(Number) });
+  });
+
+  test("nor one that came before the server knew anybody there", async () => {
+    const early = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("bravo");
+    await early;
+    expect(metrics.dataPacketsReceived).toBe(1);
+    expect(reported()).toMatchObject([{ name: "bravo" }]);
+    expect(reported()[0].remoteTelemetry?.rtt).toBeUndefined();
+  });
+
+  test("data that came just before another client got the address is no contact of it", async () => {
+    const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+    await hello("alpha");
+    const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    clock.mockReturnValue(2000);
+    await hello("bravo");
+    clock.mockReturnValue(3000);
+    await late;
+    expect(reported()).toMatchObject([{ name: "bravo", heardAt: 2000 }]);
+    clock.mockRestore();
   });
 
   // The HELLO can be a copy, sent by someone who does not have the key.
@@ -287,24 +300,55 @@ describe("when another client gets the address", () => {
     expect(reported()).toMatchObject([{ name: "alpha", remoteTelemetry: { rtt: 42 } }]);
   });
 
-  test("a boat's readings from its last address do not count for its new one", async () => {
+  test("a boat with a new address keeps its readings until it reports from there", async () => {
     const moved = { address: "10.0.0.7", port: 1000 };
     const aurora = {
       vessel: encodeSenderIdentity("vessels.urn:mrn:imo:mmsi:230000011", "Aurora", SECRET_KEY)
     };
     const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+    const at = Date.now();
+    const date = jest.spyOn(Date, "now").mockReturnValue(at);
     await hello("alpha", 1, aurora);
     await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.4 }), SECRET_KEY, rinfo);
     expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.4 } }]);
 
     clock.mockReturnValue(2000);
     await hello("alpha", 1, aurora, moved);
-    expect(reported()).toHaveLength(1);
-    expect(reported()[0].remoteTelemetry?.packetLoss).toBeUndefined();
+    expect(reported()).toMatchObject([{ heardAt: 2000, remoteTelemetry: { packetLoss: 0.4 } }]);
+    date.mockReturnValue(at + 1000);
     await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.1 }), SECRET_KEY, moved);
     expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.1 } }]);
     clock.mockRestore();
+    date.mockRestore();
   });
+
+  test.each([["before"], ["after"]])(
+    "a boat keeps its readings when another client on it, that came %s, only sends heartbeats",
+    async (when) => {
+      const other = { address: "10.0.0.7", port: 1000 };
+      const vessel = encodeSenderIdentity(
+        "vessels.urn:mrn:imo:mmsi:230000011",
+        "Aurora",
+        SECRET_KEY
+      );
+      const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+      const clients = [
+        ["alpha", 1, rinfo],
+        ["bravo", 2, other]
+      ];
+      for (const [name, epoch, at] of when === "after" ? clients : clients.reverse()) {
+        await hello(name, epoch, { vessel }, at);
+      }
+      await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.4 }), SECRET_KEY, rinfo);
+      clock.mockReturnValue(2000);
+      const heartbeat = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
+      await pipeline.receivePacket(heartbeat.buildHeartbeatPacket(), SECRET_KEY, other);
+      expect(reported()).toMatchObject([
+        { name: "Aurora", heardAt: 2000, remoteTelemetry: { packetLoss: 0.4 } }
+      ]);
+      clock.mockRestore();
+    }
+  );
 
   test("a boat that left one of two addresses keeps the readings from the other", async () => {
     const second = { address: "10.0.0.7", port: 1000 };

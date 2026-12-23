@@ -45,6 +45,9 @@ All notable changes to signalk-edge-link are documented here.
   could take up to 5 minutes to learn who it was, and dropped its link telemetry
   until then. The client now introduces itself again when the server
   acknowledges data after 5 seconds or more without an answer.
+- An older value could replace a newer one when a small packet arrived right after
+  a large one and was unpacked first. Each packet is now handled as it arrives,
+  which also takes less computing time.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

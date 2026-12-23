@@ -5,9 +5,9 @@
  *
  * Sessions are per source address. A vessel can have several, after a restart, a
  * network change or a switch of bonding links, and it stays known after they
- * end. The list has one entry for each vessel, from the session that was heard
- * last. A client that does not say which vessel it is on is listed by session,
- * and only while it has one.
+ * end. The list has one entry for each vessel: as it was heard last, with the link
+ * quality that it reported last, from whichever address. A client that does not
+ * say which vessel it is on is listed by session, and only while it has one.
  *
  * @module transport/pipeline/reliable-server/senders
  */
@@ -24,7 +24,7 @@ export interface ListedSender {
   name: string | null;
   /** performance.now() of the last packet that shows it is there. */
   heardAt: number;
-  /** The link quality that it reported there. */
+  /** The link quality that it reported last. */
   remoteTelemetry?: ClientSession["remoteTelemetry"];
 }
 
@@ -74,24 +74,29 @@ export function identifySender(ctx: ServerContext, session: ClientSession, sende
   session.sender = sender;
 }
 
+const reportedAt = ({ remoteTelemetry }: ListedSender): number => remoteTelemetry?.lastUpdate ?? 0;
+
+/** One entry for a vessel from two: the later contact, and the later report of its link. */
+function merge(a: ListedSender, b: ListedSender): ListedSender {
+  const { remoteTelemetry } = reportedAt(a) > reportedAt(b) ? a : b;
+  return { ...(a.heardAt > b.heardAt ? a : b), remoteTelemetry };
+}
+
 /** Everyone in contact, and the vessels that were: each as it was heard last. */
 export function listSenders(ctx: ServerContext): ListedSender[] {
   const listed = new Map<string, ListedSender>();
-  for (const { key, sender, heardAt, remoteTelemetry } of ctx.clientSessions.values()) {
-    const id = sender?.vessel?.context ?? key;
+  const add = (id: string, entry: ListedSender) => {
     const other = listed.get(id);
-    if (heardAt === null || (other && other.heardAt >= heardAt)) continue;
-    listed.set(id, {
+    listed.set(id, other ? merge(other, entry) : entry);
+  };
+  for (const { key, sender, heardAt, remoteTelemetry } of ctx.clientSessions.values()) {
+    if (heardAt === null) continue;
+    add(sender?.vessel?.context ?? key, {
       name: displayName(sender),
       heardAt,
       remoteTelemetry: remoteTelemetry && { ...remoteTelemetry }
     });
   }
-  ctx.departedVessels.forEach((entry, context) => {
-    // One that left an address can still be in contact from another one.
-    const other = listed.get(context);
-    if (other && other.heardAt >= entry.heardAt) return;
-    listed.set(context, { ...entry, remoteTelemetry: other?.remoteTelemetry });
-  });
+  ctx.departedVessels.forEach((entry, context) => add(context, entry));
   return [...listed.values()];
 }

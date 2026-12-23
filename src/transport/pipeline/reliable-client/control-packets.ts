@@ -278,7 +278,7 @@ export async function handleControlPacket(
     } else if (parsed.type === PacketType.HELLO_ACK) {
       handleHelloAck(ctx, parsed);
     } else if (parsed.type === PacketType.FLEET_DATA) {
-      await handleFleetData(ctx, parsed);
+      handleFleetData(ctx, parsed);
     }
     // Ignore other packet types on client side
   } catch (err: unknown) {

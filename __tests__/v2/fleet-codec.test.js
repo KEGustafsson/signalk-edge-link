@@ -245,13 +245,8 @@ describe("FLEET_DATA payload", () => {
 
   test("fails authentication with the wrong key", async () => {
     const encrypted = await encodeFleetPayload(deltas, { secretKey: KEY });
-    await expect(
-      decodeFleetPayload(
-        encrypted,
-        { messagepack: false, pathDictionary: false },
-        { secretKey: OTHER_KEY }
-      )
-    ).rejects.toThrow();
+    const flags = { messagepack: false, pathDictionary: false };
+    expect(() => decodeFleetPayload(encrypted, flags, { secretKey: OTHER_KEY })).toThrow();
   });
 });
 

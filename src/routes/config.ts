@@ -541,11 +541,12 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: validationError });
         }
 
-        const result = await writeRuntimeConfigFile(filePath, req, saveConfigFile);
-        if (result !== "saved") return sendWriteProblem(res, result);
-        const applied = await applySavedRuntimeFile(bundle, req.params.filename);
+        const result = await writeRuntimeConfigFile(filePath, req, saveConfigFile, () =>
+          applySavedRuntimeFile(bundle, req.params.filename)
+        );
+        if ("problem" in result) return sendWriteProblem(res, result.problem);
         res.set("ETag", fileTag(filePath, req.body));
-        return res.status(200).json({ success: true, applied });
+        return res.status(200).json({ success: true, applied: result.applied });
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
         if (app?.error) app.error(`[config-file.update] ${req.params.filename}: ${detail}`);

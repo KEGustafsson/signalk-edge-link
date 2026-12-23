@@ -239,16 +239,16 @@ export function shouldDropEnvelopeBySeq(
  * null (after recording the relevant metric/error) when the payload is too
  * large, fails to decode, or is not a valid envelope object.
  */
-async function decodeMetaEnvelope(
+function decodeMetaEnvelope(
   ctx: ServerContext,
   parsed: ParsedPacket,
   secretKey: string
-): Promise<MetaEnvelope | null> {
+): MetaEnvelope | null {
   const { app, metrics, recordError, stretchAsciiKey } = ctx;
   const decrypted = decryptBinary(parsed.payload, secretKey, { stretchAsciiKey });
   let decompressed: Buffer | null;
   try {
-    decompressed = await decompressForParse(decrypted);
+    decompressed = decompressForParse(decrypted);
   } catch (err: unknown) {
     if (!(err instanceof PayloadTooLargeError)) {
       throw err;
@@ -493,15 +493,15 @@ function reportMetadataError(ctx: ServerContext, err: unknown): void {
 /**
  * Decrypt and dispatch a METADATA (0x06) packet.
  */
-export async function handleMetadataPacket(
+export function handleMetadataPacket(
   ctx: ServerContext,
   parsed: ParsedPacket,
   secretKey: string,
   session: ClientSession | null,
   rinfo?: { address: string; port: number }
-): Promise<void> {
+): void {
   try {
-    const env = await decodeMetaEnvelope(ctx, parsed, secretKey);
+    const env = decodeMetaEnvelope(ctx, parsed, secretKey);
     if (!env) {
       return;
     }

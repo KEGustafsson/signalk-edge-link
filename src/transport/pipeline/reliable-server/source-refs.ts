@@ -63,10 +63,8 @@ export function upsertSourceRegistry(
   state.sourceRegistry.upsertFromDelta(delta, stableSourceClientId(session, deltaMessage));
 }
 
-/** What processDelta needs to know about the packet, and callbacks it raises toward its client. */
+/** Callbacks processDelta raises toward the sending client. */
 export interface DeltaReceiveHooks {
-  /** Another client has got the address since the packet arrived. */
-  senderReplaced?: boolean;
   /** A value-dedup sentinel arrived with no baseline. */
   onMissingBaseline?: () => void;
   /** `count` updates carried a source reference this server cannot resolve. */

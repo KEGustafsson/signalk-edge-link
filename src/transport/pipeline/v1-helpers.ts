@@ -213,15 +213,15 @@ export function reportUnpackDecryptError(
  * parse it into deltas. Returns null when the payload is too large to parse or
  * decodes to a non-object — the caller has already been informed via app/error.
  */
-export async function decompressAndParse(
+export function decompressAndParse(
   app: SignalKApp,
   recordError: RecordErrorFn,
   decrypted: Buffer,
   useMsgpack: boolean
-): Promise<{ decompressed: Buffer; deltas: Delta[] } | null> {
+): { decompressed: Buffer; deltas: Delta[] } | null {
   let decompressed: Buffer | null;
   try {
-    decompressed = await decompressForParse(decrypted);
+    decompressed = decompressForParse(decrypted);
   } catch (err: unknown) {
     if (!(err instanceof PayloadTooLargeError)) {
       throw err;
@@ -417,11 +417,7 @@ export async function packCrypt(
  * Decompresses, decrypts, and processes received UDP data.
  * Pipeline: Receive -> Decrypt (AES-256-GCM) -> Decompress -> Parse -> Process
  */
-export async function unpackDecrypt(
-  ctx: V1PipelineContext,
-  packet: Buffer,
-  secretKey: string
-): Promise<void> {
+export function unpackDecrypt(ctx: V1PipelineContext, packet: Buffer, secretKey: string): void {
   const { app, state, metricsApi } = ctx;
   const { metrics, recordError, trackPathStats } = metricsApi;
   try {
@@ -440,12 +436,7 @@ export async function unpackDecrypt(
     // vessel sends nothing else.
     metrics.lastHeardAt = performance.now();
 
-    const parsed = await decompressAndParse(
-      app,
-      recordError,
-      decrypted,
-      !!state.options.useMsgpack
-    );
+    const parsed = decompressAndParse(app, recordError, decrypted, !!state.options.useMsgpack);
     if (parsed === null) {
       return;
     }

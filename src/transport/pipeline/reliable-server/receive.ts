@@ -330,12 +330,12 @@ function handleHelloPacket(
 }
 
 /** Handle a METADATA (0x06) packet: rate-limit then decode/dispatch. */
-async function handleMetadataDispatch(
+function handleMetadataDispatch(
   ctx: ServerContext,
   parsed: ParsedPacket,
   secretKey: string,
   rinfo?: { address: string; port: number }
-): Promise<void> {
+): void {
   const { clientSessions } = ctx;
   // METADATA is decrypted+authenticated inside handleMetadataPacket before any
   // envelope/session state is mutated, so only ever look up an EXISTING session.
@@ -345,7 +345,7 @@ async function handleMetadataDispatch(
   if (udpPacketRateLimited(ctx, session, rinfo, "META")) {
     return;
   }
-  await handleMetadataPacket(ctx, parsed, secretKey, session, rinfo);
+  handleMetadataPacket(ctx, parsed, secretKey, session, rinfo);
 }
 
 /**
@@ -405,10 +405,10 @@ async function dispatchByType(
       noteHeard(ctx, rinfo && ctx.clientSessions.get(`${rinfo.address}:${rinfo.port}`));
       return;
     case PacketType.HELLO:
-      await handleHelloPacket(ctx, parsed, secretKey, rinfo);
+      handleHelloPacket(ctx, parsed, secretKey, rinfo);
       return;
     case PacketType.METADATA:
-      await handleMetadataDispatch(ctx, parsed, secretKey, rinfo);
+      handleMetadataDispatch(ctx, parsed, secretKey, rinfo);
       return;
     case PacketType.FLEET_ACK:
       handleFleetAck(ctx, parsed, rinfo);
@@ -417,7 +417,7 @@ async function dispatchByType(
       await handleFleetNak(ctx, parsed, rinfo);
       return;
     case PacketType.DATA:
-      await handleDataPacket(ctx, packet, parsed, secretKey, rinfo);
+      handleDataPacket(ctx, packet, parsed, secretKey, rinfo);
       return;
     default:
       ctx.app.debug(`v2 unhandled packet type: ${parsed.typeName}`);

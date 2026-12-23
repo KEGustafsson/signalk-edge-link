@@ -116,6 +116,24 @@ describe("a saved runtime file is applied to the running connection", () => {
       expect(onDisk()).toEqual({ deltaTimer: 2000 });
     });
 
+    test("of two saves at once, each is applied before the next replaces the file", async () => {
+      const applied = [];
+      const reloadRuntimeFile = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        applied.push(onDisk());
+        return true;
+      };
+      const router = setup([clientBundle("boat", dir, { reloadRuntimeFile })]);
+      const saves = [{ deltaTimer: 2000 }, { deltaTimer: 3000 }];
+      const results = await Promise.all(saves.map((content) => call(router, "POST", content)));
+      expect(results.map((res) => res.body)).toEqual([
+        { success: true, applied: true },
+        { success: true, applied: true }
+      ]);
+      expect(applied).toEqual(saves);
+      expect((await call(router, "GET")).headers.etag).toBe(results[1].headers.etag);
+    });
+
     test("a save without a version replaces what is there", async () => {
       const router = setup([clientBundle("boat", dir)]);
       await call(router, "POST", { deltaTimer: 2000 });
