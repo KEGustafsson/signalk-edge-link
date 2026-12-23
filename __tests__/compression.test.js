@@ -87,7 +87,8 @@ describe("Compression and Encryption Pipeline", () => {
   });
 
   describe("compressPayload — configurable Brotli quality", () => {
-    const { compressPayload, brotliDecompressAsync } = require("../lib/pipeline-utils");
+    const { compressPayload } = require("../lib/pipeline-utils");
+    const { decompressForParse } = require("../lib/codec/safe-decode");
     // Realistic batch-style payload: many similar deltas amplify quality differences
     const sample = Buffer.from(
       JSON.stringify(
@@ -120,8 +121,7 @@ describe("Compression and Encryption Pipeline", () => {
     test("output at every quality round-trips back to the original", async () => {
       for (const q of [0, 3, 6, 9, 11]) {
         const out = await compressPayload(sample, false, q);
-        const back = await brotliDecompressAsync(out);
-        expect(back.equals(sample)).toBe(true);
+        expect(decompressForParse(out).equals(sample)).toBe(true);
       }
     });
 
@@ -138,9 +138,7 @@ describe("Compression and Encryption Pipeline", () => {
       // Decoder doesn't know which quality was used; round-trip proves it
       const q0 = await compressPayload(sample, false, 0);
       const q11 = await compressPayload(sample, false, 11);
-      const back0 = await brotliDecompressAsync(q0);
-      const back11 = await brotliDecompressAsync(q11);
-      expect(back0.equals(back11)).toBe(true);
+      expect(decompressForParse(q0).equals(decompressForParse(q11))).toBe(true);
     });
   });
 

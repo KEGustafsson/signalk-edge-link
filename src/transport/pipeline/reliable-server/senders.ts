@@ -6,8 +6,8 @@
  * Sessions are per source address. A vessel can have several, after a restart, a
  * network change or a switch of bonding links, and it stays known after they
  * end. The list has one entry for each vessel: as it was heard last, with the link
- * quality that it reported last, from whichever address. A client that does not
- * say which vessel it is on is listed by session, and only while it has one.
+ * quality that it reported last in any of its sessions. A client that does not say
+ * which vessel it is on is listed by session, and only while it has one.
  *
  * @module transport/pipeline/reliable-server/senders
  */
@@ -24,7 +24,7 @@ export interface ListedSender {
   name: string | null;
   /** performance.now() of the last packet that shows it is there. */
   heardAt: number;
-  /** The link quality that it reported last. */
+  /** The link quality that it reported last in any of its sessions. */
   remoteTelemetry?: ClientSession["remoteTelemetry"];
 }
 
