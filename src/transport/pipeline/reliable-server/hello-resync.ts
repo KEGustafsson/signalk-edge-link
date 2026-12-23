@@ -67,7 +67,8 @@ const HELLO_CLIENTS_MAX = 8;
  * Only HELLOs of one client are compared: epochs and clocks of two say nothing
  * about which came later. Clients before 3.0 send no epoch, so only the
  * timestamp counts. Those before 4.4 may repeat one after their clock was set
- * back, and are refused until it has caught up.
+ * back, and are refused until it has caught up. A HELLO without either cannot
+ * be judged, and passes.
  */
 export function isOldHello(
   ctx: ServerContext,
@@ -76,7 +77,7 @@ export function isOldHello(
   order: HelloOrder
 ): boolean {
   const last = ctx.replayGuards.get(peerKey)?.hellos.get(client);
-  if (!last) return false;
+  if (!last || (!order.epoch && !order.ts)) return false;
   return order.epoch && last.epoch ? !helloNewer(order, last) : order.ts <= last.ts;
 }
 

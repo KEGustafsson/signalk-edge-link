@@ -17,6 +17,7 @@
 
 import CircularBuffer from "../../../foundation/circular-buffer";
 import {
+  HELLO_REFRESH_INTERVAL_MS,
   HELLO_RETRY_BASE_MS,
   UDP_RATE_LIMIT_MAX_PACKETS,
   UDP_RATE_LIMIT_WINDOW
@@ -93,6 +94,8 @@ export interface ClientMutableState {
   heartbeatTimer: ReturnType<typeof setInterval> | null;
   /** When the last HELLO (initial, retry, or refresh) was sent. */
   lastHelloSentAt: number;
+  /** When the periodic HELLO is due, counted from the last one. */
+  helloRefreshMs: number;
   /** Pending HELLO retry timer; cleared once the handshake is confirmed. */
   helloRetryTimer: ReturnType<typeof setTimeout> | null;
   /** Current HELLO retry backoff in ms. */
@@ -212,6 +215,7 @@ export function createMutableState(): ClientMutableState {
     pipelineStopped: false,
     heartbeatTimer: null,
     lastHelloSentAt: 0,
+    helloRefreshMs: HELLO_REFRESH_INTERVAL_MS,
     helloRetryTimer: null,
     helloRetryDelay: HELLO_RETRY_BASE_MS,
     helloAcknowledged: false,

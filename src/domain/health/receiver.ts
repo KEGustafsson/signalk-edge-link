@@ -140,6 +140,8 @@ function peerLossFinding(peers: PeerSnapshot[]): HealthFinding | null {
 
 /** Senders that went quiet while others are in contact. Boats come and go, so this is no fault. */
 function quietPeersFinding(peers: PeerSnapshot[]): HealthFinding | null {
+  // One that has not said yet who it is can be the quiet one, at a new address.
+  if (peers.some((peer) => !isQuiet(peer) && peer.name === null)) return null;
   const quiet = peers.filter((peer) => isQuiet(peer) && peer.name !== null);
   if (quiet.length === 0) return null;
   const heard = quiet.map((p) => `${p.name}: ${describeDuration(p.lastHeardMs)} ago`).join(", ");

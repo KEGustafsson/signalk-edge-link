@@ -20,6 +20,7 @@ let boat;
 let client;
 let server;
 let online;
+let lostHellos;
 let hellos;
 let inFlight;
 
@@ -76,15 +77,19 @@ beforeEach(async () => {
   boat = { address: "10.0.0.1", port: 1000 };
   online = true;
   hellos = 0;
+  lostHellos = 0;
   inFlight = [];
   client = pipelineFor(
     "client",
     { udpAddress: HUB.address, udpPort: HUB.port, congestionControl: {} },
     (packet, _port, _address, done) => {
-      if (packet[3] === PacketType.HELLO) {
+      const isHello = packet[3] === PacketType.HELLO;
+      if (isHello) {
         hellos++;
       }
-      if (online) {
+      if (isHello && online && lostHellos > 0) {
+        lostHellos--;
+      } else if (online) {
         inFlight.push(server.receivePacket(Buffer.from(packet), SECRET_KEY, { ...boat }));
       }
       done?.(null);
@@ -128,6 +133,23 @@ test("a boat is listed once, by name, right after its address changed", async ()
   expect(server.getMetrics().sessions).toHaveLength(2);
   expect(peers()).toMatchObject([{ name: "Aurora" }]);
   expect(peers()[0].lastSeenMs).toBeLessThanOrEqual(10 * SECOND);
+});
+
+test("the introduction is repeated soon, in case it got lost", async () => {
+  online = false;
+  await sail(10 * SECOND);
+  boat = { address: "10.9.9.9", port: 2000 };
+  online = true;
+  lostHellos = 1;
+  client.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 5 * SECOND });
+  await sail(20 * SECOND);
+  expect(peers()).toHaveLength(2);
+  await sail(30 * SECOND);
+  expect(peers()).toMatchObject([{ name: "Aurora" }]);
+  // Once: after that the usual five minutes count again.
+  hellos = 0;
+  await sail(4 * MINUTE);
+  expect(hellos).toBe(0);
 });
 
 test("a boat that gets its answers in time does not repeat its introduction", async () => {

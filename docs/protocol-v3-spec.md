@@ -216,7 +216,8 @@ identity and no epoch — and resumes ACKing immediately, so no silence-based
 trigger ever fires. HELLO is idempotent server-side, so the refresh bounds
 that identity/anti-replay loss to one cadence interval. The client also
 sends one when the server acknowledges DATA after 5 seconds or more without an answer:
-the server may have a new session for it by then, or see a new address.
+the server may have a new session for it by then, or see a new address. That one
+is repeated once, within a minute.
 
 The server ignores a HELLO that is not newer, by `epoch` and then `timestamp`,
 than an earlier one of the same client from the same address and port. The

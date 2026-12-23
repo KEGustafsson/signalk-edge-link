@@ -287,6 +287,19 @@ describe("a HELLO that is not the newest of its client", () => {
     ]);
   });
 
+  test("is accepted when it has neither an epoch nor a timestamp to judge by", async () => {
+    const bare = (name) => {
+      const packets = builder();
+      jest.spyOn(JSON, "stringify").mockReturnValueOnce(`{"clientId":"${name}"}`);
+      return packets.buildHelloPacket({ clientId: name });
+    };
+    for (const name of ["boat", "boat"]) {
+      wait(6 * MINUTE);
+      await pipeline.receivePacket(bare(name), SECRET_KEY, alpha);
+      expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
+    }
+  });
+
   test("does not bring back a client whose session has ended", async () => {
     const packet = helloPacket("home", aurora, { epoch: 1 });
     await pipeline.receivePacket(packet, SECRET_KEY, alpha);

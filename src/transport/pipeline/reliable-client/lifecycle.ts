@@ -14,6 +14,7 @@ import { BondingManager } from "../../bonding";
 import {
   HELLO_REFRESH_INTERVAL_MS,
   HELLO_AFTER_SILENCE_MS,
+  HELLO_REPEAT_MS,
   HELLO_REHANDSHAKE_ACK_IDLE_MS,
   HELLO_RETRY_BASE_MS,
   HELLO_RETRY_MAX_MS
@@ -171,6 +172,7 @@ export async function sendHello(
   mut.helloAcknowledged = false;
   mut.helloRetryDelay = HELLO_RETRY_BASE_MS;
   mut.lastHelloSentAt = Date.now();
+  mut.helloRefreshMs = HELLO_REFRESH_INTERVAL_MS;
   if (options.resync) {
     mut.pendingResync = true;
   }
@@ -280,6 +282,9 @@ export function greetAfterSilence(ctx: ClientContext, waitedMs: number): void {
   if (ackWaitMs(ctx) >= waitedMs || !state.options?.udpAddress) return;
   ctx.app.debug(`v3 server answers after ${Math.round(waitedMs)}ms — sending HELLO again`);
   void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
+  // The next ACK ends its retries as well, whether it arrived or not, so have
+  // the periodic HELLO follow soon.
+  ctx.mut.helloRefreshMs = HELLO_REPEAT_MS;
 }
 
 function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: number): void {
@@ -341,7 +346,7 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
 export function maybeRefreshHello(ctx: ClientContext, udpAddress: string, udpPort: number): void {
   const { state, mut } = ctx;
   if (state.stopped || ctx.protocolVersion < 3) return;
-  if (Date.now() - mut.lastHelloSentAt < HELLO_REFRESH_INTERVAL_MS) return;
+  if (Date.now() - mut.lastHelloSentAt < mut.helloRefreshMs) return;
   ctx.app.debug("v3 periodic HELLO refresh");
   void sendHello(ctx, udpAddress, udpPort);
 }

@@ -339,6 +339,10 @@ describe("a receiver", () => {
       title: "borealis has gone quiet",
       detail: "Last heard borealis: 3 hours ago. Other senders are in contact."
     });
+    // It may be this one, at a new address, until it says who it is.
+    const unnamed = { name: null, lastHeardMs: 100 };
+    const quiet = { name: "borealis", lastHeardMs: 3 * 60 * MINUTE };
+    expect(codes(receiver({ peers: [quiet, unnamed] }))).toEqual([]);
   });
 });
 

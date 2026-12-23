@@ -269,7 +269,7 @@ function applyHello(
   // resync does not seed it: the recovery burst that follows resends packets
   // below the HELLO sequence, possibly more than the window reaches behind a
   // seed.
-  const resync = newest && info.resync === true;
+  const resync = newest && order.ts > 0 && info.resync === true;
   const restarted = applyHelloEpoch(ctx, peerKey, info.epoch, resync ? undefined : helloSequence);
   applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
   checkPathDictionary(ctx, session, info);
