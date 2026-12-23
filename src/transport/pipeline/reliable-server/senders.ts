@@ -5,14 +5,15 @@
  *
  * Sessions are per source address. A vessel can have several, after a restart, a
  * network change or a switch of bonding links, and it stays known after they
- * end. The list has one entry for each vessel: as it was heard last, with the link
- * quality that it reported last in any of its sessions. A client that does not say
- * which vessel it is on is listed by session, and only while it has one.
+ * end. The list has one entry for each vessel: as it was heard last, with the
+ * readings of its link that it reported last in any of its sessions. A client that
+ * does not say which vessel it is on is listed by session, and only while it has one.
  *
  * @module transport/pipeline/reliable-server/senders
  */
 
 import type { SenderIdentity } from "../../../codec/sender-identity";
+import { REMOTE_TELEMETRY_TTL_MS } from "../../../foundation/constants";
 import type { ClientSession, SenderId, ServerContext } from "./context";
 import { forgetTelemetry } from "./telemetry";
 
@@ -24,7 +25,7 @@ export interface ListedSender {
   name: string | null;
   /** performance.now() of the last packet that shows it is there. */
   heardAt: number;
-  /** The link quality that it reported last in any of its sessions, and when. */
+  /** The readings of its link that it reported last in any of its sessions, and when. */
   remoteTelemetry?: ClientSession["remoteTelemetry"];
   reportedAt?: number;
 }
@@ -75,10 +76,20 @@ export function identifySender(ctx: ServerContext, session: ClientSession, sende
   session.sender = sender;
 }
 
-/** One entry for a vessel from two: the later contact, and the later report of its link. */
+/**
+ * One entry for a vessel from two: the later contact, and the later report of its link.
+ * After a restart that can lack the round-trip time, so a current one is kept.
+ */
 function merge(a: ListedSender, b: ListedSender): ListedSender {
-  const { remoteTelemetry, reportedAt } = (a.reportedAt ?? 0) > (b.reportedAt ?? 0) ? a : b;
-  return { ...(a.heardAt > b.heardAt ? a : b), remoteTelemetry, reportedAt };
+  const [earlier, later] = (a.reportedAt ?? 0) > (b.reportedAt ?? 0) ? [b, a] : [a, b];
+  const before = earlier.remoteTelemetry;
+  const last = later.remoteTelemetry;
+  const isCurrent = performance.now() - (earlier.reportedAt ?? 0) <= REMOTE_TELEMETRY_TTL_MS;
+  return {
+    ...(a.heardAt > b.heardAt ? a : b),
+    remoteTelemetry: before && last && isCurrent ? { ...before, ...last } : last,
+    reportedAt: later.reportedAt
+  };
 }
 
 /** Everyone in contact, and the vessels that were: each as it was heard last. */

@@ -13,6 +13,7 @@ const { encodeSenderIdentity } = require("../../lib/codec/sender-identity");
 const createMetrics = require("../../lib/metrics");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { listLinkPeers } = require("../../lib/routes/link-health");
+const { REMOTE_TELEMETRY_TTL_MS } = require("../../lib/foundation/constants");
 
 const SECRET_KEY = "12345678901234567890123456789012";
 const brotliCompressAsync = promisify(zlib.brotliCompress);
@@ -386,6 +387,31 @@ describe("when another client gets the address", () => {
       { name: "Aurora", heardAt: 2000, remoteTelemetry: { packetLoss: 0.4 } },
       { name: "Borealis", heardAt: 3000 }
     ]);
+    clock.mockRestore();
+  });
+
+  test("a restarted boat keeps its round-trip time until it has a new one, or it is old", async () => {
+    const second = { address: "10.0.0.7", port: 1000 };
+    const vessel = encodeSenderIdentity("vessels.urn:mrn:imo:mmsi:230000011", "Aurora", SECRET_KEY);
+    const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+    const report = (readings, at) =>
+      pipeline.receivePacket(telemetryPacket(readings), SECRET_KEY, at);
+    const shown = () => {
+      const [{ rtt, packetLoss }] = listLinkPeers({ pipelineServer: pipeline });
+      return [rtt, packetLoss];
+    };
+    await hello("alpha", 1, { vessel });
+    await report({ rtt: 42, packetLoss: 0 }, rinfo);
+    clock.mockReturnValue(2000);
+    await hello("alpha", 2, { vessel }, second);
+    expect(shown()).toEqual([42, 0]);
+    // The first report can come before an ACK has been timed.
+    await report({ packetLoss: 0.1 }, second);
+    expect(shown()).toEqual([42, 0.1]);
+    clock.mockReturnValue(1001 + REMOTE_TELEMETRY_TTL_MS);
+    expect(shown()).toEqual([undefined, 0.1]);
+    await report({ rtt: 80 }, second);
+    expect(shown()).toEqual([80, 0.1]);
     clock.mockRestore();
   });
 
