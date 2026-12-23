@@ -29,10 +29,13 @@ const since = (time: number | undefined): number | null =>
   time === undefined ? null : Math.max(0, performance.now() - time);
 
 /** The link quality a sender reported, while it is current. */
-function reportedQuality({ remoteTelemetry }: ListedSender): Pick<LinkPeer, "rtt" | "packetLoss"> {
-  if (!remoteTelemetry) return {};
-  const { rtt, packetLoss, lastUpdate = 0 } = remoteTelemetry;
-  if (Date.now() - lastUpdate > REMOTE_TELEMETRY_TTL_MS) return {};
+function reportedQuality({
+  remoteTelemetry,
+  reportedAt
+}: ListedSender): Pick<LinkPeer, "rtt" | "packetLoss"> {
+  const age = since(reportedAt);
+  if (!remoteTelemetry || age === null || age > REMOTE_TELEMETRY_TTL_MS) return {};
+  const { rtt, packetLoss } = remoteTelemetry;
   return {
     ...(typeof rtt === "number" && { rtt }),
     ...(typeof packetLoss === "number" && { packetLoss })
@@ -92,7 +95,7 @@ function takeSnapshot(
   const repeated = (event: LinkEvent) => recentLinkEvent(metrics, event, RECENT_FAULT_MS);
   const common = {
     reliable: (state.options?.protocolVersion ?? 1) >= 2,
-    uptimeMs: Math.max(0, Date.now() - metrics.startTime),
+    uptimeMs: performance.now() - metrics.startedAt,
     port: state.options?.udpPort,
     fault: currentFault(state, metrics),
     dataAgeMs: since(metrics.lastVesselDataAt)

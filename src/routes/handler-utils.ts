@@ -7,7 +7,7 @@
  */
 
 import { createHash } from "crypto";
-import { loadConfigFileSafe } from "../foundation/config-io";
+import { loadConfigFileSafe, type ConfigFileResult } from "../foundation/config-io";
 import type { RouteHandler, RouteRequest, RouteResponse } from "./types";
 
 /**
@@ -16,7 +16,10 @@ import type { RouteHandler, RouteRequest, RouteResponse } from "./types";
  * reported instead of being served as an empty config.
  */
 export async function readRuntimeConfigFile(filePath: string): Promise<unknown> {
-  const result = await loadConfigFileSafe(filePath);
+  return contentOf(await loadConfigFileSafe(filePath));
+}
+
+function contentOf(result: ConfigFileResult): unknown {
   if (result.status === "ok") {
     return result.data ?? {};
   }
@@ -45,11 +48,17 @@ const pendingWrites = new Map<string, Promise<unknown>>();
 
 type WriteProblem = "failed" | "changed";
 
+/** The version that a runtime file holds, or null if it is no JSON. */
+async function storedTag(filePath: string): Promise<string | null> {
+  const result = await loadConfigFileSafe(filePath);
+  return result.status === "parse_error" ? null : fileTag(filePath, contentOf(result));
+}
+
 /**
  * Store a runtime file for a POST route and apply it to the running connection.
  *
  * With an `If-Match` header the file must still hold the version the caller
- * read. Without it the caller replaces whatever is there.
+ * read. Without it the caller replaces whatever is there, and always a broken file.
  */
 export async function writeRuntimeConfigFile(
   filePath: string,
@@ -60,12 +69,17 @@ export async function writeRuntimeConfigFile(
   const write = async (): Promise<{ applied: boolean } | { problem: WriteProblem }> => {
     const expected = req.headers?.["if-match"];
     if (typeof expected === "string") {
-      const current = fileTag(filePath, await readRuntimeConfigFile(filePath));
+      const current = await storedTag(filePath);
       // A compressing proxy marks the tag as weak.
-      if (expected.replace(/^W\//, "") !== current) return { problem: "changed" };
+      if (current !== null && expected.replace(/^W\//, "") !== current) {
+        return { problem: "changed" };
+      }
     }
     if (!(await save(filePath, req.body))) return { problem: "failed" };
-    return { applied: await apply() };
+    const applied = await apply();
+    // The connection has read what an editor wrote meanwhile, if one did.
+    const stored = await storedTag(filePath).catch(() => null);
+    return { applied: applied && stored === fileTag(filePath, req.body) };
   };
   const previous = pendingWrites.get(filePath) ?? Promise.resolve();
   const current = previous.then(write, write);

@@ -10,7 +10,7 @@ const { createSourceRegistry } = require("../../lib/source-replication");
 
 function makeMetricsApi() {
   const metrics = {
-    startTime: Date.now(),
+    startedAt: performance.now(),
     deltasSent: 0,
     deltasReceived: 0,
     udpSendErrors: 0,

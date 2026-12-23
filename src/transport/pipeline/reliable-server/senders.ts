@@ -24,8 +24,9 @@ export interface ListedSender {
   name: string | null;
   /** performance.now() of the last packet that shows it is there. */
   heardAt: number;
-  /** The link quality that it reported last in any of its sessions. */
+  /** The link quality that it reported last in any of its sessions, and when. */
   remoteTelemetry?: ClientSession["remoteTelemetry"];
+  reportedAt?: number;
 }
 
 const displayName = (sender: SenderId | null): string | null =>
@@ -74,12 +75,10 @@ export function identifySender(ctx: ServerContext, session: ClientSession, sende
   session.sender = sender;
 }
 
-const reportedAt = ({ remoteTelemetry }: ListedSender): number => remoteTelemetry?.lastUpdate ?? 0;
-
 /** One entry for a vessel from two: the later contact, and the later report of its link. */
 function merge(a: ListedSender, b: ListedSender): ListedSender {
-  const { remoteTelemetry } = reportedAt(a) > reportedAt(b) ? a : b;
-  return { ...(a.heardAt > b.heardAt ? a : b), remoteTelemetry };
+  const { remoteTelemetry, reportedAt } = (a.reportedAt ?? 0) > (b.reportedAt ?? 0) ? a : b;
+  return { ...(a.heardAt > b.heardAt ? a : b), remoteTelemetry, reportedAt };
 }
 
 /** Everyone in contact, and the vessels that were: each as it was heard last. */
@@ -89,12 +88,13 @@ export function listSenders(ctx: ServerContext): ListedSender[] {
     const other = listed.get(id);
     listed.set(id, other ? merge(other, entry) : entry);
   };
-  for (const { key, sender, heardAt, remoteTelemetry } of ctx.clientSessions.values()) {
+  for (const { key, sender, heardAt, remoteTelemetry, reportedAt } of ctx.clientSessions.values()) {
     if (heardAt === null) continue;
     add(sender?.vessel?.context ?? key, {
       name: displayName(sender),
       heardAt,
-      remoteTelemetry: remoteTelemetry && { ...remoteTelemetry }
+      remoteTelemetry: remoteTelemetry && { ...remoteTelemetry },
+      reportedAt: remoteTelemetry ? reportedAt : undefined
     });
   }
   ctx.departedVessels.forEach((entry, context) => add(context, entry));

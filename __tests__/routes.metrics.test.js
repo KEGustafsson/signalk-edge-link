@@ -371,7 +371,7 @@ describe("GET /prometheus", () => {
             rateOut: 0,
             rateIn: 0
           },
-          startTime: Date.now() - 1000,
+          startedAt: performance.now() - 1000,
           packetLoss: 0,
           errorCounts: {}
         },
@@ -427,7 +427,7 @@ describe("GET /prometheus", () => {
             rateOut: 0,
             rateIn: 0
           },
-          startTime: Date.now() - 1000,
+          startedAt: performance.now() - 1000,
           packetLoss: 0,
           errorCounts: {}
         },

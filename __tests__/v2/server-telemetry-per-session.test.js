@@ -12,6 +12,7 @@ const { encryptBinary } = require("../../lib/crypto");
 const { encodeSenderIdentity } = require("../../lib/codec/sender-identity");
 const createMetrics = require("../../lib/metrics");
 const { createPipeline } = require("../../lib/pipeline-factory");
+const { listLinkPeers } = require("../../lib/routes/link-health");
 
 const SECRET_KEY = "12345678901234567890123456789012";
 const brotliCompressAsync = promisify(zlib.brotliCompress);
@@ -318,6 +319,25 @@ describe("when another client gets the address", () => {
     date.mockReturnValue(at + 1000);
     await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.1 }), SECRET_KEY, moved);
     expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.1 } }]);
+    clock.mockRestore();
+    date.mockRestore();
+  });
+
+  test("of two reports the later one counts, also when the clock was set back between them", async () => {
+    const second = { address: "10.0.0.7", port: 1000 };
+    const vessel = encodeSenderIdentity("vessels.urn:mrn:imo:mmsi:230000011", "Aurora", SECRET_KEY);
+    const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+    const date = jest.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    await hello("alpha", 1, { vessel });
+    await hello("bravo", 2, { vessel }, second);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 100 }), SECRET_KEY, rinfo);
+    clock.mockReturnValue(2000);
+    date.mockReturnValue(1_800_000_000_000 - 3_600_000);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 10 }), SECRET_KEY, second);
+    const peers = () => listLinkPeers({ pipelineServer: pipeline });
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0, rtt: 10 }]);
+    clock.mockReturnValue(20_000);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 18_000 }]);
     clock.mockRestore();
     date.mockRestore();
   });

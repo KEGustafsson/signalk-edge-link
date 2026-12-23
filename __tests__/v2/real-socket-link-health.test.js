@@ -82,13 +82,13 @@ async function start(name, options, hasData = true) {
 function diagnose(connection) {
   const metricsApi = connection.getMetricsApi();
   const { metrics } = metricsApi;
-  const { startTime } = metrics;
-  metrics.startTime -= 60000;
+  const { startedAt } = metrics;
+  metrics.startedAt -= 60000;
   const health = buildLinkHealth(
     { id: "c", name: "c", state: connection.getState(), metricsApi },
     { packetLoss: metrics.packetLoss }
   );
-  metrics.startTime = startTime;
+  metrics.startedAt = startedAt;
   return {
     level: health.level,
     checks: health.checks.map((check) => check.state).join(" "),

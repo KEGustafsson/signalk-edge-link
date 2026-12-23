@@ -416,11 +416,7 @@ function allocateDataSession(
   return session;
 }
 
-/**
- * Decompress, capped at the parse limit: anything larger is refused anyway.
- * Null for an over-limit payload, which is still sequence-tracked (and so
- * ACKed) before being dropped.
- */
+/** Decompress, capped at the parse limit: anything larger is refused. Null then. */
 function decompressOrNull(decrypted: Buffer): Buffer | null {
   try {
     return decompressForParse(decrypted);
@@ -456,10 +452,6 @@ export function handleDataPacket(
 
   // Decrypt (authenticates the payload via AES-GCM; throws on bad tag)
   const decrypted = decryptBinary(parsed.payload, secretKey, { stretchAsciiKey });
-  const decompressed = decompressOrNull(decrypted);
-  if (decompressed) {
-    metrics.bandwidth.bytesInRaw += decompressed.length;
-  }
 
   // Replay gate before any session is allocated: allocating first could evict
   // another session at the per-address cap for a packet about to be refused.
@@ -475,13 +467,16 @@ export function handleDataPacket(
     return;
   }
 
+  // A payload that cannot be read counts as arrived: sent again, it would be the same.
   if (!trackDataSequence(ctx, session, parsed, secretKey, rinfo)) {
     return;
   }
 
+  const decompressed = decompressOrNull(decrypted);
   if (decompressed === null) {
     reportPayloadTooLarge(ctx, `more than ${MAX_PARSE_PAYLOAD_SIZE}`);
     return;
   }
+  metrics.bandwidth.bytesInRaw += decompressed.length;
   decodeAndDispatchPayload(ctx, decompressed, session, packet, parsed, secretKey);
 }

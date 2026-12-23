@@ -109,7 +109,7 @@ function makeBundle(isServerMode) {
       isServerMode,
       options: { protocolVersion: 3 },
       deltas: [],
-      startTime: Date.now(),
+      startedAt: performance.now(),
       pipeline: isServerMode ? null : pipeline,
       pipelineServer: isServerMode ? pipeline : null,
       monitoring: null
@@ -130,7 +130,7 @@ describe("metrics counter reachability", () => {
 
       // Distinct, large, unlikely-to-collide sentinels.
       const names = Object.keys(metrics).filter(
-        (k) => typeof metrics[k] === "number" && k !== "startTime"
+        (k) => typeof metrics[k] === "number" && k !== "startedAt"
       );
       expect(names.length).toBeGreaterThan(20); // guard the premise
 

@@ -112,6 +112,8 @@ export interface ClientSession {
   dataRefusedAt?: number;
   /** Telemetry this session's client reported (rtt, jitter, loss, ...). */
   remoteTelemetry?: NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]> | null;
+  /** performance.now() of the last report. */
+  reportedAt?: number;
   /** A path dictionary mismatch was already logged for this session. */
   pathDictionaryWarned?: boolean;
   /** Last FULL_STATUS_REQUEST sent because a dedup sentinel had no usable
@@ -180,8 +182,6 @@ export interface ServerMutableState {
   previousSourceConflicts: number;
   lastProtocolVersionMismatchWarnAt: number;
   lastAuthHeaderMismatchWarnAt: number;
-  /** performance.now() of the last packet tried as one from a Basic (v1) client. */
-  lastBasicPacketTryAt: number;
   telemetryOwnerSessionKey: string | null;
   telemetryOwnerLastSeen: number;
 }
@@ -540,7 +540,6 @@ function createMutableState(): ServerMutableState {
     previousSourceConflicts: 0,
     lastProtocolVersionMismatchWarnAt: 0,
     lastAuthHeaderMismatchWarnAt: 0,
-    lastBasicPacketTryAt: -Infinity,
     telemetryOwnerSessionKey: null,
     telemetryOwnerLastSeen: 0
   };

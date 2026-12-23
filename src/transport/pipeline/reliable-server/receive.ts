@@ -382,12 +382,15 @@ function noteHeard(ctx: ServerContext, session: ClientSession | null | undefined
 /**
  * Whether a packet without this protocol's header comes from a client with this
  * key in Basic (v1) mode. Its packets have no header, but they authenticate.
- * One packet a second is tried: the rest of a flood tells nothing new.
+ * The limit is per address, so a flood from another one hides nothing.
  */
-function isBasicPacket(ctx: ServerContext, packet: Buffer, secretKey: string): boolean {
-  const now = performance.now();
-  if (now - ctx.mut.lastBasicPacketTryAt < 1000) return false;
-  ctx.mut.lastBasicPacketTryAt = now;
+function isBasicPacket(
+  ctx: ServerContext,
+  packet: Buffer,
+  secretKey: string,
+  rinfo?: { address: string; port: number }
+): boolean {
+  if (rinfo && preAuthRateLimited(ctx, rinfo.address)) return false;
   return isFromBasicPeer(packet, secretKey, keyOptions(ctx));
 }
 
@@ -455,7 +458,7 @@ export async function receivePacket(
       metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
       noteLinkEvent(
         metrics,
-        isBasicPacket(ctx, packet, secretKey) ? "refused-mode" : "refused-format"
+        isBasicPacket(ctx, packet, secretKey, rinfo) ? "refused-mode" : "refused-format"
       );
       app.debug("Received non-v2 packet, ignoring");
       return;

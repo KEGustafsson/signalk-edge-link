@@ -29,7 +29,7 @@ function makeBundle() {
     state: { isServerMode: false, options: {}, deltas: [], readyToSend: false },
     metricsApi: {
       metrics: {
-        startTime: Date.now(),
+        startedAt: performance.now(),
         deltasSent: 0,
         deltasReceived: 0,
         udpSendErrors: 0,

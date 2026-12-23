@@ -9,7 +9,7 @@ const { encryptBinary } = require("../../lib/crypto");
 
 function makeMetricsApi() {
   const metrics = {
-    startTime: Date.now(),
+    startedAt: performance.now(),
     deltasReceived: 0,
     malformedPackets: 0,
     bandwidth: {

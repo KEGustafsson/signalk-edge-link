@@ -128,7 +128,8 @@ export interface LinkEventRecord {
 
 /** Runtime metrics snapshot. */
 export interface Metrics {
-  startTime: number;
+  /** performance.now() at the start: the clock of a boat can be set after that. */
+  startedAt: number;
   deltasSent: number;
   deltasReceived: number;
   udpSendErrors: number;

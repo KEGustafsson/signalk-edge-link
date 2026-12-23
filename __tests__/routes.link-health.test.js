@@ -7,6 +7,7 @@ const {
   recentLinkEvent,
   LINK_EVENTS_KEPT
 } = require("../lib/foundation/link-events");
+const { formatPrometheusMetrics } = require("../lib/prometheus");
 const { buildLinkHealth, listLinkPeers } = require("../lib/routes/link-health");
 
 const NOW = 5_000_000;
@@ -22,7 +23,7 @@ afterEach(() => jest.restoreAllMocks());
 /** `paths` maps each path to how long ago its value passed. */
 function makeBundle({ state = {}, metrics = {}, paths = {} } = {}) {
   const metricsApi = createMetrics();
-  Object.assign(metricsApi.metrics, { startTime: Date.now() - 600_000 }, metrics);
+  Object.assign(metricsApi.metrics, { startedAt: performance.now() - 600_000 }, metrics);
   for (const [path, ageMs] of Object.entries(paths)) {
     mono = NOW - ageMs;
     metricsApi.trackPathStats({ updates: [{ values: [{ path, value: 1 }] }] });
@@ -43,6 +44,24 @@ function makeBundle({ state = {}, metrics = {}, paths = {} } = {}) {
   };
 }
 
+test("a clock that is set after the start changes neither the grace time nor the uptime", () => {
+  const bundle = makeBundle({ metrics: { startedAt: NOW } });
+  const level = () => buildLinkHealth(bundle, QUALITY).level;
+  const { metricsApi, state } = bundle;
+  const uptime = () =>
+    /uptime_seconds\S* (\d+)/.exec(formatPrometheusMetrics(metricsApi.metrics, state))[1];
+  mono = NOW + 5000;
+  expect(level()).toBe("idle");
+  const week = 7 * 86_400_000;
+  jest.spyOn(Date, "now").mockReturnValue(Date.now() + week);
+  expect(level()).toBe("idle");
+  expect(uptime()).toBe("5");
+  jest.spyOn(Date, "now").mockReturnValue(Date.now() - 2 * week);
+  mono = NOW + 60_000;
+  expect(level()).toBe("down");
+  expect(uptime()).toBe("60");
+});
+
 const connected = { linkStatus: { state: "connected", message: "Connected" } };
 const codes = (bundle, quality = QUALITY) =>
   buildLinkHealth(bundle, quality).findings.map((f) => f.code);
@@ -54,10 +73,11 @@ function serverState(senders) {
     pipelineServer: { getMetrics: () => ({ senders }) }
   };
 }
-const session = (name, ageMs, telemetry) => ({
+const session = (name, ageMs, telemetry, reportedMs = 0) => ({
   name,
   heardAt: NOW - ageMs,
-  remoteTelemetry: telemetry && { lastUpdate: Date.now(), ...telemetry }
+  remoteTelemetry: telemetry,
+  reportedAt: NOW - reportedMs
 });
 
 describe("link events", () => {
@@ -185,9 +205,10 @@ describe("listLinkPeers", () => {
   });
 
   test("a sender's figures are left out once it stops reporting them", () => {
-    const lastUpdate = Date.now() - REMOTE_TELEMETRY_TTL_MS - 1;
     const { state } = makeBundle({
-      state: serverState([session("aurora", 300, { rtt: 42, packetLoss: 0.5, lastUpdate })])
+      state: serverState([
+        session("aurora", 300, { rtt: 42, packetLoss: 0.5 }, REMOTE_TELEMETRY_TTL_MS + 1)
+      ])
     });
     expect(listLinkPeers(state)).toEqual([{ name: "aurora", lastSeenMs: 300 }]);
   });

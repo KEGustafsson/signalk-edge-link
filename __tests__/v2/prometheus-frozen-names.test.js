@@ -21,7 +21,7 @@ const CircularBuffer = require("../../lib/CircularBuffer");
 
 function staticMetricNames() {
   const metrics = {
-    startTime: Date.now() - 60000,
+    startedAt: performance.now() - 60000,
     deltasSent: 1000,
     deltasReceived: 950,
     udpSendErrors: 5,

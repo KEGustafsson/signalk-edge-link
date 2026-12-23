@@ -47,7 +47,7 @@ const DEFAULT_ERROR_COUNTS = {
 /** Initial values for the core scalar counters/gauges on the metrics root. */
 function buildCoreMetrics() {
   return {
-    startTime: Date.now(),
+    startedAt: performance.now(),
     deltasSent: 0,
     deltasReceived: 0,
     udpSendErrors: 0,

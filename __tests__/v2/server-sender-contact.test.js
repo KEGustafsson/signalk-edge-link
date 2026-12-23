@@ -301,16 +301,22 @@ test("data counts as contact, a repeated packet does not", async () => {
 
 test("a payload counts as accepted only when some of it could be used", async () => {
   const sending = builder();
-  const send = (text) =>
+  const sendRaw = (payload) =>
     pipeline.receivePacket(
-      sending.buildDataPacket(encryptBinary(brotliCompressSync(Buffer.from(text)), SECRET_KEY), {
+      sending.buildDataPacket(encryptBinary(payload, SECRET_KEY), {
         compressed: true,
         encrypted: true
       }),
       SECRET_KEY,
       alpha
     );
+  const send = (text) => sendRaw(brotliCompressSync(Buffer.from(text)));
   await hello(alpha, "alpha");
+  wait(MINUTE);
+  await sendRaw(Buffer.from("not compressed"));
+  expect(metrics.lastHeardAt).toBe(performance.now());
+  expect(peers()[0].lastSeenMs).toBe(0);
+  wait(MINUTE);
   const unusable = [
     " ".repeat(MAX_PARSE_PAYLOAD_SIZE + 1),
     "null",
@@ -322,7 +328,7 @@ test("a payload counts as accepted only when some of it could be used", async ()
   for (const text of unusable) {
     await send(text);
   }
-  expect(metrics.dataPacketsReceived).toBe(unusable.length);
+  expect(metrics.dataPacketsReceived).toBe(1 + unusable.length);
   expect(metrics.lastHeardAt).toBe(performance.now());
   expect(metrics.lastAcceptedAt).toBeUndefined();
   await send(
@@ -346,4 +352,16 @@ test("a Basic client with this key is recognised; other packets are not", async 
   expect(recent("refused-format")).not.toBeNull();
   await send(encryptBinary(Buffer.from("x"), SECRET_KEY));
   expect(recent("refused-mode")).not.toBeNull();
+});
+
+test("what others send does not hide a Basic client", async () => {
+  const noise = Buffer.alloc(100, 7);
+  for (let i = 0; i < 5 * LINK_EVENTS_KEPT; i++) {
+    elapsed += 900;
+    await pipeline.receivePacket(noise, SECRET_KEY, { address: "10.0.0.9", port: 9000 });
+    elapsed += 100;
+    const packet = encryptBinary(Buffer.from("x"), SECRET_KEY);
+    await pipeline.receivePacket(packet, SECRET_KEY, alpha);
+  }
+  expect(recentLinkEvent(metrics, "refused-mode", MINUTE)).not.toBeNull();
 });

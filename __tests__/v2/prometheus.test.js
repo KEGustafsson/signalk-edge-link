@@ -16,7 +16,7 @@ describe("Prometheus Metrics Exporter", () => {
 
   beforeEach(() => {
     metrics = {
-      startTime: Date.now() - 60000, // 1 minute ago
+      startedAt: performance.now() - 60000, // 1 minute ago
       deltasSent: 1000,
       deltasReceived: 950,
       udpSendErrors: 5,

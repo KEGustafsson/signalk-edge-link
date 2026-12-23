@@ -338,6 +338,7 @@ export function ingestRemoteTelemetry(
   }
   if (sessionChanged && session?.remoteTelemetry) {
     session.remoteTelemetry.lastUpdate = Date.now();
+    session.reportedAt = performance.now();
     // The client's RTT spaces this session's NAK retries (SequenceTracker backoff).
     if (typeof session.remoteTelemetry.rtt === "number") {
       session.sequenceTracker.setRttEstimate(session.remoteTelemetry.rtt);

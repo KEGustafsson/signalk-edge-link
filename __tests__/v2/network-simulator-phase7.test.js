@@ -427,7 +427,7 @@ describe("NetworkSimulator - Phase 7 Enhancements", () => {
       // Spike that already ended
       sim._latencySpike = {
         extraLatency: 500,
-        startTime: Date.now() - 2000,
+        startedAt: performance.now() - 2000,
         endTime: Date.now() - 1000
       };
 

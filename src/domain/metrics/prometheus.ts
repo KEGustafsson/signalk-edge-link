@@ -83,7 +83,7 @@ class MetricEmitter {
 }
 
 function emitDeltaCounters(e: MetricEmitter, metrics: Metrics): void {
-  const uptimeSeconds = Math.floor((Date.now() - metrics.startTime) / 1000);
+  const uptimeSeconds = Math.floor((performance.now() - metrics.startedAt) / 1000);
   e.gauge("uptime_seconds", "Plugin uptime in seconds", uptimeSeconds);
 
   e.counter("deltas_sent_total", "Total deltas sent", metrics.deltasSent);

@@ -1013,7 +1013,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     const { metrics, updateBandwidthRates, formatBytes, getTopNPaths } = bundle.metricsApi;
     updateBandwidthRates(state.isServerMode);
 
-    const uptime = Date.now() - metrics.startTime;
+    const uptime = Math.floor(performance.now() - metrics.startedAt);
     const uptimeSeconds = Math.floor(uptime / 1000);
     const uptimeMinutes = Math.floor(uptimeSeconds / 60);
     const uptimeHours = Math.floor(uptimeMinutes / 60);

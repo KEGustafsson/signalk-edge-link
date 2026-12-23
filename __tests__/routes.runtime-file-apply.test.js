@@ -134,6 +134,35 @@ describe("a saved runtime file is applied to the running connection", () => {
       expect((await call(router, "GET")).headers.etag).toBe(results[1].headers.etag);
     });
 
+    test("a broken file can be repaired, also with a version that was read before", async () => {
+      const router = setup([clientBundle("boat", dir)]);
+      const read = (await call(router, "GET")).headers.etag;
+      fs.writeFileSync(path.join(dir, "delta_timer.json"), '{ "deltaTimer": ');
+      const res = await call(router, "POST", { deltaTimer: 2000 }, { "if-match": read });
+      expect(res.statusCode).toBe(200);
+      expect(onDisk()).toEqual({ deltaTimer: 2000 });
+    });
+
+    test("a save does not count as applied when an editor changed the file meanwhile", async () => {
+      const edited = { deltaTimer: 5000 };
+      const reloadRuntimeFile = async () => {
+        fs.writeFileSync(path.join(dir, "delta_timer.json"), JSON.stringify(edited));
+        return true;
+      };
+      const router = setup([clientBundle("boat", dir, { reloadRuntimeFile })]);
+      const res = await call(router, "POST", { deltaTimer: 2000 });
+      expect(res.body).toEqual({ success: true, applied: false });
+      // Its version is that of the save, so the next one does not undo the edit.
+      const next = await call(
+        router,
+        "POST",
+        { deltaTimer: 3000 },
+        { "if-match": res.headers.etag }
+      );
+      expect(next.statusCode).toBe(412);
+      expect(onDisk()).toEqual(edited);
+    });
+
     test("a save without a version replaces what is there", async () => {
       const router = setup([clientBundle("boat", dir)]);
       await call(router, "POST", { deltaTimer: 2000 });

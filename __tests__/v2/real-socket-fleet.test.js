@@ -167,7 +167,7 @@ describe("fleet sharing over real sockets", () => {
       isServerMode: true,
       instanceStatus: "running",
       deltas: [],
-      startTime: Date.now(),
+      startedAt: performance.now(),
       monitoring: null,
       options: {
         secretKey: KEY,
@@ -197,7 +197,7 @@ describe("fleet sharing over real sockets", () => {
       isServerMode: false,
       instanceStatus: "running",
       deltas: [],
-      startTime: Date.now(),
+      startedAt: performance.now(),
       monitoring: null,
       connectionEpoch: Date.now(),
       options: {

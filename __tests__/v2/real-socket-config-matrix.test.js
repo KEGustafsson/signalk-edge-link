@@ -201,7 +201,7 @@ describe("real sockets, real configurations, asserted through GET /metrics", () 
       isServerMode: true,
       instanceStatus: "running",
       deltas: [],
-      startTime: Date.now(),
+      startedAt: performance.now(),
       monitoring: null,
       options: {
         secretKey: key,
@@ -237,7 +237,7 @@ describe("real sockets, real configurations, asserted through GET /metrics", () 
       isServerMode: false,
       instanceStatus: "running",
       deltas: [],
-      startTime: Date.now(),
+      startedAt: performance.now(),
       monitoring: null,
       connectionEpoch: Date.now(),
       options: {
