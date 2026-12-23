@@ -12,6 +12,7 @@
 
 import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
 import { keyOptions, reportReceiveError } from "./receive-errors";
+import { helloOrder } from "./fleet-replay";
 import { identifySender } from "./senders";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
@@ -27,7 +28,7 @@ import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
 import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked } from "./context";
-import { resetSessionBaselines, takeHelloResync } from "./hello-resync";
+import { resetSessionBaselines, takeHelloOrder } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -227,10 +228,15 @@ function parseHelloInfo(
       // The guard key matches the DATA path: session address/port come from rinfo.
       const peerKey = `${session.address}:${session.port}`;
       const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
-      // A HELLO from before the last restart is a late or a replayed one.
-      if (!(info.epoch < previousEpoch)) {
+      const newest = takeHelloOrder(ctx, peerKey, info);
+      if (newest) {
         const { secretKey = "" } = ctx.state.options ?? {};
-        identifySender(ctx, session, decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx)));
+        identifySender(ctx, session, {
+          vessel: decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx)),
+          epoch: helloOrder(info).epoch,
+          previousEpoch
+        });
+        noteHeard(ctx, session);
       }
       // Mark the handshake first and unconditionally — a pre-H3 peer sends no
       // epoch, and its DATA must still be distinguishable from a rotated-port
@@ -242,7 +248,7 @@ function parseHelloInfo(
       // recovery burst that follows resends packets below the HELLO sequence,
       // possibly more than the window reaches behind a seed.
       const helloSequence = parsed.sequence >>> 0;
-      const resync = takeHelloResync(ctx, peerKey, info);
+      const resync = newest && info.resync === true;
       const restarted = applyHelloEpoch(
         ctx,
         peerKey,
@@ -362,10 +368,9 @@ function peerAuthEpoch(ctx: ServerContext, rinfo?: { address: string; port: numb
 }
 
 /** An authenticated packet arrived: its sender is there, whatever happens to its data. */
-function noteHeard(ctx: ServerContext, rinfo?: { address: string; port: number }): void {
+function noteHeard(ctx: ServerContext, session: ClientSession | null | undefined): void {
   const now = performance.now();
   ctx.metrics.lastHeardAt = now;
-  const session = rinfo && ctx.clientSessions.get(`${rinfo.address}:${rinfo.port}`);
   if (!session) return;
   session.heardAt = now;
   // An idle client sends nothing but heartbeats. It is still there, so its
@@ -396,12 +401,10 @@ async function dispatchByType(
   switch (parsed.type) {
     case PacketType.HEARTBEAT:
       ctx.app.debug("v2 heartbeat received");
-      noteHeard(ctx, rinfo);
+      noteHeard(ctx, rinfo && ctx.clientSessions.get(`${rinfo.address}:${rinfo.port}`));
       return;
     case PacketType.HELLO:
-      // First: it can name another sender than the one last heard here.
       await handleHelloPacket(ctx, parsed, secretKey, rinfo);
-      noteHeard(ctx, rinfo);
       return;
     case PacketType.METADATA:
       await handleMetadataDispatch(ctx, parsed, secretKey, rinfo);

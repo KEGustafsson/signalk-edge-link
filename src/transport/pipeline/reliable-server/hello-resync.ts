@@ -57,15 +57,15 @@ export function resetSessionBaselines(session: ClientSession, nextSequence?: num
 }
 
 /**
- * Record this HELLO's order for the peer and report whether it is a resync
- * request to honour: `resync: true` on a HELLO strictly newer, by epoch and
- * then timestamp, than every earlier HELLO from this `address:port`. A copied
- * or reordered HELLO is not newer, so replaying a captured resync HELLO does
- * nothing. The client's HELLO timestamps strictly increase, so each retry of
- * a resync HELLO is honoured, matching the client, which resets its own
- * baselines on every retry.
+ * Record this HELLO's order for the peer and report whether it is strictly
+ * newer, by epoch and then timestamp, than every earlier HELLO from this
+ * `address:port`. A copied or reordered HELLO is not, so it says nothing about
+ * who is there now, and replaying a captured resync HELLO does nothing. The
+ * client's HELLO timestamps strictly increase, so each retry of a resync HELLO
+ * is honoured, matching the client, which resets its own baselines on every
+ * retry.
  */
-export function takeHelloResync(
+export function takeHelloOrder(
   ctx: ServerContext,
   peerKey: string,
   info: Record<string, unknown>
@@ -76,5 +76,5 @@ export function takeHelloResync(
     return false;
   }
   guard.lastHello = order;
-  return info.resync === true;
+  return true;
 }

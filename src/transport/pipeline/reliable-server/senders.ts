@@ -14,6 +14,7 @@
 
 import type { SenderIdentity } from "../../../codec/sender-identity";
 import type { ClientSession, SenderId, ServerContext } from "./context";
+import { forgetTelemetry } from "./telemetry";
 
 /** Vessels remembered after their session was removed; the oldest are forgotten. */
 const DEPARTED_VESSELS_MAX = 100;
@@ -36,7 +37,8 @@ export function rememberDeparted(
   { sender, heardAt }: ClientSession
 ): void {
   const context = sender?.vessel?.context;
-  if (!context || (departedVessels.get(context)?.heardAt ?? -Infinity) > heardAt) return;
+  if (!context || heardAt === null) return;
+  if ((departedVessels.get(context)?.heardAt ?? -Infinity) > heardAt) return;
   // Set anew, so that the first entry is the one that left longest ago.
   departedVessels.delete(context);
   departedVessels.set(context, { name: displayName(sender), heardAt });
@@ -45,18 +47,24 @@ export function rememberDeparted(
   }
 }
 
-/** Take over from a HELLO who sends from this session's address now. */
+/**
+ * Take over from a HELLO who sends from this session's address now. A client
+ * raises its epoch at every start, so with the same epoch it is the same one,
+ * whatever it calls itself. Clients before 3.0 send none: their name decides.
+ */
 export function identifySender(
   ctx: ServerContext,
   session: ClientSession,
-  vessel: SenderIdentity | null
+  hello: { vessel: SenderIdentity | null; epoch: number; previousEpoch: number }
 ): void {
   const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
-  const sender = name && address ? { name, vessel } : null;
-  const identity = (who: SenderId | null) => who && (who.vessel?.context ?? who.name);
-  if (identity(session.sender) !== identity(sender)) {
+  const sender = name && address ? { name, vessel: hello.vessel } : null;
+  const sameClient = hello.epoch
+    ? hello.epoch === hello.previousEpoch
+    : session.sender?.name === sender?.name;
+  if (!sameClient) {
     rememberDeparted(ctx, session);
-    session.remoteTelemetry = null;
+    forgetTelemetry(ctx, session);
   }
   session.sender = sender;
 }
@@ -73,6 +81,7 @@ export function listSenders(ctx: ServerContext): ListedSender[] {
     });
   };
   for (const { key, sender, heardAt, remoteTelemetry } of ctx.clientSessions.values()) {
+    if (heardAt === null) continue;
     add(sender?.vessel?.context ?? key, {
       name: displayName(sender),
       heardAt,

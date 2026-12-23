@@ -51,8 +51,11 @@ export interface ClientSession {
   lastAckSentAt: number;
   hasReceivedData: boolean;
   lastPacketTime: number;
-  /** performance.now() of the last authenticated packet, heartbeats included. */
-  heardAt: number;
+  /**
+   * performance.now() of the last packet that shows its sender is there: a
+   * heartbeat, new data or a new HELLO. Null before the first one.
+   */
+  heardAt: number | null;
   /** Null until its HELLO names it. */
   sender: SenderId | null;
   lossBaseSeq: number | null;

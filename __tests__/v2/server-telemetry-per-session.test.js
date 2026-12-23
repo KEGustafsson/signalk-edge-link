@@ -146,35 +146,96 @@ test("a report with no accepted value does not take or refresh the slot", async 
   }
 });
 
-test("the next client at an address does not inherit the last one's telemetry", async () => {
-  const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
-  const state = {
-    options: { secretKey: SECRET_KEY, udpPort: 12345, protocolVersion: 3, reliability: {} },
-    socketUdp: { send: (b, p, a, cb) => cb && cb(null) },
-    instanceId: null
-  };
-  state.options.authenticatedHeaders = false;
-  const pipeline = createPipeline(3, "server", app, state, createMetrics());
+describe("when another client gets the address", () => {
   const rinfo = { address: "10.0.0.1", port: 1000 };
-  const hello = (name) =>
+  let app;
+  let metrics;
+  let pipeline;
+  let client;
+
+  const hello = (name, epoch) =>
     pipeline.receivePacket(
-      new PacketBuilder({
-        protocolVersion: 3,
-        secretKey: SECRET_KEY,
-        initialSequence: 200
-      }).buildHelloPacket({ clientId: name, instanceId: name }),
+      client.buildHelloPacket({ clientId: name, instanceId: name, epoch }),
       SECRET_KEY,
       rinfo
     );
-  try {
-    await report(pipeline, rinfo, "alpha", 42);
-    await hello("alpha");
-    expect(pipeline.getMetrics().senders).toMatchObject([
-      { name: "alpha", remoteTelemetry: { rtt: 42 } }
-    ]);
-    await hello("bravo");
-    expect(pipeline.getMetrics().senders).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
-  } finally {
-    pipeline.stop?.();
-  }
+  const telemetryPacket = (values) => {
+    const update = {
+      source: { label: "signalk-edge-link-client-telemetry", type: "plugin" },
+      timestamp: new Date().toISOString(),
+      values: Object.entries(values).map(([name, value]) => ({
+        path: `networking.edgeLink.${name}`,
+        value
+      }))
+    };
+    const delta = [{ context: "vessels.self", updates: [update] }];
+    const compressed = zlib.brotliCompressSync(Buffer.from(JSON.stringify(delta)));
+    return client.buildDataPacket(encryptBinary(compressed, SECRET_KEY), {
+      compressed: true,
+      encrypted: true
+    });
+  };
+  const reported = () => pipeline.getMetrics().senders;
+
+  beforeEach(async () => {
+    app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+    const state = {
+      options: {
+        secretKey: SECRET_KEY,
+        udpPort: 12345,
+        protocolVersion: 3,
+        authenticatedHeaders: false,
+        reliability: {}
+      },
+      socketUdp: { send: (b, p, a, cb) => cb && cb(null) },
+      instanceId: null
+    };
+    const metricsApi = createMetrics();
+    metrics = metricsApi.metrics;
+    pipeline = createPipeline(3, "server", app, state, metricsApi);
+    client = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY, initialSequence: 100 });
+  });
+
+  afterEach(() => pipeline.stop());
+
+  test.each([
+    ["with", 1, 2],
+    ["without", undefined, undefined]
+  ])("it does not inherit the readings of the last one, %s epochs", async (_, first, second) => {
+    await hello("alpha", first);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 42, jitter: 7 }), SECRET_KEY, rinfo);
+    expect(reported()).toMatchObject([{ name: "alpha", remoteTelemetry: { rtt: 42 } }]);
+    expect(metrics.remoteNetworkQuality).toMatchObject({ rtt: 42, jitter: 7 });
+
+    await hello("bravo", second);
+    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+    expect(pipeline.getMetrics().telemetryOwner).toBeNull();
+    expect(metrics.remoteNetworkQuality).toEqual({});
+    expect(pipeline.getSequenceTracker().rttEstimate).toBe(0);
+    expect([metrics.rtt, metrics.jitter]).toEqual([undefined, undefined]);
+
+    await pipeline.receivePacket(telemetryPacket({ rtt: 900 }), SECRET_KEY, rinfo);
+    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: { rtt: 900 } }]);
+    expect(metrics.remoteNetworkQuality).toEqual({ rtt: 900, lastUpdate: expect.any(Number) });
+    expect([metrics.rtt, metrics.jitter]).toEqual([900, undefined]);
+  });
+
+  test("a report still being read does not count for it", async () => {
+    await hello("alpha", 1);
+    const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("bravo", 2);
+    await late;
+    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("predates its epoch change"));
+    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+    expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
+  });
+
+  test("a client that renames itself while it runs keeps its readings", async () => {
+    await hello("alpha", 1);
+    const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("alpha-renamed", 1);
+    await late;
+    expect(reported()).toMatchObject([{ name: "alpha-renamed", remoteTelemetry: { rtt: 42 } }]);
+    expect(metrics.rtt).toBe(42);
+  });
 });

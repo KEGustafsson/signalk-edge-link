@@ -24,6 +24,7 @@ const aurora = { context: "vessels.urn:mrn:imo:mmsi:230000011", name: "Aurora" }
 const borealis = { context: "vessels.urn:mrn:imo:mmsi:230000012", name: "Borealis" };
 
 let elapsed;
+let client;
 let pipeline;
 let metrics;
 
@@ -34,17 +35,15 @@ const builder = () =>
     initialSequence: 100,
     authenticatedHeaders: true
   });
-const hello = (rinfo, name, vessel, more) =>
-  pipeline.receivePacket(
-    builder().buildHelloPacket({
-      clientId: name,
-      instanceId: name,
-      ...more,
-      ...(vessel && { vessel: encodeSenderIdentity(vessel.context, vessel.name, SECRET_KEY) })
-    }),
-    SECRET_KEY,
-    rinfo
-  );
+const helloPacket = (name, vessel, more) =>
+  client.buildHelloPacket({
+    clientId: name,
+    instanceId: name,
+    ...more,
+    ...(vessel && { vessel: encodeSenderIdentity(vessel.context, vessel.name, SECRET_KEY) })
+  });
+const hello = (rinfo, ...sender) =>
+  pipeline.receivePacket(helloPacket(...sender), SECRET_KEY, rinfo);
 const heartbeat = (rinfo) =>
   pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, rinfo);
 const peers = () => listLinkPeers({ pipelineServer: pipeline });
@@ -62,6 +61,7 @@ function wait(ms) {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   elapsed = 0;
+  client = builder();
   jest.spyOn(performance, "now").mockImplementation(() => 1_000_000 + elapsed);
   jest.spyOn(Date, "now").mockImplementation(() => 1_800_000_000_000 + elapsed);
   const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
@@ -132,10 +132,13 @@ describe("a boat that says which one it is", () => {
     expect(names()).toEqual(["Aurora"]);
   });
 
-  test("counts once when it learns its own identity after it connected", async () => {
-    await hello(alpha, "home");
+  test("counts once when it learns or changes its own identity while it runs", async () => {
+    const run = { epoch: 7 };
+    await hello(alpha, "home", null, run);
     expect(names()).toEqual(["home"]);
-    await hello(alpha, "home", aurora);
+    await hello(alpha, "home", borealis, run);
+    expect(names()).toEqual(["Borealis"]);
+    await hello(alpha, "home", aurora, run);
     expect(names()).toEqual(["Aurora"]);
     wait(6 * MINUTE);
     expect(names()).toEqual(["Aurora"]);
@@ -168,15 +171,15 @@ describe("a boat that says which one it is", () => {
   });
 
   test("stays known when another client gets its address", async () => {
-    await hello(alpha, "home", aurora);
+    await hello(alpha, "home", aurora, { epoch: 1 });
     wait(MINUTE);
-    await hello(alpha, "home", borealis);
+    await hello(alpha, "home", borealis, { epoch: 2 });
     expect(peers()).toEqual([
       { name: "Borealis", lastSeenMs: 0 },
       { name: "Aurora", lastSeenMs: MINUTE }
     ]);
     wait(MINUTE);
-    await hello(alpha, "someone");
+    await hello(alpha, "someone", null, { epoch: 3 });
     expect(peers()).toEqual([
       { name: "someone", lastSeenMs: 0 },
       { name: "Borealis", lastSeenMs: MINUTE },
@@ -212,6 +215,32 @@ test("a client that does not say which boat it is on is listed while it is conne
   ]);
   wait(6 * MINUTE);
   expect(peers()).toEqual([]);
+});
+
+describe("a HELLO that is not the newest from its address", () => {
+  const contact = () => [peers(), metrics.lastHeardAt];
+
+  test.each([
+    ["repeated", { epoch: 2 }],
+    ["from before a restart", { epoch: 1 }]
+  ])("does not count as contact when it is %s", async (_, run) => {
+    const old = helloPacket("home", aurora, run);
+    await pipeline.receivePacket(old, SECRET_KEY, alpha);
+    await hello(alpha, "home", aurora, { epoch: 2 });
+    wait(MINUTE);
+    const before = contact();
+    await pipeline.receivePacket(old, SECRET_KEY, alpha);
+    expect(contact()).toEqual(before);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
+  });
+
+  test("does not bring back a client whose session has ended", async () => {
+    const packet = helloPacket("home", aurora, { epoch: 1 });
+    await pipeline.receivePacket(packet, SECRET_KEY, alpha);
+    wait(6 * MINUTE);
+    await pipeline.receivePacket(packet, SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 6 * MINUTE }]);
+  });
 });
 
 test("data counts as contact, a repeated packet does not", async () => {
