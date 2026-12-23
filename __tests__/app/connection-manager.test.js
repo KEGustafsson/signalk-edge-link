@@ -292,6 +292,14 @@ describe("connection manager", () => {
       expect(bundle.state.deltaTimerTime).toBe(250);
 
       await expect(bundle.reloadRuntimeFile("other.json")).resolves.toBe(false);
+
+      // A stop while the files are read leaves them unused.
+      fs.writeFileSync(bundle.state.deltaTimerFile, JSON.stringify({ deltaTimer: 500 }));
+      const names = ["delta_timer.json", "sentence_filter.json", "subscription.json"];
+      const reloads = names.map((name) => bundle.reloadRuntimeFile(name));
+      manager.stop();
+      await expect(Promise.all(reloads)).resolves.toEqual([false, false, false]);
+      expect(bundle.state.deltaTimerTime).toBe(250);
     } finally {
       manager.stop();
     }

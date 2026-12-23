@@ -109,7 +109,7 @@ export function createConnection(
       ctx.setStatus(message, false);
       ctx.recordError("general", message);
     },
-    reloadRuntimeFile(filename: string) {
+    async reloadRuntimeFile(filename: string) {
       const handlers: Record<string, { flush(): Promise<boolean> }> = {
         "delta_timer.json": ctx.configHandlers.handleDeltaTimerChange,
         "subscription.json": { flush: ctx.services.applySubscription },
@@ -119,9 +119,10 @@ export function createConnection(
         ? handlers[filename]
         : null;
       if (!handler || state.isServerMode || state.stopped || !state.subscriptionFile) {
-        return Promise.resolve(false);
+        return false;
       }
-      return handler.flush();
+      // A stop while the file is read ends that without an error.
+      return (await handler.flush()) && !state.stopped;
     }
   };
 }

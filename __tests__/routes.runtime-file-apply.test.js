@@ -138,41 +138,23 @@ describe("a saved runtime file is applied to the running connection", () => {
       const save = (router) =>
         Promise.all([2000, 3000].map((deltaTimer) => call(router, "POST", { deltaTimer })));
 
-      test("is applied to the connection that has taken over meanwhile", async () => {
-        const applied = [];
-        const reload = (by) => async () => applied.push([by, onDisk().deltaTimer]) > 0;
-        const next = clientBundle("boat", dir, { reloadRuntimeFile: reload("next") });
-        const first = clientBundle("boat", dir, {
-          reloadRuntimeFile: async () => {
-            bundles[0] = next;
-            return reload("first")();
-          }
-        });
-        const bundles = [first];
-        const results = await save(setup(bundles));
-        expect(results.map(({ body: answer }) => answer.applied)).toEqual([true, true]);
-        expect(applied).toEqual([
-          ["first", 2000],
-          ["next", 3000]
-        ]);
-      });
-
       test.each([
         ["is gone", () => []],
-        ["has other files now", () => [clientBundle("boat", path.join(dir, "other"))]]
+        ["was restarted", (reloadRuntimeFile) => [clientBundle("boat", dir, { reloadRuntimeFile })]]
       ])("is refused when its connection %s", async (_, after) => {
+        const reload = jest.fn().mockResolvedValue(true);
         const first = clientBundle("boat", dir, {
           reloadRuntimeFile: async () => {
-            bundles.splice(0, 1, ...after());
+            bundles.splice(0, 1, ...after(reload));
             return true;
           }
         });
         const bundles = [first];
         const results = await save(setup(bundles));
         expect(results.map((res) => res.statusCode)).toEqual([200, 409]);
-        expect(results[1].body.error).toMatch(/was stopped before this could be saved/);
+        expect(results[1].body.error).toMatch(/stopped or restarted before this could be saved/);
         expect(onDisk()).toEqual({ deltaTimer: 2000 });
-        expect(fs.readdirSync(dir)).toEqual(["delta_timer.json"]);
+        expect(reload).not.toHaveBeenCalled();
       });
     });
 

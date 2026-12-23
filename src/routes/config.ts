@@ -539,11 +539,9 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: validationError });
         }
 
-        const result = await writeRuntimeConfigFile(
-          ctx,
-          { name: req.params.filename, path: filePath, findConnection: getFirstClientBundle },
-          req
-        );
+        const isCurrent = () => getFirstClientBundle() === bundle;
+        const file = { name: req.params.filename, path: filePath, bundle, isCurrent };
+        const result = await writeRuntimeConfigFile(ctx, file, req);
         if ("problem" in result) return sendWriteProblem(res, result.problem);
         res.set("ETag", fileTag(filePath, req.body));
         return res.status(200).json({ success: true, applied: result.applied });
