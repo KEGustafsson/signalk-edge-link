@@ -190,6 +190,7 @@ describe("listLinkPeers", () => {
       state: serverState([
         session("aurora", 200_000),
         // The clock has fractions of a millisecond.
+        session("cumulus", 300.2, null),
         session("aurora", 299.7, { rtt: 42, packetLoss: 0.01 }),
         session(null, 900, null),
         session(null, 700, {}),
@@ -198,6 +199,7 @@ describe("listLinkPeers", () => {
     });
     expect(listLinkPeers(state)).toEqual([
       { name: "aurora", lastSeenMs: 300, rtt: 42, packetLoss: 0.01 },
+      { name: "cumulus", lastSeenMs: 300 },
       { name: null, lastSeenMs: 700 },
       { name: null, lastSeenMs: 900 },
       { name: "aurora", lastSeenMs: 200_000 },

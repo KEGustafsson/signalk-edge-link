@@ -25,9 +25,8 @@ export interface LinkPeer {
   packetLoss?: number;
 }
 
-/** Whole milliseconds since a performance.now() time. */
 const since = (time: number | undefined): number | null =>
-  time === undefined ? null : Math.max(0, Math.round(performance.now() - time));
+  time === undefined ? null : Math.max(0, performance.now() - time);
 
 /** The link quality a sender reported, while it is current. */
 function reportedQuality({
@@ -48,13 +47,13 @@ export function listLinkPeers(state: InstanceState): LinkPeer[] {
   const { senders = [] } = (state.pipelineServer?.getMetrics?.() ?? {}) as {
     senders?: ListedSender[];
   };
-  return senders
+  return [...senders]
+    .sort((a, b) => b.heardAt - a.heardAt)
     .map((sender) => ({
       name: sender.name,
-      lastSeenMs: since(sender.heardAt) ?? 0,
+      lastSeenMs: Math.round(since(sender.heardAt) ?? 0),
       ...reportedQuality(sender)
-    }))
-    .sort((a, b) => a.lastSeenMs - b.lastSeenMs);
+    }));
 }
 
 /** A status that is not the link's own report: startup, socket or subscription trouble. */
