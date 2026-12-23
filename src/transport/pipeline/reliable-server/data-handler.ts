@@ -240,6 +240,7 @@ async function trackDataSequence(
   metrics.lastHeardAt = performance.now();
   if (session) {
     session.hasReceivedData = true;
+    session.heardAt = metrics.lastHeardAt;
   }
   // On first DATA from a new session, request full-status replay if enabled.
   if (session && !session.statusRequested && state.options?.requestFullStatusOnRestart) {

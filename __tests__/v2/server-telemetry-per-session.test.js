@@ -145,3 +145,36 @@ test("a report with no accepted value does not take or refresh the slot", async 
     pipeline.stop();
   }
 });
+
+test("the next client at an address does not inherit the last one's telemetry", async () => {
+  const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+  const state = {
+    options: { secretKey: SECRET_KEY, udpPort: 12345, protocolVersion: 3, reliability: {} },
+    socketUdp: { send: (b, p, a, cb) => cb && cb(null) },
+    instanceId: null
+  };
+  state.options.authenticatedHeaders = false;
+  const pipeline = createPipeline(3, "server", app, state, createMetrics());
+  const rinfo = { address: "10.0.0.1", port: 1000 };
+  const hello = (name) =>
+    pipeline.receivePacket(
+      new PacketBuilder({
+        protocolVersion: 3,
+        secretKey: SECRET_KEY,
+        initialSequence: 200
+      }).buildHelloPacket({ clientId: name, instanceId: name }),
+      SECRET_KEY,
+      rinfo
+    );
+  try {
+    await report(pipeline, rinfo, "alpha", 42);
+    await hello("alpha");
+    expect(pipeline.getMetrics().senders).toMatchObject([
+      { name: "alpha", remoteTelemetry: { rtt: 42 } }
+    ]);
+    await hello("bravo");
+    expect(pipeline.getMetrics().senders).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+  } finally {
+    pipeline.stop?.();
+  }
+});

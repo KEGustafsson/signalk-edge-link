@@ -12,7 +12,7 @@
 
 import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
 import { keyOptions, reportReceiveError } from "./receive-errors";
-import { announcedSender } from "./senders";
+import { identifySender } from "./senders";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
@@ -230,10 +230,7 @@ function parseHelloInfo(
       // A HELLO from before the last restart is a late or a replayed one.
       if (!(info.epoch < previousEpoch)) {
         const { secretKey = "" } = ctx.state.options ?? {};
-        session.sender = announcedSender(
-          session,
-          decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx))
-        );
+        identifySender(ctx, session, decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx)));
       }
       // Mark the handshake first and unconditionally — a pre-H3 peer sends no
       // epoch, and its DATA must still be distinguishable from a rotated-port
@@ -402,8 +399,9 @@ async function dispatchByType(
       noteHeard(ctx, rinfo);
       return;
     case PacketType.HELLO:
-      noteHeard(ctx, rinfo);
+      // First: it can name another sender than the one last heard here.
       await handleHelloPacket(ctx, parsed, secretKey, rinfo);
+      noteHeard(ctx, rinfo);
       return;
     case PacketType.METADATA:
       await handleMetadataDispatch(ctx, parsed, secretKey, rinfo);

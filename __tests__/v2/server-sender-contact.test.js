@@ -91,23 +91,6 @@ test("a heartbeat refreshes the contact with an idle sender", async () => {
   expect(metrics.lastHeardAt).toBe(performance.now());
 });
 
-test("a sender stays known after its session expired, with the time it was last heard", async () => {
-  await hello(alpha, "alpha");
-  await hello({ address: "10.0.0.2", port: 2000 }, "bravo");
-  wait(6 * MINUTE);
-  await hello({ address: "10.0.0.2", port: 2000 }, "bravo");
-  expect(pipeline.getMetrics().sessions).toHaveLength(1);
-  expect(peers()).toEqual([
-    { name: "bravo", lastSeenMs: 0 },
-    { name: "alpha", lastSeenMs: 6 * MINUTE }
-  ]);
-
-  // Back from another port, as after a network change.
-  await hello({ ...alpha, port: 1001 }, "alpha");
-  expect(peers()).toContainEqual({ name: "alpha", lastSeenMs: 0 });
-  expect(peers()).toHaveLength(2);
-});
-
 test("heartbeats keep an idle sender's session", async () => {
   await hello(alpha, "alpha");
   for (let i = 0; i < 10; i++) {
@@ -120,6 +103,16 @@ test("heartbeats keep an idle sender's session", async () => {
 
 describe("a boat that says which one it is", () => {
   const moved = { ...alpha, port: 1001 };
+  const other = { address: "10.0.0.2", port: 1000 };
+
+  test("stays known after its session ended, with the time it was last heard", async () => {
+    await hello(alpha, "home", aurora);
+    wait(6 * MINUTE);
+    expect(pipeline.getMetrics().sessions).toHaveLength(0);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 6 * MINUTE }]);
+    await hello(moved, "home", aurora);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
+  });
 
   test("counts once when its address changes, also with both sessions alive", async () => {
     await hello(alpha, "home", aurora);
@@ -131,86 +124,111 @@ describe("a boat that says which one it is", () => {
     wait(MINUTE);
     await heartbeat(alpha);
     expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
-    wait(6 * MINUTE);
-    expect(pipeline.getMetrics().sessions).toHaveLength(0);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 6 * MINUTE }]);
   });
 
-  test("keeps its latest contact when an older session ends last", async () => {
-    // The session at the newer address ends first, here because it makes room.
-    await hello(moved, "home", aurora);
-    await hello({ address: "10.0.0.2", port: 1 }, "home", aurora);
+  test("counts once when its connection is renamed", async () => {
+    await hello(alpha, "home", aurora);
+    await hello(moved, "home-renamed", aurora);
+    expect(names()).toEqual(["Aurora"]);
+  });
+
+  test("counts once when it learns its own identity after it connected", async () => {
+    await hello(alpha, "home");
+    expect(names()).toEqual(["home"]);
+    await hello(alpha, "home", aurora);
+    expect(names()).toEqual(["Aurora"]);
+    wait(6 * MINUTE);
+    expect(names()).toEqual(["Aurora"]);
+  });
+
+  test("keeps its latest contact and name when an older session ends last", async () => {
+    // Heard last at `moved`, whose session ends first because it makes room.
+    await hello(moved, "home", { ...aurora, name: "Aurora II" });
+    await hello(other, "home", aurora);
     wait(MINUTE);
     await heartbeat(moved);
     for (let i = 1; i <= MAX_SESSIONS_PER_IP; i++) {
       elapsed += 1;
       await hello({ ...alpha, port: 2000 + i }, `sender-${i}`);
     }
-    const age = () => peers().find((peer) => peer.name === "Aurora").lastSeenMs;
-    expect(age()).toBe(MAX_SESSIONS_PER_IP);
+    const entry = () => peers().find((peer) => peer.name.startsWith("Aurora"));
+    expect(entry()).toEqual({ name: "Aurora II", lastSeenMs: MAX_SESSIONS_PER_IP });
     wait(6 * MINUTE);
-    expect(pipeline.getMetrics().sessions).toHaveLength(0);
-    expect(age()).toBe(6 * MINUTE + MAX_SESSIONS_PER_IP);
+    expect(peers()).toEqual([{ name: "Aurora II", lastSeenMs: 6 * MINUTE + MAX_SESSIONS_PER_IP }]);
   });
 
   test("is told apart from others that joined with the same pairing code", async () => {
     await hello(alpha, "home", aurora);
-    wait(6 * MINUTE);
-    await hello({ address: "10.0.0.9", port: 1000 }, "home", borealis);
+    wait(MINUTE);
+    await hello(other, "home", borealis);
     expect(peers()).toEqual([
       { name: "Borealis", lastSeenMs: 0 },
-      { name: "Aurora", lastSeenMs: 6 * MINUTE }
+      { name: "Aurora", lastSeenMs: MINUTE }
     ]);
-    await hello(moved, "home", aurora);
-    expect(names()).toEqual(["Aurora", "Borealis"]);
-    expect(peers().every((peer) => peer.lastSeenMs === 0)).toBe(true);
+  });
+
+  test("stays known when another client gets its address", async () => {
+    await hello(alpha, "home", aurora);
+    wait(MINUTE);
+    await hello(alpha, "home", borealis);
+    expect(peers()).toEqual([
+      { name: "Borealis", lastSeenMs: 0 },
+      { name: "Aurora", lastSeenMs: MINUTE }
+    ]);
+    wait(MINUTE);
+    await hello(alpha, "someone");
+    expect(peers()).toEqual([
+      { name: "someone", lastSeenMs: 0 },
+      { name: "Borealis", lastSeenMs: MINUTE },
+      { name: "Aurora", lastSeenMs: 2 * MINUTE }
+    ]);
   });
 
   test("is not hidden by its own HELLO replayed from elsewhere", async () => {
     await hello(alpha, "home", aurora);
     wait(MINUTE);
     await hello({ address: "10.9.9.9", port: 9 }, "home", aurora);
-    wait(1000);
+    wait(MINUTE);
     await heartbeat(alpha);
-    wait(2 * MINUTE);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: expect.closeTo(2 * MINUTE, -4) }]);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
   });
 
   test("is not renamed by a HELLO from before the last restart at its address", async () => {
     await hello(alpha, "home", aurora, { epoch: 1 });
     await hello(alpha, "home", borealis, { epoch: 2 });
     await hello(alpha, "home", aurora, { epoch: 1 });
-    expect(names()).toEqual(["Borealis"]);
+    expect(peers()[0]).toEqual({ name: "Borealis", lastSeenMs: 0 });
+    expect(names()).toEqual(["Aurora", "Borealis"]);
   });
 });
 
-test("clients without a vessel are listed one by one while connected, then as one", async () => {
-  const other = { address: "10.0.0.9", port: 1000 };
-  await hello(other, "boat");
+test("a client that does not say which boat it is on is listed while it is connected", async () => {
+  await hello({ address: "10.0.0.9", port: 1000 }, "boat");
   wait(MINUTE);
   await hello(alpha, "boat");
   expect(peers()).toEqual([
     { name: "boat", lastSeenMs: 0 },
     { name: "boat", lastSeenMs: MINUTE }
   ]);
-  for (let i = 0; i < 6; i++) {
-    wait(MINUTE);
-    await heartbeat(alpha);
-  }
-  // The other session has ended. It may have been this client all along.
-  expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
   wait(6 * MINUTE);
-  expect(peers()).toEqual([{ name: "boat", lastSeenMs: 6 * MINUTE }]);
+  expect(peers()).toEqual([]);
 });
 
-test("a sender whose session makes room for others stays listed", async () => {
-  await hello(alpha, "alpha");
-  for (let i = 1; i <= MAX_SESSIONS_PER_IP; i++) {
-    elapsed += 1;
-    await hello({ ...alpha, port: 2000 + i }, `sender-${i}`);
-  }
-  expect(pipeline.getMetrics().sessions).toHaveLength(MAX_SESSIONS_PER_IP);
-  expect(peers()).toContainEqual({ name: "alpha", lastSeenMs: MAX_SESSIONS_PER_IP });
+test("data counts as contact, a repeated packet does not", async () => {
+  await hello(alpha, "home", aurora);
+  const packet = builder().buildDataPacket(
+    encryptBinary(brotliCompressSync(Buffer.from("[]")), SECRET_KEY),
+    {
+      compressed: true,
+      encrypted: true
+    }
+  );
+  wait(MINUTE);
+  await pipeline.receivePacket(packet, SECRET_KEY, alpha);
+  expect(peers()[0].lastSeenMs).toBe(0);
+  wait(MINUTE);
+  await pipeline.receivePacket(packet, SECRET_KEY, alpha);
+  expect(peers()[0].lastSeenMs).toBe(MINUTE);
 });
 
 test("a payload counts as accepted only when some of it could be used", async () => {
@@ -245,27 +263,6 @@ test("a payload counts as accepted only when some of it could be used", async ()
     ])
   );
   expect(metrics.lastAcceptedAt).toBe(performance.now());
-});
-
-test("a client without a vessel never replaces boats that are known", async () => {
-  const at = (n) => ({ address: `10.0.0.${n}`, port: 1000 });
-  await hello(at(1), "home", aurora);
-  await hello(at(2), "home", borealis);
-  await hello(at(3), "home");
-  expect(names()).toEqual(["Aurora", "Borealis", "home"]);
-  wait(6 * MINUTE);
-  expect(pipeline.getMetrics().sessions).toHaveLength(0);
-  expect(names()).toEqual(["Aurora", "Borealis", "home"]);
-  await hello({ ...at(3), port: 2000 }, "home");
-  expect(names()).toEqual(["Aurora", "Borealis", "home"]);
-});
-
-test("a sender that gets the address of one that left does not replace it", async () => {
-  await hello(alpha, "home", aurora);
-  wait(6 * MINUTE);
-  await hello(alpha, "other");
-  wait(6 * MINUTE);
-  expect(names()).toEqual(["Aurora", "other"]);
 });
 
 test("a Basic client with this key is recognised; other packets are not", async () => {

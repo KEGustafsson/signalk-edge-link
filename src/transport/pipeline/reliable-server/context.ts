@@ -226,8 +226,8 @@ export interface ServerContext {
    * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
    */
   handshakedAddresses: Map<string, number>;
-  /** Senders whose session was removed (see senders.ts). Some may be back by now. */
-  departedSenders: Map<string, SenderId & { heardAt: number }>;
+  /** Vessels whose session was removed, by context (see senders.ts). Some may be back by now. */
+  departedVessels: Map<string, { name: string | null; heardAt: number }>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
   sourceRefs: SourceRefCache;
@@ -516,7 +516,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
     replayGuards: new Map<string, ReplayGuard>(),
     handshakedAddresses: new Map<string, number>(),
-    departedSenders: new Map(),
+    departedVessels: new Map(),
     sourceRefs: createSourceRefCache(),
     fleet: createFleetServerState({ state }),
     mut: createMutableState()

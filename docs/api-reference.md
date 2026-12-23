@@ -114,7 +114,7 @@ Full statistics for the first instance. Top-level keys:
 
 `GET /connections/:id/metrics` returns these keys for one connection, adds `instanceId`, and never includes `managementAuth`.
 
-`health` is described under [Connection health](#connection-health). `peers` lists the clients of an Advanced (v3) server, those in contact and those that were (the last 100). `name` is the vessel's name when the client sent one, otherwise the connection ID it announced, or `null`. Each entry has `lastSeenMs`, and the `rtt` and `packetLoss` it currently reports. Clients can share a name: the list has an entry for each. A client that sends no vessel leaves the list when its session ends while another one with its connection ID is connected. The list holds no addresses and is empty everywhere else.
+`health` is described under [Connection health](#connection-health). `peers` lists who sends to an Advanced (v3) server: one entry for each vessel in contact, and for the last 100 that were. A client that does not say which vessel it is on has an entry for each of its sessions, while they last. `name` is the vessel's name, otherwise the connection ID, or `null`; vessels can share a name. Each entry has `lastSeenMs`, and the `rtt` and `packetLoss` it currently reports. The list holds no addresses and is empty everywhere else.
 
 ### GET /network-metrics
 

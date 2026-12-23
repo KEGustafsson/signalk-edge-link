@@ -108,7 +108,6 @@ export function getOrCreateSession(
   const existing = clientSessions.get(key);
   if (existing) {
     existing.lastPacketTime = Date.now();
-    existing.heardAt = performance.now();
     return existing;
   }
 
@@ -128,7 +127,6 @@ export function getOrCreateSession(
   if (clientSessions.has(key)) {
     const session = clientSessions.get(key)!;
     session.lastPacketTime = Date.now();
-    session.heardAt = performance.now();
     return session;
   }
 

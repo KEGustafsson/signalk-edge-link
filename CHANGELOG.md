@@ -13,7 +13,7 @@ All notable changes to signalk-edge-link are documented here.
   from an unexpected address, or a bonding link that is down. The result is
   `health` in `GET /connections` and the metrics responses.
 - An Advanced (v3) server lists its clients by vessel name with their last
-  contact, delay and loss (`peers` in the metrics responses), including those
+  contact, delay and loss (`peers` in the metrics responses), including vessels
   that went quiet.
 - Day and night colours, following the device unless set.
 - `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
