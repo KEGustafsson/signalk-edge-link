@@ -220,12 +220,13 @@ the server may have a new session for it by then, or see a new address. That one
 is repeated once, after 30 seconds.
 
 A HELLO is outdated when neither its `epoch` nor its `timestamp` is higher than
-in every HELLO that the server has accepted from the same address and port. That
-is so for every copy of an accepted HELLO. The server ignores it, except in a
-session that DATA created and that no current HELLO has named: there it still
-tells who the client is, until another HELLO does. It never counts as contact,
-and its `resync` is not honoured. The exception lets in a client before 4.4.0
-whose clock was set back.
+in every HELLO that the server has accepted from the same address and port, as in
+a copy of an accepted one. A HELLO that carries neither (from a client before
+2.8.0) cannot be judged and is never outdated. The server ignores an outdated
+HELLO, except in a session that DATA created and that no current HELLO has named:
+there it still tells who the client is, until another HELLO does. It never counts
+as contact, and its `resync` is not honoured. The exception lets in a client
+before 4.4.0 whose clock was set back.
 
 Optional `"resync": true`: sent by a bonded client after a failover or
 failback, on the new link, until the server answers there. The session behind
