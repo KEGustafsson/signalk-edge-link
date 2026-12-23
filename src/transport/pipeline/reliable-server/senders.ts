@@ -65,6 +65,9 @@ export function identifySender(
   if (!sameClient) {
     rememberDeparted(ctx, session);
     forgetTelemetry(ctx, session);
+  } else if (session.sender && sender) {
+    Object.assign(session.sender, sender);
+    return;
   }
   session.sender = sender;
 }

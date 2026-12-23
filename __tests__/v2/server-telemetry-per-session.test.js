@@ -220,14 +220,28 @@ describe("when another client gets the address", () => {
     expect([metrics.rtt, metrics.jitter]).toEqual([900, undefined]);
   });
 
-  test("a report still being read does not count for it", async () => {
-    await hello("alpha", 1);
+  test.each([
+    ["with", 1, 2],
+    ["without", undefined, undefined]
+  ])("a report still being read does not count for it, %s epochs", async (_, first, second) => {
+    await hello("alpha", first);
     const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
-    await hello("bravo", 2);
+    await hello("bravo", second);
     await late;
-    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("predates its epoch change"));
+    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("predates its last HELLO"));
     expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
     expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
+  });
+
+  test.each([
+    ["with", 1],
+    ["without", undefined]
+  ])("a report still being read counts after a repeated greeting, %s epochs", async (_, epoch) => {
+    await hello("alpha", epoch);
+    const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("alpha", epoch);
+    await late;
+    expect(reported()).toMatchObject([{ name: "alpha", remoteTelemetry: { rtt: 42 } }]);
   });
 
   test("a client that renames itself while it runs keeps its readings", async () => {
