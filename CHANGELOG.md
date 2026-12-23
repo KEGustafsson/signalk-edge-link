@@ -45,11 +45,25 @@ All notable changes to signalk-edge-link are documented here.
   could take up to 5 minutes to learn who it was, and dropped its link telemetry
   until then. The client now introduces itself again when the server
   acknowledges data after 5 seconds or more without an answer.
+- When the network gave a client another address or port, an Advanced (v3) server
+  lost 30 to 60 seconds of its data, until the client noticed and introduced itself
+  again. The server now follows the client at once.
 - An older value could replace a newer one when a small packet arrived right after
   a large one and was unpacked first. Each packet is now handled as it arrives,
   which also takes less computing time.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
+
+### Security
+
+- **One recorded packet could shut a client out of an Advanced (v3) server.** The
+  server kept its record of what had arrived for each address. A packet of another
+  client, or of an earlier run of the same one, sent again from the address of a
+  client, could make the server refuse all data of that client until the client was
+  restarted. The same could happen without an attacker, when a network gave a
+  client an address that another one had used before. The server now keeps that
+  record for each client, wherever its packets come from, and refuses only what
+  has arrived. Servers from 3.0.0 to 4.5.0 are affected. Clients need no update.
 
 ## [4.5.0] - 2026-12-09
 

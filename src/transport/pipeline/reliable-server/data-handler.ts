@@ -23,12 +23,13 @@ import { isCompactDeltaArray, decodeCompactDeltaArray } from "../../../codec/com
 import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../../codec/source-dispatch";
 import { ParsedPacket } from "../../../codec/packet-codec";
 import {
-  getOrCreateSession,
   recordDataReceipt,
+  sendAck,
   sendFullStatusRequest,
+  sessionOf,
   udpPacketRateLimited
 } from "./sessions";
-import { rejectAlreadySeenPacket, rejectReplayedDataPacket } from "./data-gate";
+import { admitData } from "./data-gate";
 import { ingestRemoteTelemetry } from "./telemetry";
 import { fleetOriginRejected } from "./fleet";
 import {
@@ -38,7 +39,13 @@ import {
   type DeltaReceiveHooks
 } from "./source-refs";
 import { noteUplink } from "./fleet-relay";
-import type { ServerContext, ClientSession } from "./context";
+import {
+  isSamePlace,
+  type ClientRun,
+  type ClientSession,
+  type Place,
+  type ServerContext
+} from "./context";
 import type { Delta } from "../../../foundation/types";
 
 import { MAX_PARSE_PAYLOAD_SIZE, MAX_DELTAS_PER_PACKET } from "../../../foundation/constants";
@@ -201,33 +208,26 @@ function processDelta(
 }
 
 /**
- * Sequence-track an authenticated DATA packet that passed the replay gate.
- * Returns false (stop) for a duplicate (after reflecting an immediate ACK);
- * otherwise records the accepted packet's bookkeeping (counters, full-status
- * trigger, loss window) and returns true to continue with payload processing.
+ * The bookkeeping for a DATA packet that the gate has admitted: sequence, counters,
+ * full-status trigger and loss window.
  */
 function trackDataSequence(
   ctx: ServerContext,
   session: ClientSession | null,
   parsed: ParsedPacket,
-  secretKey: string,
-  rinfo?: { address: string; port: number }
-): boolean {
+  secretKey: string
+): void {
   const { app, state, metrics } = ctx;
 
   const seqResult = session
     ? session.sequenceTracker.processSequence(parsed.sequence)
-    : { duplicate: false, resynced: false, lateArrival: false, recovered: false };
-
-  if (rejectAlreadySeenPacket(ctx, session, parsed, seqResult, rinfo)) {
-    return false;
-  }
+    : { duplicate: false, resynced: false, recovered: false };
   if (session) {
-    session.dataRefusedAt = 0;
     recordDataReceipt(session, parsed.sequence, Date.now());
-    if (seqResult.resynced) {
+    if (seqResult.resynced || seqResult.duplicate) {
       // The sender's dedup cache is not aligned with a stream the tracker
-      // just re-baselined on; expand nothing from the old cache.
+      // just re-baselined on, nor with what somebody else has sent: that is where
+      // another packet with this sequence came from. Expand nothing from the old cache.
       session.valueDedupState = null;
     }
     if (seqResult.recovered) {
@@ -254,7 +254,6 @@ function trackDataSequence(
   if (session) {
     updateLossWindow(ctx, session, parsed.sequence >>> 0, seqResult.resynced);
   }
-  return true;
 }
 
 /** Log and record a DATA payload refused for exceeding MAX_PARSE_PAYLOAD_SIZE. */
@@ -402,14 +401,11 @@ function decodeAndDispatchPayload(
   app.debug(`v2 received: seq=${parsed.sequence}, ${deltaCount} deltas, ${packet.length} bytes`);
 }
 
-/** Get or create the DATA sender's session; a new one starts its rate window. */
-function allocateDataSession(
-  ctx: ServerContext,
-  rinfo: { address: string; port: number },
-  existing: ClientSession | null
-): ClientSession | null {
-  const session = getOrCreateSession(ctx, rinfo);
-  if (session && !existing) {
+/** Get or create the session of a run that DATA came from; a new one starts its rate window. */
+function sessionForData(ctx: ServerContext, run: ClientRun): ClientSession {
+  const isNew = !ctx.clientSessions.has(run.key);
+  const session = sessionOf(ctx, run);
+  if (isNew) {
     session.rateLimitCount = 1;
     session.rateLimitWindowStart = Date.now();
   }
@@ -438,15 +434,14 @@ export function handleDataPacket(
   packet: Buffer,
   parsed: ParsedPacket,
   secretKey: string,
-  rinfo?: { address: string; port: number }
+  rinfo?: Place,
+  verified?: ClientRun
 ): void {
-  const { metrics, stretchAsciiKey, clientSessions } = ctx;
-  const peerKey = rinfo ? `${rinfo.address}:${rinfo.port}` : null;
+  const { metrics, stretchAsciiKey } = ctx;
 
   // DATA packet. AES-GCM payload decryption is the first hard authentication
   // boundary, so rate-limit and decrypt BEFORE allocating a session.
-  const existingDataSession = peerKey ? (clientSessions.get(peerKey) ?? null) : null;
-  if (udpPacketRateLimited(ctx, existingDataSession, rinfo, "DATA")) {
+  if (udpPacketRateLimited(ctx, rinfo, "DATA")) {
     return;
   }
 
@@ -455,21 +450,20 @@ export function handleDataPacket(
 
   // Replay gate before any session is allocated: allocating first could evict
   // another session at the per-address cap for a packet about to be refused.
-  if (rejectReplayedDataPacket(ctx, existingDataSession, parsed, rinfo)) {
+  const run = rinfo ? admitData(ctx, parsed, rinfo, verified) : null;
+  if (rinfo && !run) {
     return;
   }
 
   // Payload authenticated and fresh: only now allocate the session and touch
   // sequence/NAK/loss state.
-  const session = rinfo ? allocateDataSession(ctx, rinfo, existingDataSession) : null;
-  if (rinfo && !session) {
-    // Over per-IP session cap: drop after auth without creating state.
-    return;
-  }
+  const session = run ? sessionForData(ctx, run) : null;
 
   // A payload that cannot be read counts as arrived: sent again, it would be the same.
-  if (!trackDataSequence(ctx, session, parsed, secretKey, rinfo)) {
-    return;
+  trackDataSequence(ctx, session, parsed, secretKey);
+  if (session && rinfo && !isSamePlace(session, rinfo)) {
+    // The periodic ACK goes to the address that the session is still at.
+    void sendAck(ctx, session, rinfo);
   }
 
   const decompressed = decompressOrNull(decrypted);

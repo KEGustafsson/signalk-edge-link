@@ -19,7 +19,7 @@ Protocol v2 (reliable transport with a CRC-only, unauthenticated control plane) 
 | Path metadata transport       | —                            | METADATA packet                                                                        |
 | Fleet sharing                 | —                            | yes (not with bonding)                                                                 |
 | DATA/METADATA overhead        | 28 bytes                     | 43 bytes, plus 16 with `authenticatedHeaders`                                          |
-| Safe on untrusted networks    | partial                      | authenticated, with replay limits ([security.md](security.md#data-anti-replay-window)) |
+| Safe on untrusted networks    | partial                      | authenticated, with stated replay limits ([security.md](security.md#replayed-packets)) |
 
 v1 has no control packets to forge, but also no recovery. Use it only on stable, trusted links such as a LAN.
 
@@ -102,7 +102,7 @@ Settings are in [configuration-reference.md](configuration-reference.md); send-r
 
 Control packets (ACK, NAK, HEARTBEAT, HELLO, HELLO_ACK, META_REQUEST, FULL_STATUS_REQUEST, FLEET_ACK and FLEET_NAK) carry a plaintext payload and a 16-byte truncated HMAC-SHA256 tag over the first 13 header bytes and the payload, keyed by `secretKey`. A host without the key cannot forge an ACK, NAK, HELLO or snapshot request. FLEET_DATA carries a 4-byte stream ID followed by AES-GCM ciphertext, and always carries the same HMAC tag over the header and that payload, whatever `authenticatedHeaders` is set to. With `epochBoundAuth`, the HMAC input of every tagged packet except HELLO also includes the 8-byte connection epoch ([spec §5.1](protocol-v3-spec.md#51-epoch-bound-authentication-optional)).
 
-DATA and METADATA are protected by the GCM tag. With `authenticatedHeaders` (default `true`) they also carry a 16-byte HMAC tag that binds the header to the ciphertext. `epochBoundAuth` (default `false`, both ends 4.0.0+) also binds DATA and METADATA tags to the connection epoch, which blocks most cross-epoch and spoofed-source replays ([spec §5.1](protocol-v3-spec.md#51-epoch-bound-authentication-optional)). HELLO is not epoch-bound, so a captured HELLO replayed from a new address, or from any address after a server restart (replay guards are kept in memory only), followed by DATA from the same capture, is still accepted once ([security.md](security.md#data-anti-replay-window)).
+DATA and METADATA are protected by the GCM tag. With `authenticatedHeaders` (default `true`) they also carry a 16-byte HMAC tag that binds the header to the ciphertext. `epochBoundAuth` (default `false`, both ends 4.0.0+) also binds DATA and METADATA tags to the connection epoch, so the server accepts them only as part of a run that it has had a HELLO of ([spec §5.1](protocol-v3-spec.md#51-epoch-bound-authentication-optional)). HELLO is not epoch-bound, so after a restart of the server, which empties its memory, a captured HELLO followed by DATA from the same capture is still accepted once ([security.md](security.md#replayed-packets)).
 
 ### Settings both peers must match
 

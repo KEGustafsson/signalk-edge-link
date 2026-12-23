@@ -260,7 +260,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
     );
   });
 
-  test("server dedupes duplicate envelopes (same envSeq replayed)", async () => {
+  test("a METADATA packet that arrives twice is applied once", async () => {
     const { wire, client, server, serverApp, serverMetrics } = makeWiredPair();
     await client.sendMetadata(
       [{ context: "vessels.self", path: "a", meta: { units: "m" } }],
@@ -272,7 +272,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
     // Replay the same wire bytes twice — the second copy must be rejected.
     await deliverWire(server, [...wire, ...wire]);
     expect(serverApp.handleMessage).toHaveBeenCalledTimes(1);
-    expect(serverMetrics.metrics.duplicatePackets).toBeGreaterThan(0);
+    expect(serverMetrics.metrics.replayedPackets).toBe(wire.length);
   });
 
   test("two snapshots in order both apply (envSeq advances)", async () => {

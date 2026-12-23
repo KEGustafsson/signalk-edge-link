@@ -13,7 +13,7 @@
 import { decodeFleetIdentity, type FleetIdentity } from "../../../codec/fleet-identity";
 import { FLEET_CAPABILITY } from "../../../foundation/constants";
 import { ensureFleetMetrics } from "../../fleet/common";
-import type { ServerContext, ClientSession } from "./context";
+import { isSamePlace, type ServerContext, type ClientSession } from "./context";
 import {
   createSessionState,
   leaveFleet,
@@ -61,18 +61,18 @@ function claimMembership(
   ctx: ServerContext,
   session: ClientSession,
   identity: FleetIdentity,
-  restarted: boolean,
   order: HelloOrder
 ): boolean {
   // Newest HELLO wins a duplicate vessel claim.
   const owner = memberSession(ctx, identity.self);
   if (owner && owner !== session) {
-    ensureFleetMetrics(ctx.metrics).identityConflicts++;
+    // Not when the client only restarted.
+    if (!isSamePlace(owner, session)) ensureFleetMetrics(ctx.metrics).identityConflicts++;
     ctx.app.debug(`[fleet] ${identity.self} moved from ${owner.key} to ${session.key}`);
     leaveFleet(ctx, owner);
   }
   const existing = session.fleet;
-  const keepStream = !!existing && existing.self === identity.self && !restarted;
+  const keepStream = !!existing && existing.self === identity.self;
   if (keepStream) {
     existing!.nonce = identity.nonce;
     existing!.pathFilter = identity.pathFilter ?? null;
@@ -80,15 +80,17 @@ function claimMembership(
     // any tokens above the new depth.
     existing!.bytesPerSec = sessionRateCeiling(ctx, identity);
   } else {
-    // Carry the snapshot time across re-creation: a client that keeps
-    // advancing its epoch must not get a fresh snapshot allowance each time.
-    const lastSnapshotAt = existing?.lastSnapshotAt ?? 0;
+    // Carry the snapshot time over: a client that keeps restarting must not get a
+    // fresh snapshot allowance each time.
+    const { snapshotAt = 0 } = ctx.fleet!.helloMarks.get(identity.self) ?? {};
     leaveFleet(ctx, session);
     session.fleet = createSessionState(ctx, identity);
-    session.fleet.lastSnapshotAt = lastSnapshotAt;
+    // The clock can have been set back since.
+    session.fleet.lastSnapshotAt = snapshotAt <= Date.now() ? snapshotAt : 0;
   }
   session.fleet!.lastHello = order;
   ctx.fleet!.members.set(identity.self, session.key);
+  Object.assign(ctx.runs.get(session.key) ?? {}, { vessel: identity.self });
   refreshMemberCount(ctx);
   return !keepStream;
 }
@@ -125,15 +127,11 @@ function deferHello(ctx: ServerContext, session: ClientSession): void {
   ctx.app.debug(`[fleet] own vessel ID not resolved yet; fleet HELLO from ${session.key} deferred`);
 }
 
-/**
- * Handle the fleet part of an authenticated HELLO. `restarted` is true when
- * the HELLO advanced the peer's epoch (client restart).
- */
+/** Handle the fleet part of an authenticated HELLO. */
 export function handleFleetHello(
   ctx: ServerContext,
   session: ClientSession,
-  info: Record<string, unknown>,
-  restarted: boolean
+  info: Record<string, unknown>
 ): void {
   const order = helloOrder(info);
   // A client's HELLOs are strictly ordered (fleet-replay HelloOrder), so a
@@ -183,7 +181,7 @@ export function handleFleetHello(
     ctx.app.debug(`[fleet] replayed fleet HELLO for ${identity.self} from ${session.key} ignored`);
     return;
   }
-  const newStream = claimMembership(ctx, session, identity, restarted, order);
+  const newStream = claimMembership(ctx, session, identity, order);
   void answer(true);
   if (newStream) {
     queueJoinSnapshots(ctx, session, identity.self);

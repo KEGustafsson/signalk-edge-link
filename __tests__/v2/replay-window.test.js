@@ -5,9 +5,7 @@ const { ReplayWindow } = require("../../lib/transport/reliability/replay-window"
 describe("ReplayWindow", () => {
   test("accepts the first sequence (establishes the baseline)", () => {
     const w = new ReplayWindow();
-    expect(w.isEmpty).toBe(true);
     expect(w.accept(100)).toBe(true);
-    expect(w.isEmpty).toBe(false);
   });
 
   test("accepts strictly increasing sequences", () => {
@@ -39,12 +37,11 @@ describe("ReplayWindow", () => {
     expect(w.accept(95)).toBe(true); // within the window, unseen → accept
   });
 
-  test("reset re-accepts a previously seen sequence (epoch change)", () => {
+  test("reset re-accepts a previously seen sequence (another stream)", () => {
     const w = new ReplayWindow();
     w.accept(7);
     expect(w.accept(7)).toBe(false);
     w.reset();
-    expect(w.isEmpty).toBe(true);
     expect(w.accept(7)).toBe(true);
   });
 

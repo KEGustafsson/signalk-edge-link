@@ -25,7 +25,7 @@ import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
-import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
+import { awaitReport, retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
   memberSession,
@@ -254,6 +254,7 @@ async function transmitFleetData(
   if (!fleetSession.confirmed) {
     fleetSession.unconfirmedSentAt = fleetSession.lastSentAt;
   }
+  awaitReport(fleetSession, seq);
   await sendFleetPacket(ctx, session, packet);
   const metrics = ensureFleetMetrics(ctx.metrics);
   metrics.packetsSent++;

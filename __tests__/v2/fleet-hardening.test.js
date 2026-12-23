@@ -7,9 +7,17 @@
  */
 
 const { createServerContext } = require("../../src/transport/pipeline/reliable-server/context");
-const { getOrCreateSession } = require("../../src/transport/pipeline/reliable-server/sessions");
+const {
+  followClients,
+  unnamedRunAt
+} = require("../../src/transport/pipeline/reliable-server/runs");
+const {
+  removeSession,
+  sessionOf
+} = require("../../src/transport/pipeline/reliable-server/sessions");
 const {
   createSessionState,
+  fleetOriginRejected,
   onFleetDelta,
   requeuePending
 } = require("../../src/transport/pipeline/reliable-server/fleet");
@@ -45,7 +53,7 @@ function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000" }
     }
   };
   const ctx = createServerContext({ app, state, metricsApi: makeMetricsApi() });
-  const session = getOrCreateSession(ctx, { address: "10.0.0.1", port: 1 });
+  const session = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.1", port: 1 }));
   session.fleet = createSessionState(ctx, { self: "vessels.me", nonce: "0123456789abcdef" });
   // Unless a test says otherwise, the client has already confirmed the
   // stream with a FLEET_ACK (§15.4).
@@ -236,7 +244,7 @@ describe("fleet HELLO hardening", () => {
   test("a restarted vessel on a new port takes over from its stale session by epoch", () => {
     const { ctx, session } = makeServer({});
     ctx.fleet.helloMarks.set("vessels.me", { epoch: 100, ts: 5000 });
-    const restarted = getOrCreateSession(ctx, { address: "10.0.0.1", port: 2 });
+    const restarted = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.1", port: 2 }));
     // A replay of the old run from the new port is refused...
     handleFleetHello(ctx, restarted, fleetHelloInfoAt(100, 4000, "vessels.me"), false);
     expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
@@ -246,9 +254,34 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.fleet.members.get("vessels.me")).toBe(restarted.key);
   });
 
+  test("an older HELLO does not keep out the values of the vessel's newest run", () => {
+    const { ctx, session } = makeServer({});
+    const accept = (place, order, vessel = "vessels.me") => {
+      const run = unnamedRunAt(ctx, place);
+      const info = fleetHelloInfoAt(order.epoch, order.ts, vessel);
+      run.lastHello = order;
+      handleFleetHello(ctx, sessionOf(ctx, run), info);
+      return run;
+    };
+    removeSession(ctx, session.key);
+    const newest = accept({ address: "10.0.0.2", port: 2 }, { epoch: 101, ts: 1000 });
+    removeSession(ctx, newest.key);
+    // With no member there, somebody can still make one with a recorded HELLO.
+    const old = accept({ address: "10.0.0.3", port: 3 }, { epoch: 100, ts: 4000 });
+    expect(ctx.fleet.members.get("vessels.me")).toBe(old.key);
+
+    const other = accept({ address: "10.0.0.4", port: 4 }, { epoch: 102, ts: 1 }, "vessels.you");
+    const isRejected = (run, context = "vessels.me") =>
+      fleetOriginRejected(ctx, { context, updates: [] }, sessionOf(ctx, run));
+    expect([isRejected(newest), isRejected(other)]).toEqual([false, true]);
+    // The other way round it is kept out.
+    accept({ address: "10.0.0.5", port: 5 }, { epoch: 103, ts: 1 });
+    expect(isRejected(newest)).toBe(true);
+  });
+
   test("a client cannot declare the server's own vessel", () => {
     const { ctx } = makeServer({}, { serverMmsi: "999000999" });
-    const other = getOrCreateSession(ctx, { address: "10.0.0.2", port: 2 });
+    const other = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.2", port: 2 }));
     handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000), false);
     expect(other.fleet).toBeNull();
     expect(ctx.fleet.members.has("vessels.urn:mrn:imo:mmsi:999000999")).toBe(false);
@@ -282,7 +315,7 @@ describe("fleet HELLO hardening", () => {
 
   test("refusing the server's own vessel answers, so the client reports declined", async () => {
     const { ctx, packets } = makeServer({}, { serverMmsi: "999000999" });
-    const other = getOrCreateSession(ctx, { address: "10.0.0.2", port: 2 });
+    const other = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.2", port: 2 }));
     handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000), false);
     await new Promise((resolve) => setImmediate(resolve));
     const parser = new PacketParser({ secretKey });
@@ -343,6 +376,66 @@ describe("fleet return routability", () => {
     session.lastPacketTime = now;
     await fleetTick(ctx);
     expect(fleetDataSent(packets).distinct).toBeGreaterThan(1);
+  });
+
+  // Up to 4 it was sent to the last address, where the client can have got it.
+  test.each([
+    ["FLEET_ACK of the last packet before it", (b, s) => b.buildFleetAckPacket(s, 4), false],
+    ["FLEET_ACK of the first one after it", (b, s) => b.buildFleetAckPacket(s, 5), true],
+    [
+      "FLEET_ACK that reports the first one after it behind a gap",
+      (b, s) => b.buildFleetAckPacket(s, 2, { received: 1 << 2 }),
+      true
+    ],
+    ["FLEET_NAK of ones before it", (b, s) => b.buildFleetNakPacket(s, [2, 3]), false],
+    [
+      "FLEET_NAK that shows that one after it arrived",
+      (b, s) => b.buildFleetNakPacket(s, [4]),
+      true
+    ]
+  ])("after a change of address, a %s confirms the new one: %#", async (_, build, isProof) => {
+    const { ctx, session } = makeServer();
+    const to = { address: "10.0.0.2", port: 2 };
+    session.fleet.nextSeq = 5;
+    session.fleet.awaiting = { sequence: 4, since: 0 };
+    ctx.runs.get(session.key).visit = { ...to, since: performance.now() - 2000 };
+    followClients(ctx);
+    expect(session).toMatchObject(to);
+    expect(session.fleet).toMatchObject({ confirmed: false, awaiting: undefined });
+    const packet = build(ctx.packetBuilder, session.fleet.stream);
+    const parsed = ctx.packetParser.parseHeader(packet, { epoch: 0 });
+    const isAck = parsed.type === PacketType.FLEET_ACK;
+    await (isAck ? handleFleetAck : handleFleetNak)(ctx, parsed, to);
+    expect(session.fleet.confirmed).toBe(isProof);
+  });
+
+  test("the server waits for a report of what it has sent, first or again", async () => {
+    const { ctx, session } = makeServer({ scope: "all" });
+    const mono = jest.spyOn(performance, "now").mockReturnValue(5000);
+    const tick = async (at) => {
+      now += at - performance.now();
+      mono.mockReturnValue(at);
+      session.lastPacketTime = now;
+      await fleetTick(ctx);
+    };
+    const report = (...what) => {
+      const packet = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, ...what);
+      handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), session);
+    };
+    const first = session.fleet.nextSeq;
+    enqueueValues(ctx, 1, now);
+    await tick(6000);
+    expect(session.fleet.awaiting).toEqual({ sequence: first, since: 6000 });
+    // As after a change of its address. It is sent again there.
+    session.fleet.awaiting = undefined;
+    await tick(9000);
+    expect(session.fleet.awaiting).toEqual({ sequence: first, since: 9000 });
+    report((first - 1) >>> 0);
+    expect(session.fleet.awaiting).toBeDefined();
+    // Behind one that is missing.
+    report((first - 2) >>> 0, { received: 1 << 1 });
+    expect(session.fleet.awaiting).toBe(undefined);
+    mono.mockRestore();
   });
 
   test("an ACK for another stream does not confirm the session", () => {

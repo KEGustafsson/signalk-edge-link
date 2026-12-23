@@ -3,9 +3,9 @@
 /**
  * Signal K Edge Link - monotonic connection epoch (H3 anti-replay)
  *
- * The server resets its per-peer replay window only on a strictly higher epoch,
- * so the client's epoch must increase on every (re)start to distinguish a
- * legitimate restart from a replayed HELLO. Wall-clock time alone is not
+ * The epoch names a run of the client for the server, which orders a vessel's
+ * HELLOs by it. Servers up to 4.5.0 also take a HELLO without a higher one for a
+ * replay. So it must increase on every (re)start. Wall-clock time alone is not
  * monotonic across a device reboot without a working RTC, so the epoch is
  * persisted and advanced as `max(Date.now(), stored + 1)`.
  *

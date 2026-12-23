@@ -153,7 +153,7 @@ describe("Per-IP session limit (MAX_SESSIONS_PER_IP = 5)", () => {
     // that rotates source ports (socket recovery, CGNAT rebind) must be able to
     // handshake again immediately instead of waiting out SESSION_IDLE_TTL_MS.
     expect(pipeline.getMetrics().totalSessions).toBe(5);
-    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("evicted LRU session"));
+    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("evicted session"));
 
     // The newest port is the one that survived; the oldest was evicted.
     const sessionKeys = pipeline.getMetrics().sessions.map((s) => s.address);

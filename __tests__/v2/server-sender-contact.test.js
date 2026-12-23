@@ -274,18 +274,13 @@ test("a late HELLO from before a client knew its vessel does not rename it", asy
   expect(names()).toEqual(["Aurora"]);
 });
 
-// Clients before 4.4 use their clock as it is.
-test("a returning client is named at once, also with its clock set back", async () => {
-  const early = helloPacket("boat");
+test("a returning client is named at once, by its data", async () => {
   await hello(alpha, "boat");
-  wait(6 * MINUTE);
   await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
-  expect(peers()).toEqual([{ name: null, lastSeenMs: 0 }]);
-  send.mockClear();
-  await pipeline.receivePacket(early, SECRET_KEY, alpha);
+  wait(6 * MINUTE);
+  expect(peers()).toEqual([]);
+  await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
   expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
-  // The server asks it for its metadata.
-  expect(send).toHaveBeenCalledTimes(1);
 });
 
 test("data counts as contact, a repeated packet does not", async () => {

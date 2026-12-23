@@ -23,24 +23,31 @@
 import { listSenders } from "./reliable-server/senders";
 import { METRICS_PUBLISH_INTERVAL } from "../../foundation/constants";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../foundation/types";
-import { createServerContext, type ServerContext } from "./reliable-server/context";
+import {
+  createServerContext,
+  currentSessions,
+  peerKeyOf,
+  type ServerContext
+} from "./reliable-server/context";
 import {
   getFirstSessionTracker,
   expireIdleSessions,
   sendPeriodicACKs,
   sendFullStatusRequest
 } from "./reliable-server/sessions";
+import { followClients } from "./reliable-server/runs";
 import { publishServerMetrics } from "./reliable-server/metrics-publish";
 import { receivePacket } from "./reliable-server/receive";
 import { startFleet, stopFleet } from "./reliable-server/fleet-sender";
 
-/** Start the periodic ACK timer (also expires idle sessions each tick). */
+/** Start the periodic ACK timer (also expires idle sessions and follows moving clients each tick). */
 function startACKTimer(ctx: ServerContext): void {
   if (ctx.mut.ackTimer) {
     return;
   }
   ctx.mut.ackTimer = setInterval(() => {
     expireIdleSessions(ctx);
+    followClients(ctx);
     sendPeriodicACKs(ctx).catch((err: unknown) => {
       ctx.app.error(`Periodic ACK error: ${err instanceof Error ? err.message : String(err)}`);
     });
@@ -84,8 +91,9 @@ function stopMetricsPublishing(ctx: ServerContext): void {
 /** Get server pipeline metrics including per-session state. */
 function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
   const { clientSessions, metrics, state, mut } = ctx;
-  const sessions = [...clientSessions.values()].map((s) => ({
-    address: s.key,
+  const owner = clientSessions.get(mut.telemetryOwnerSessionKey ?? "");
+  const sessions = currentSessions(ctx).map((s) => ({
+    address: peerKeyOf(s),
     clientId: s.clientId,
     instanceId: s.sourceClientInstanceId,
     expectedSeq: s.sequenceTracker.expectedSeq,
@@ -99,14 +107,13 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
   }));
   return {
     sessions,
-    totalSessions: clientSessions.size,
+    totalSessions: sessions.length,
     senders: listSenders(ctx),
     // Session whose telemetry the single-slot fields (remoteNetworkQuality,
     // rtt, jitter, ...) currently describe; null when none is fresh.
     telemetryOwner:
-      mut.telemetryOwnerSessionKey &&
-      Date.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
-        ? mut.telemetryOwnerSessionKey
+      owner && Date.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
+        ? peerKeyOf(owner)
         : null,
     acksSent: metrics.acksSent,
     naksSent: metrics.naksSent,
@@ -122,9 +129,9 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
  * Cloud → Proxy (triggers this) → Boat.
  */
 function requestFullStatusFromAllClients(ctx: ServerContext): void {
-  const { app, state, clientSessions } = ctx;
+  const { app, state } = ctx;
   const secretKey = state.options?.secretKey ?? "";
-  for (const session of clientSessions.values()) {
+  for (const session of currentSessions(ctx)) {
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
       app.debug(
         `[v2-server] cascade FULL_STATUS_REQUEST to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
@@ -151,7 +158,7 @@ function stopServer(ctx: ServerContext): void {
     }
   }
   ctx.clientSessions.clear();
-  ctx.replayGuards.clear();
+  ctx.runs.clear();
   ctx.fleet?.members.clear();
 }
 

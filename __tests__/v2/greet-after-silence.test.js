@@ -72,6 +72,17 @@ async function sail(ms) {
   }
 }
 
+function startServer() {
+  const started = pipelineFor("server", { udpPort: HUB.port }, (packet, port, _address, done) => {
+    if (online && port === boat.port) {
+      inFlight.push(client.handleControlPacket(Buffer.from(packet), HUB));
+    }
+    done?.(null);
+  });
+  started.startACKTimer();
+  return started;
+}
+
 beforeEach(async () => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
   boat = { address: "10.0.0.1", port: 1000 };
@@ -95,13 +106,7 @@ beforeEach(async () => {
       done?.(null);
     }
   );
-  server = pipelineFor("server", { udpPort: HUB.port }, (packet, port, _address, done) => {
-    if (online && port === boat.port) {
-      inFlight.push(client.handleControlPacket(Buffer.from(packet), HUB));
-    }
-    done?.(null);
-  });
-  server.startACKTimer();
+  server = startServer();
   await client.sendHello(HUB.address, HUB.port);
   await sail(20 * SECOND);
   hellos = 0;
@@ -130,7 +135,8 @@ test("a boat is listed once, by name, right after its address changed", async ()
   boat = { address: "10.9.9.9", port: 2000 };
   online = true;
   await sail(20 * SECOND);
-  expect(server.getMetrics().sessions).toHaveLength(2);
+  // The same session: its data tells the server who it is.
+  expect(server.getMetrics().sessions).toMatchObject([{ address: "10.9.9.9:2000" }]);
   expect(peers()).toMatchObject([{ name: "Aurora" }]);
   expect(peers()[0].lastSeenMs).toBeLessThanOrEqual(10 * SECOND);
 });
@@ -138,11 +144,13 @@ test("a boat is listed once, by name, right after its address changed", async ()
 test("the introduction is repeated soon, in case it got lost", async () => {
   online = false;
   await sail(10 * SECOND);
-  boat = { address: "10.9.9.9", port: 2000 };
+  server.stop();
+  server = startServer();
   online = true;
   lostHellos = 1;
   await sail(20 * SECOND);
-  expect(peers()).toHaveLength(2);
+  // The server was restarted meanwhile, so its data does not tell who it is.
+  expect(peers()).toMatchObject([{ name: null }]);
   await sail(30 * SECOND);
   expect(peers()).toMatchObject([{ name: "Aurora" }]);
   // Once, and without the help of heartbeats, which can be minutes apart.

@@ -20,7 +20,7 @@
  * @module transport/pipeline/reliable-server/fleet
  */
 
-import type { HelloOrder } from "./fleet-replay";
+import { isNewerRun, rememberSnapshot, type HelloOrder, type VesselMark } from "./fleet-replay";
 import * as crypto from "node:crypto";
 import { RetransmitQueue } from "../../reliability/retransmit-queue";
 import type { FleetIdentity } from "../../../codec/fleet-identity";
@@ -39,7 +39,7 @@ import {
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
-import { bindBuilderEpochForPeer } from "./context";
+import { bindBuilderEpochForPeer, isReplaced, isSamePlace } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
 import {
@@ -113,6 +113,16 @@ export interface FleetSessionState {
    * the server stream fleet data to that address.
    */
   confirmed: boolean;
+  /**
+   * The first sequence whose arrival confirms it, after the client's address has
+   * changed: somebody can send a copy of an older FLEET_ACK from there.
+   */
+  confirmFrom: number | null;
+  /**
+   * The first FLEET_DATA that was sent since the client reported one, and when that was
+   * (performance.now()). If it does not report this one, it is elsewhere by now (runs.ts).
+   */
+  awaiting?: { sequence: number; since: number };
   /** When the last new FLEET_DATA went out while unconfirmed (0 = none yet). */
   unconfirmedSentAt: number;
   /** Highest sequence counted as lost on this stream, by NAK or timeout. */
@@ -125,7 +135,7 @@ export interface FleetServerState {
   /** Declared vessel context → session key of its current owner. */
   members: Map<string, string>;
   /** Vessel context → order of its newest accepted HELLO (replay guard). */
-  helloMarks: Map<string, HelloOrder>;
+  helloMarks: Map<string, VesselMark>;
   /** Context → member vessels that uplink it → when last seen (fleet-relay). */
   relays: Map<string, Map<string, number>>;
   /** Tree snapshot reused by joins within SNAPSHOT_REUSE_MS of each other,
@@ -210,14 +220,11 @@ export function memberSession(ctx: ServerContext, context: string): ClientSessio
   return session;
 }
 
+/** The members, but not those whose address another client has by now. */
 export function acceptedSessions(ctx: ServerContext): ClientSession[] {
-  const out: ClientSession[] = [];
-  for (const session of ctx.clientSessions.values()) {
-    if (session.fleet) {
-      out.push(session);
-    }
-  }
-  return out;
+  return [...ctx.clientSessions.values()].filter(
+    (session) => session.fleet && !isReplaced(ctx, session)
+  );
 }
 
 export function refreshMemberCount(ctx: ServerContext): void {
@@ -443,6 +450,7 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     lastRateIncreaseAt: Date.now(),
     lastHello: { epoch: 0, ts: 0 },
     confirmed: false,
+    confirmFrom: null,
     unconfirmedSentAt: 0,
     highestLost: null
   };
@@ -494,6 +502,7 @@ export function queueJoinSnapshots(
     return;
   }
   fleetSession.lastSnapshotAt = now;
+  rememberSnapshot(ctx, self, now);
   const snapshot = takeSnapshot(ctx);
   if (!snapshot) {
     // The tree could not be read: keep the snapshot owed and try again after
@@ -532,7 +541,8 @@ export function fleetOriginRejected(
     return false;
   }
   const owner = memberSession(ctx, delta.context);
-  if (!owner || owner === session) {
+  // At the same address, its client has restarted. An old HELLO can have come from another.
+  if (!owner || isSamePlace(owner, session) || isNewerRun(ctx, session, owner)) {
     return false;
   }
   ensureFleetMetrics(ctx.metrics).originDrops++;

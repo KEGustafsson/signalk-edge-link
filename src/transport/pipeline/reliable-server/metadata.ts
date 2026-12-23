@@ -20,12 +20,13 @@ import { decodeMetaEntry } from "../../../codec/path-dictionary";
 import { EDGE_LINK_PROVIDER_ID } from "../../../codec/source-dispatch";
 import { mergeSourceSnapshot } from "../../../codec/source-snapshot";
 import { ParsedPacket } from "../../../codec/packet-codec";
-import { getOrCreateSession } from "./sessions";
+import { sessionOf } from "./sessions";
 import { fleetOriginRejected } from "./fleet";
 import { noteUplink } from "./fleet-relay";
-import { getReplayGuard, handshakedPeerAddress } from "./context";
+import { runsAt } from "./context";
+import { unnamedRunAt } from "./runs";
 import { metaEntryWithinBounds } from "./meta-bounds";
-import type { ServerContext, ClientSession } from "./context";
+import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 import type { Delta } from "../../../foundation/types";
 
 import { MAX_PARSE_PAYLOAD_SIZE } from "../../../foundation/constants";
@@ -334,12 +335,13 @@ function decodeMetaItem(
   return { context, item: { path, value: entry.meta as Record<string, unknown> } };
 }
 
+/** Returns false if a part was refused because its vessel belongs to another session. */
 function dispatchMetaEntries(
   ctx: ServerContext,
   parsed: ParsedPacket,
   env: MetaEnvelope,
   session: ClientSession | null
-): void {
+): boolean {
   const { app } = ctx;
   const entries = Array.isArray(env.entries) ? env.entries : [];
   const nowIso = new Date().toISOString();
@@ -357,11 +359,13 @@ function dispatchMetaEntries(
     }
   }
 
+  let isComplete = true;
   for (const [context, metaItems] of byContext) {
     // Same origin rule as DATA (§15.7): a member's metadata enters the hub
     // only from that member, so a stale copy another client re-sends (e.g.
     // in its periodic snapshot) cannot overwrite it.
     if (fleetOriginRejected(ctx, { context, updates: [] } as Delta, session)) {
+      isComplete = false;
       continue;
     }
     // Recorded like a DATA uplink, so a scope-all hub never sends this
@@ -386,48 +390,7 @@ function dispatchMetaEntries(
   app.debug(
     `v2 meta received: kind=${env.kind ?? "?"}, entries=${entries.length}, contexts=${byContext.size}, envSeq=${env.seq ?? "?"}`
   );
-}
-
-/**
- * Persistent anti-replay gate for the METADATA/source-snapshot channel,
- * mirroring the DATA gate. The envelope dedup below lives in the evictable,
- * idle-expiring session, so a captured METADATA datagram replays cleanly once
- * the session is gone — re-injecting stale meta entries or a stale source
- * snapshot, and a replayed seq-0 chunk also resets restart detection. The
- * per-peer guard survives sessions; like DATA it is enforced only once the
- * peer's epoch handshake armed it (pre-H3 peers keep legacy behavior), and a
- * legitimate peer restart resets the window through the epoch increase.
- *
- * @returns true when the packet is a replay and must be dropped.
- */
-function rejectReplayedMetaPacket(
-  ctx: ServerContext,
-  parsed: ParsedPacket,
-  rinfo?: { address: string; port: number }
-): boolean {
-  if (!rinfo) {
-    return false;
-  }
-  const guard = getReplayGuard(ctx, `${rinfo.address}:${rinfo.port}`);
-
-  // Same fail-closed rule as DATA: an unhandshaked source port on an address
-  // that has completed a handshake is either a rotated-port replay or a packet
-  // that overtook its own HELLO; the client re-snapshots periodically.
-  if (!guard.handshaked && handshakedPeerAddress(ctx, rinfo.address)) {
-    ctx.app.debug(
-      `v2 replay rejected: unhandshaked source port ${rinfo.port} for known peer ${rinfo.address} (META seq=${parsed.sequence >>> 0})`
-    );
-    ctx.metrics.replayedPackets = (ctx.metrics.replayedPackets ?? 0) + 1;
-    return true;
-  }
-
-  const fresh = guard.metaWindow.accept(parsed.sequence >>> 0);
-  if (fresh || guard.epoch === 0) {
-    return false;
-  }
-  ctx.app.debug(`v2 replay/too-old META rejected: seq=${parsed.sequence >>> 0}`);
-  ctx.metrics.replayedPackets = (ctx.metrics.replayedPackets ?? 0) + 1;
-  return true;
+  return isComplete;
 }
 
 /** Dispatch a decoded META envelope: dedup, then source-snapshot OR entries. */
@@ -435,14 +398,9 @@ function processMetaEnvelope(
   ctx: ServerContext,
   parsed: ParsedPacket,
   env: MetaEnvelope,
-  session: ClientSession | null,
-  rinfo?: { address: string; port: number }
+  session: ClientSession | null
 ): void {
   const { app, metrics, recordError } = ctx;
-  // Payload is now AES-GCM authenticated. If no session existed yet, allocate
-  // one now — after auth — so envelope dedup/stale-drop state is tracked
-  // without allowing an unauthenticated datagram to populate the session table.
-  const activeSession = session ?? (rinfo ? getOrCreateSession(ctx, rinfo) : null);
 
   const hasSourceSnapshot =
     env.kind === "sources" &&
@@ -458,7 +416,7 @@ function processMetaEnvelope(
   }
 
   const channel = hasSourceSnapshot ? "source snapshot" : "META";
-  if (shouldDropEnvelopeBySeq(ctx, activeSession, env, channel)) {
+  if (shouldDropEnvelopeBySeq(ctx, session, env, channel)) {
     return;
   }
 
@@ -470,7 +428,10 @@ function processMetaEnvelope(
     return;
   }
 
-  dispatchMetaEntries(ctx, parsed, env, activeSession);
+  if (!dispatchMetaEntries(ctx, parsed, env, session)) {
+    // A copy from elsewhere can be faster than the packet of the vessel's own session.
+    ctx.recent.metadata.forget(parsed.payload);
+  }
 }
 
 /** Map a caught metadata error to the right log + recordError category. */
@@ -492,25 +453,36 @@ function reportMetadataError(ctx: ServerContext, err: unknown): void {
 
 /**
  * Decrypt and dispatch a METADATA (0x06) packet.
+ *
+ * The envelope dedup lives in the evictable, idle-expiring session, so a captured
+ * datagram would replay cleanly once that is gone — re-injecting stale meta entries or a
+ * stale source snapshot. So the last packets are remembered (H3). The header sequence
+ * cannot tell a copy: it starts at 0 in every run.
+ *
+ * @param verified - the run whose epoch the tag of the packet is bound to
  */
 export function handleMetadataPacket(
   ctx: ServerContext,
   parsed: ParsedPacket,
   secretKey: string,
-  session: ClientSession | null,
-  rinfo?: { address: string; port: number }
+  rinfo?: Place,
+  verified?: ClientRun
 ): void {
+  const { app, metrics } = ctx;
   try {
+    // Decode, and therefore authenticate, before any state changes, so that an
+    // unauthenticated datagram cannot populate the session table.
     const env = decodeMetaEnvelope(ctx, parsed, secretKey);
     if (!env) {
       return;
     }
-    // Decode (and therefore authenticate) before the replay gate mutates any
-    // guard state; the gate itself must run before any session state does.
-    if (rejectReplayedMetaPacket(ctx, parsed, rinfo)) {
+    if (rinfo && !ctx.recent.metadata.add(parsed.payload)) {
+      app.debug(`v2 replayed META rejected: seq=${parsed.sequence}`);
+      metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
       return;
     }
-    processMetaEnvelope(ctx, parsed, env, session, rinfo);
+    const run = verified ?? (rinfo && (runsAt(ctx, rinfo)[0] ?? unnamedRunAt(ctx, rinfo)));
+    processMetaEnvelope(ctx, parsed, env, run ? sessionOf(ctx, run) : null);
   } catch (err: unknown) {
     reportMetadataError(ctx, err);
   }

@@ -451,32 +451,35 @@ describe("fleet sharing end-to-end", () => {
     expect(delivered).toBeLessThan(200);
   });
 
+  /** The hub gets the HELLO of a client that restarted, stamped with this time. */
+  async function restartFirstClient(stamp, epoch, hubClock = Date.now) {
+    const { PacketBuilder } = require("../../lib/packet");
+    const { encodeFleetIdentity, newFleetNonce } = require("../../src/codec/fleet-identity");
+    const clock = jest.spyOn(Date, "now").mockReturnValue(stamp);
+    try {
+      const hello = new PacketBuilder({ secretKey }).buildHelloPacket({
+        clientId: "x",
+        epoch,
+        capabilities: ["fleet-v1"],
+        fleet: encodeFleetIdentity({ self: clients[0].self, nonce: newFleetNonce() }, secretKey)
+      });
+      clock.mockImplementation(hubClock);
+      const { port } = clients[0];
+      await hub.server.receivePacket(hello, secretKey, { address: "10.0.0.1", port });
+    } finally {
+      clock.mockRestore();
+    }
+  }
+
   test("join snapshots stay rate-limited across repeated client restarts", async () => {
     await connectAll();
     const before = hub.metricsApi.metrics.fleet.snapshotsSent;
-    const { PacketBuilder } = require("../../lib/packet");
-    const { encodeFleetIdentity, newFleetNonce } = require("../../src/codec/fleet-identity");
     const replayedBefore = hub.metricsApi.metrics.fleet.replayedHellos;
     const start = Date.now();
     for (let epoch = 10; epoch < 15; epoch++) {
       // Each restarted process stamps its HELLO later than the last one, so
       // every restart is accepted rather than ignored as a replay (§15.7).
-      const buildClock = jest.spyOn(Date, "now").mockReturnValue(start + epoch);
-      let hello;
-      try {
-        hello = new PacketBuilder({ secretKey }).buildHelloPacket({
-          clientId: "x",
-          epoch: start + epoch * 1000,
-          capabilities: ["fleet-v1"],
-          fleet: encodeFleetIdentity({ self: clients[0].self, nonce: newFleetNonce() }, secretKey)
-        });
-      } finally {
-        buildClock.mockRestore();
-      }
-      await hub.server.receivePacket(hello, secretKey, {
-        address: "10.0.0.1",
-        port: clients[0].port
-      });
+      await restartFirstClient(start + epoch, start + epoch * 1000);
     }
     expect(hub.metricsApi.metrics.fleet.replayedHellos).toBe(replayedBefore);
     expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before);
@@ -658,10 +661,10 @@ describe("fleet sharing end-to-end", () => {
     await pump(hub, clients);
     expect(hub.bus.received.some((d) => d.context === a.self)).toBe(true);
     expect(fleet.originDrops).toBe(0);
-    // The same HELLO replayed on A's own session is not newer than the one A
-    // was accepted with: ignored, and A keeps its vessel.
+    // The same HELLO from A's own address: ignored, and A keeps its vessel.
     await hub.server.receivePacket(hello, secretKey, { address: "10.0.0.1", port: a.port });
     expect(fleet.replayedHellos).toBe(2);
+    expect(hub.metricsApi.metrics.replayedPackets).toBe(2);
     expect(fleet.members).toBe(3);
     hub.bus.received.length = 0;
     await a.client.sendDelta([sog(a.self, 9.9)], secretKey, HUB_ADDR, HUB_PORT);
@@ -945,30 +948,13 @@ describe("fleet sharing end-to-end", () => {
   test("a join snapshot held back by the rate limit is sent once the limit passes", async () => {
     await connectAll();
     const before = hub.metricsApi.metrics.fleet.snapshotsSent;
-    const { PacketBuilder } = require("../../lib/packet");
-    const { encodeFleetIdentity, newFleetNonce } = require("../../src/codec/fleet-identity");
     // A client restart (higher epoch) inside the limit: new stream, no snapshot yet.
     // The restarted process stamps its HELLO later than the old one did; on a
     // fast runtime a fresh builder could otherwise land in the same
     // millisecond and be ignored as a replay (§15.7).
     const replayedBefore = hub.metricsApi.metrics.fleet.replayedHellos;
     const builtAt = Date.now() + 1000;
-    const buildClock = jest.spyOn(Date, "now").mockReturnValue(builtAt);
-    let hello;
-    try {
-      hello = new PacketBuilder({ secretKey }).buildHelloPacket({
-        clientId: "x",
-        epoch: builtAt + 60000,
-        capabilities: ["fleet-v1"],
-        fleet: encodeFleetIdentity({ self: clients[0].self, nonce: newFleetNonce() }, secretKey)
-      });
-    } finally {
-      buildClock.mockRestore();
-    }
-    await hub.server.receivePacket(hello, secretKey, {
-      address: "10.0.0.1",
-      port: clients[0].port
-    });
+    await restartFirstClient(builtAt, builtAt + 60000);
     expect(hub.metricsApi.metrics.fleet.replayedHellos).toBe(replayedBefore);
     expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before);
     const realNow = Date.now.bind(Date);
@@ -978,6 +964,14 @@ describe("fleet sharing end-to-end", () => {
     } finally {
       nowSpy.mockRestore();
     }
+    expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before + 1);
+  });
+
+  test("a client that restarts after the clock was set back gets its snapshot", async () => {
+    await connectAll();
+    const before = hub.metricsApi.metrics.fleet.snapshotsSent;
+    const now = Date.now();
+    await restartFirstClient(now + 1000, now + 60000, () => now - 3_600_000);
     expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before + 1);
   });
 

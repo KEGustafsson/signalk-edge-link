@@ -109,7 +109,9 @@ describe("per-IP session cap evicts rather than locking a client out", () => {
 });
 
 describe("session capacity: per-IP eviction runs before global eviction", () => {
-  const { getOrCreateSession } = require("../../lib/transport/pipeline/reliable-server/sessions");
+  const { sessionOf } = require("../../lib/transport/pipeline/reliable-server/sessions");
+  const sessionAt = (ctx, address, port) =>
+    sessionOf(ctx, { key: `${address}:${port}`, address, port });
   const { MAX_CLIENT_SESSIONS } = require("../../lib/constants");
 
   function makeCtx() {
@@ -117,6 +119,7 @@ describe("session capacity: per-IP eviction runs before global eviction", () => 
       app: { debug: jest.fn(), error: jest.fn() },
       metrics: {},
       clientSessions: new Map(),
+      runs: new Map(),
       nakTimeout: 1000,
       maxNakRounds: 3,
       MAX_SESSIONS_PER_IP: 5
@@ -131,12 +134,12 @@ describe("session capacity: per-IP eviction runs before global eviction", () => 
     // ports from one address — exactly MAX_CLIENT_SESSIONS in total.
     const unrelated = [];
     for (let i = 0; i < MAX_CLIENT_SESSIONS - 5; i++) {
-      const session = getOrCreateSession(ctx, { address: `10.0.0.${i}`, port: 5000 });
+      const session = sessionAt(ctx, `10.0.0.${i}`, 5000);
       session.lastPacketTime = 1000 + i; // oldest globally
       unrelated.push(session.key);
     }
     for (let port = 6000; port < 6005; port++) {
-      const session = getOrCreateSession(ctx, { address: busy, port });
+      const session = sessionAt(ctx, busy, port);
       session.lastPacketTime = 900000 + port; // newest globally
     }
     expect(ctx.clientSessions.size).toBe(MAX_CLIENT_SESSIONS);
@@ -145,7 +148,7 @@ describe("session capacity: per-IP eviction runs before global eviction", () => 
     // so no unrelated peer should be touched. Evicting globally first would
     // throw out the oldest unrelated peer *and* the busy address's LRU — two
     // sessions destroyed to admit one.
-    const created = getOrCreateSession(ctx, { address: busy, port: 6005 });
+    const created = sessionAt(ctx, busy, 6005);
 
     expect(created).not.toBeNull();
     expect(ctx.clientSessions.size).toBeLessThanOrEqual(MAX_CLIENT_SESSIONS);

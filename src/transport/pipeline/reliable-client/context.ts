@@ -126,8 +126,7 @@ export interface ClientContext {
   protocolVersion: number;
   stretchAsciiKey: boolean;
   /** Monotonic per-connection epoch (set once at pipeline construction). Sent
-   *  in the HELLO so the server can tell a legitimate restart (higher epoch,
-   *  resets its anti-replay window) from a replayed old HELLO (epoch <= last). */
+   *  in the HELLO, where it names this run of the client for the server. */
   connectionEpoch: number;
   clientTelemetrySource: string;
   packetBuilder: PacketBuilder;

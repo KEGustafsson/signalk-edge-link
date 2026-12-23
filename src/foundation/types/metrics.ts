@@ -163,7 +163,7 @@ export interface Metrics {
   naksSent?: number;
   duplicatePackets?: number;
   dataPacketsReceived?: number;
-  /** DATA packets rejected by the anti-replay window (H3). */
+  /** DATA, METADATA and HELLO packets refused as copies (H3). */
   replayedPackets?: number;
   /** Packets refused because the peers disagree about `epochBoundAuth`. */
   epochAuthMismatches?: number;

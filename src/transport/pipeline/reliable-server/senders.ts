@@ -3,17 +3,24 @@
 /**
  * Signal K Edge Link - Reliable Server Pipeline: who sends to this server
  *
- * Sessions are per source address. A vessel can have several, after a restart, a
- * network change or a switch of bonding links, and it stays known after they
- * end. The list has one entry for each vessel: as it was heard last, with the
- * readings of its link that it reported last in any of its sessions. A client that
- * does not say which vessel it is on is listed by session, and only while it has one.
+ * A vessel can have several sessions, after a restart or with several clients, and it
+ * stays known after they end. The list has one entry for each vessel: as it was heard
+ * last, with the readings of its link that it reported last in any of its sessions. A
+ * client that does not say which vessel it is on is listed by session, and only while it
+ * has one.
  *
  * @module transport/pipeline/reliable-server/senders
  */
 
 import type { SenderIdentity } from "../../../codec/sender-identity";
-import type { ClientSession, LinkReadings, Reading, SenderId, ServerContext } from "./context";
+import {
+  isCurrent,
+  type ClientSession,
+  type LinkReadings,
+  type Reading,
+  type SenderId,
+  type ServerContext
+} from "./context";
 import { forgetTelemetry } from "./telemetry";
 
 /** Vessels remembered after their session was removed; the oldest are forgotten. */
@@ -58,8 +65,8 @@ function isSameClient(known: SenderId | null, sender: SenderId): known is Sender
 /**
  * Take over from a HELLO who sends from this session's address now.
  *
- * This only decides what the dashboard shows. A HELLO can be a copy, so a name
- * alone never touches the data stream; that takes a higher epoch or `resync`.
+ * This only decides what the dashboard shows. A HELLO can be a copy, so a name never
+ * touches the data stream; that belongs to the run (runs.ts).
  */
 export function identifySender(ctx: ServerContext, session: ClientSession, sender: SenderId): void {
   const known = session.sender;
@@ -91,8 +98,10 @@ export function listSenders(ctx: ServerContext): ListedSender[] {
     const other = listed.get(id);
     listed.set(id, other ? merge(other, entry) : entry);
   };
-  for (const { key, sender, heardAt, readings } of ctx.clientSessions.values()) {
-    if (heardAt === null) continue;
+  for (const session of ctx.clientSessions.values()) {
+    const { key, sender, heardAt, readings } = session;
+    // Without a vessel, nothing tells that a client that is there now is the same one.
+    if (heardAt === null || (!sender?.vessel && !isCurrent(ctx, session))) continue;
     add(sender?.vessel?.context ?? key, {
       name: displayName(sender),
       heardAt,

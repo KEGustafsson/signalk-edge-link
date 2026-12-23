@@ -111,7 +111,7 @@ Each setting on **What to send** loads its file separately. If that fails, it sh
 
 ### Fleet sharing
 
-While fleet sharing runs, Details shows its state and counters. On a client the state is one of `active`, `offered`, `declined`, `not-offered` or `disabled`, with an explanation; `declined` and `not-offered` also appear in the status. On a server, a vessel that reconnects from a new port counts as an identity conflict, so that counter alone is not a fault. Field definitions: [metrics.md — Fleet Sharing Metrics](metrics.md#fleet-sharing-metrics).
+While fleet sharing runs, Details shows its state and counters. On a client the state is one of `active`, `offered`, `declined`, `not-offered` or `disabled`, with an explanation; `declined` and `not-offered` also appear in the status. On a server, a vessel whose client restarts with a new port counts as an identity conflict, so that counter alone is not a fault. Field definitions: [metrics.md — Fleet Sharing Metrics](metrics.md#fleet-sharing-metrics).
 
 ### Reading `N/A` under Network Quality
 

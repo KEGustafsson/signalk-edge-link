@@ -16,7 +16,8 @@ import { normalizeKey } from "../../../codec/crypto";
 import { createSourceRefCache, type SourceRefCache } from "../../../codec/source-elision";
 import { PacketBuilder, PacketParser } from "../../../codec/packet-codec";
 import { SequenceTracker } from "../../reliability/sequence";
-import { ReplayWindow } from "../../reliability/replay-window";
+import { ReceivedSequences } from "../../reliability/received-sequences";
+import { RecentPackets } from "../../reliability/recent-packets";
 import { MetricsPublisher } from "../../metrics/publisher";
 import type { SenderIdentity } from "../../../codec/sender-identity";
 import type { ValueDedupState } from "../../../codec/value-dedup";
@@ -26,7 +27,6 @@ import type { FleetServerState, FleetSessionState } from "./fleet";
 
 import {
   MAX_CLIENT_SESSIONS,
-  MAX_REPLAY_GUARDS,
   REMOTE_TELEMETRY_TTL_MS,
   UDP_RATE_LIMIT_WINDOW,
   UDP_RATE_LIMIT_MAX_PACKETS
@@ -117,10 +117,6 @@ export interface ClientSession {
   /** Receipt time of each accepted DATA sequence at or after the cumulative
    *  ACK point, for the ACK's ackDelayMs field. */
   ackRecvTimes?: Map<number, number>;
-  /** When this session's DATA was last refused by the unhandshaked-port rule;
-   *  0 once DATA is accepted again. Periodic ACKs pause while set, so the
-   *  client's ACK-idle rehandshake can fire. */
-  dataRefusedAt?: number;
   /** Telemetry this session's client reported (rtt, jitter, loss, ...). */
   remoteTelemetry?: NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]> | null;
   /** The newest of each reading in those reports, for the list of senders (senders.ts). */
@@ -135,47 +131,46 @@ export interface ClientSession {
   dedupResyncRequestedAt?: number;
 }
 
+/** Where a packet comes from, or goes to. */
+export interface Place {
+  address: string;
+  port: number;
+}
+
 /**
- * Per-peer anti-replay guard (H3). Lives in a map that is **not** cleared on
- * session idle/eviction, so a captured DATA datagram cannot be replayed once
- * the live {@link ClientSession} is gone. `epoch` is the highest connection
- * epoch advertised by the peer's authenticated HELLO; the window is reset only
- * when the epoch increases (a legitimate peer restart).
+ * What a client sends from one start to the next (runs.ts), and what of it arrived:
+ * the anti-replay guard (H3). It outlives its {@link ClientSession}, so a captured
+ * DATA datagram cannot be replayed once that is gone.
  */
-export interface ReplayGuard {
+export interface ClientRun extends Place {
+  /** Also the key of its session: the address it was first heard from, made unique. */
+  readonly key: string;
+  /** The connection epoch in its HELLO; 0 before that, or if it has none. */
   epoch: number;
-  window: ReplayWindow;
+  /** The DATA that arrived, from whichever address. */
+  readonly received: ReceivedSequences;
+  /** The sequence of the client's next DATA, or null before its first HELLO. */
+  next: number | null;
+  /** How many of the packets before that one it can send once more. */
+  resent: number;
   /**
-   * Separate window for the METADATA/source-snapshot channel: its header
-   * sequences come from the builder's own meta counter, an independent
-   * sequence space from DATA.
+   * Order (epoch, then timestamp) of its newest HELLO. One that is not newer is a copy
+   * or late, and does nothing.
    */
-  metaWindow: ReplayWindow;
-  lastSeen: number;
+  lastHello: { epoch: number; ts: number } | null;
+  /** Who its HELLO says that it is, for its next session. */
+  identity?: Pick<ClientSession, "clientId" | "sourceClientInstanceId" | "sender">;
+  /** The performance.now() of its last new DATA or newer HELLO. No two runs have the same. */
+  heard: number;
+  /** The vessel that the fleet has accepted its client for. */
+  vessel?: string;
+  /** Where its last new DATA or newer HELLO came from. */
+  from?: Place;
   /**
-   * True once an authenticated HELLO has arrived from this exact `address:port`,
-   * whether or not it carried an epoch.
-   *
-   * Distinct from `epoch > 0`: a pre-H3 peer completes a real handshake but
-   * advertises no epoch. Using the epoch as the handshake proxy meant such a
-   * peer was indistinguishable from a never-seen source port, so as soon as any
-   * H3 peer behind the same NAT address handshaked, the legacy peer's DATA was
-   * rejected as a rotated-port replay and silently dropped.
+   * Another address that its packets come from lately, the performance.now() of the
+   * first, and when to ask the client next whether it is still at the old one (runs.ts).
    */
-  handshaked: boolean;
-  /**
-   * Order (epoch, then timestamp) of the newest HELLO seen from this peer.
-   * A HELLO `resync` request is honoured only on a HELLO newer than this, so
-   * a replayed one does nothing (hello-resync.ts).
-   */
-  lastHello: { epoch: number; ts: number };
-  /**
-   * This guard had accepted DATA before any peer at its address handshaked.
-   * The unhandshaked-port rule does not apply to it: it belongs to a client
-   * that was already talking (e.g. a second client behind the same NAT after
-   * a server restart), not to a port rotated to replay.
-   */
-  grandfathered?: boolean;
+  visit?: Place & { since: number; askAt?: number };
 }
 
 /**
@@ -195,6 +190,8 @@ export interface ServerMutableState {
   lastAuthHeaderMismatchWarnAt: number;
   telemetryOwnerSessionKey: string | null;
   telemetryOwnerLastSeen: number;
+  /** The newest {@link ClientRun.heard}. */
+  lastHeard: number;
 }
 
 export interface ServerContext {
@@ -231,17 +228,10 @@ export interface ServerContext {
   // Shared state
   clientSessions: Map<string, ClientSession>;
   preAuthByIp: Map<string, { count: number; windowStart: number }>;
-  /** Per-peer anti-replay guards, keyed by `address:port`. Outlives sessions. */
-  replayGuards: Map<string, ReplayGuard>;
-  /**
-   * Source addresses that have completed at least one authenticated HELLO
-   * handshake, keyed by address (no port). A pre-H3 peer advertises no epoch
-   * and is still recorded here — the marker is about handshake completion, not
-   * about epoch capability. Lets DATA arriving on an unknown port of a known peer
-   * address fail closed instead of minting a fresh, unenforced guard — see
-   * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
-   */
-  handshakedAddresses: Map<string, number>;
+  /** The runs of the clients that the server knows, by {@link ClientRun.key}. Outlive sessions. */
+  runs: Map<string, ClientRun>;
+  /** The packets that arrived last, to recognise a copy. */
+  recent: { metadata: RecentPackets; data: RecentPackets };
   /** Vessels whose session was removed, by context (see senders.ts). Some may be back by now. */
   departedVessels: Map<string, { name: string | null; heardAt: number }>;
   /** Structured sources received, by (client, digest), to resolve the
@@ -267,42 +257,48 @@ function seedServerReliabilityMetrics(metrics: MetricsApi["metrics"]): void {
   metrics.replayedPackets = metrics.replayedPackets || 0;
 }
 
+export function peerKeyOf({ address, port }: Place): string {
+  return `${address}:${port}`;
+}
+
+export const isSamePlace = (a: Place, b: Place): boolean =>
+  a.port === b.port && a.address === b.address;
+
+/** The runs whose packets come from an address, the one heard last first. */
+export function runsAt({ runs }: ServerContext, place: Place): ClientRun[] {
+  const found: ClientRun[] = [];
+  // For every packet, and there can be 256 of them.
+  for (const run of runs.values()) {
+    if (isSamePlace(run, place) || (run.visit && isSamePlace(run.visit, place))) found.push(run);
+  }
+  return found.sort((a, b) => b.heard - a.heard);
+}
+
 /**
- * Get (or lazily create) the persistent anti-replay guard for a peer, refreshing
- * its LRU position. When the map is over {@link MAX_REPLAY_GUARDS}, the
- * least-recently-seen guard is evicted.
+ * Whether a session's run is the one heard last at its address. An earlier one there is of
+ * a client that restarted or left, or of the client that is there if somebody has just
+ * sent a recorded packet from its address.
  */
-export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard {
-  const { replayGuards } = ctx;
-  let guard = replayGuards.get(peerKey);
-  const now = Date.now();
-  if (guard) {
-    guard.lastSeen = now;
-    return guard;
-  }
-  if (replayGuards.size >= MAX_REPLAY_GUARDS) {
-    let oldestKey: string | null = null;
-    let oldest = Infinity;
-    for (const [k, g] of replayGuards) {
-      if (g.lastSeen < oldest) {
-        oldest = g.lastSeen;
-        oldestKey = k;
-      }
-    }
-    if (oldestKey !== null) {
-      replayGuards.delete(oldestKey);
+export const isCurrent = (ctx: ServerContext, session: ClientSession): boolean =>
+  (runsAt(ctx, session)[0]?.key ?? session.key) === session.key;
+
+export const currentSessions = (ctx: ServerContext): ClientSession[] =>
+  [...ctx.clientSessions.values()].filter((session) => isCurrent(ctx, session));
+
+/**
+ * Whether another client has the address of a session by now: it was heard there later,
+ * and said hello later as well. Recorded packets are of runs that did so before.
+ */
+export function isReplaced({ runs }: ServerContext, session: ClientSession): boolean {
+  const run = runs.get(session.key);
+  if (!run) return false;
+  const helloOf = ({ lastHello }: ClientRun) => lastHello?.ts ?? 0;
+  for (const other of runs.values()) {
+    if (other.heard > run.heard && helloOf(other) > helloOf(run) && isSamePlace(other, session)) {
+      return true;
     }
   }
-  guard = {
-    epoch: 0,
-    window: new ReplayWindow(),
-    metaWindow: new ReplayWindow(),
-    lastSeen: now,
-    handshaked: false,
-    lastHello: { epoch: 0, ts: 0 }
-  };
-  replayGuards.set(peerKey, guard);
-  return guard;
+  return false;
 }
 
 /**
@@ -315,130 +311,8 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
  * interleave with another destination. Passing 0 (an unhandshaked peer) simply
  * produces a legacy, epoch-independent tag.
  */
-export function bindBuilderEpochForPeer(ctx: ServerContext, destinationKey: string): void {
-  const guard = ctx.replayGuards.get(destinationKey);
-  ctx.packetBuilder.setConnectionEpoch(guard ? guard.epoch : 0);
-}
-
-/**
- * Apply a HELLO-advertised connection epoch to a peer's replay guard. A strictly
- * each epoch increase re-baselines the window so the new (random) sequence
- * space is accepted: the first HELLO (0 -> positive) discards any high-water
- * mark recorded from pre-handshake DATA, and a strictly higher epoch from a peer
- * that already handshaked handles a legitimate restart. A stale/equal epoch (a
- * replayed HELLO) is ignored. Epochs <= 0 / non-finite mean a pre-H3 peer that
- * does not participate — left at epoch 0 (window not strictly enforced) for
- * backward compatibility.
- *
- * `helloSequence` is the HELLO header sequence, which the client's builder
- * shares with its next DATA packet. On an epoch increase the DATA window is
- * seeded from it (see {@link ReplayWindow.seed}); a same-epoch HELLO only moves
- * a still-unconfirmed seed forward.
- */
-export function applyHelloEpoch(
-  ctx: ServerContext,
-  peerKey: string,
-  epoch: unknown,
-  helloSequence?: number
-): boolean {
-  if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0) {
-    return false;
-  }
-  const guard = getReplayGuard(ctx, peerKey);
-  let advanced = false;
-  if (epoch > guard.epoch) {
-    advanced = true;
-    // Re-baseline on any epoch increase so the newly-negotiated epoch starts
-    // from a clean window — pre-handshake (epoch 0) DATA must not carry its
-    // high-water mark into the first authenticated epoch.
-    guard.window.reset();
-    guard.metaWindow.reset();
-    guard.epoch = epoch;
-    if (helloSequence !== undefined) {
-      guard.window.seed(helloSequence);
-    }
-  } else if (epoch === guard.epoch && helloSequence !== undefined) {
-    guard.window.advanceSeed(helloSequence);
-  }
-  return advanced;
-}
-
-/**
- * Record that an authenticated HELLO completed for this exact peer, and that its
- * address is one the server has seen handshake.
- *
- * Called for EVERY authenticated HELLO, including one from a pre-H3 peer that
- * advertises no epoch — see {@link ReplayGuard.handshaked}.
- */
-export function markPeerHandshaked(ctx: ServerContext, peerKey: string, address: string): void {
-  getReplayGuard(ctx, peerKey).handshaked = true;
-  markHandshakedAddress(ctx, address);
-}
-
-/**
- * Record that a source address has completed an epoch handshake.
- *
- * Kept separate from {@link replayGuards} (which is keyed by `address:port`) so
- * the lookup in {@link handshakedPeerAddress} stays O(1) on the per-packet path
- * instead of scanning every guard.
- */
-export function markHandshakedAddress(ctx: ServerContext, address: string): void {
-  const { handshakedAddresses } = ctx;
-  const now = Date.now();
-  if (!handshakedAddresses.has(address)) {
-    grandfatherActiveGuards(ctx, address);
-  }
-  if (!handshakedAddresses.has(address) && handshakedAddresses.size >= MAX_REPLAY_GUARDS) {
-    let oldestKey: string | null = null;
-    let oldest = Infinity;
-    for (const [k, lastSeen] of handshakedAddresses) {
-      if (lastSeen < oldest) {
-        oldest = lastSeen;
-        oldestKey = k;
-      }
-    }
-    if (oldestKey !== null) {
-      handshakedAddresses.delete(oldestKey);
-    }
-  }
-  handshakedAddresses.set(address, now);
-}
-
-/** Address part of an `address:port` guard key (IPv6 addresses contain colons). */
-function addressOfPeerKey(peerKey: string): string {
-  return peerKey.slice(0, peerKey.lastIndexOf(":"));
-}
-
-/**
- * Exempt from the unhandshaked-port rule every guard at `address` that has
- * already accepted DATA. Runs once, when the address's first handshake is
- * recorded.
- */
-function grandfatherActiveGuards(ctx: ServerContext, address: string): void {
-  for (const [peerKey, guard] of ctx.replayGuards) {
-    if (!guard.window.isEmpty && addressOfPeerKey(peerKey) === address) {
-      guard.grandfathered = true;
-    }
-  }
-}
-
-/**
- * True when this source address has previously completed an epoch handshake.
- *
- * Used to fail closed on DATA that arrives from a *new port* of an
- * already-handshaked address. A legitimate v3 peer always sends HELLO before
- * DATA (and retries it until acknowledged), so an unknown port on a known
- * address is either a replay from a rotated source port or DATA that raced
- * ahead of its own HELLO — both must be rejected rather than silently minting a
- * fresh guard whose empty window accepts everything.
- */
-export function handshakedPeerAddress(ctx: ServerContext, address: string): boolean {
-  const lastSeen = ctx.handshakedAddresses.get(address);
-  if (lastSeen === undefined) {
-    return false;
-  }
-  ctx.handshakedAddresses.set(address, Date.now());
-  return true;
+export function bindBuilderEpochForPeer(ctx: ServerContext, runKey: string): void {
+  ctx.packetBuilder.setConnectionEpoch(ctx.runs.get(runKey)?.epoch ?? 0);
 }
 
 /**
@@ -530,8 +404,8 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
 
     clientSessions: new Map<string, ClientSession>(),
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
-    replayGuards: new Map<string, ReplayGuard>(),
-    handshakedAddresses: new Map<string, number>(),
+    runs: new Map<string, ClientRun>(),
+    recent: { metadata: new RecentPackets(), data: new RecentPackets() },
     departedVessels: new Map(),
     sourceRefs: createSourceRefCache(),
     fleet: createFleetServerState({ state }),
@@ -552,7 +426,8 @@ function createMutableState(): ServerMutableState {
     lastProtocolVersionMismatchWarnAt: 0,
     lastAuthHeaderMismatchWarnAt: 0,
     telemetryOwnerSessionKey: null,
-    telemetryOwnerLastSeen: 0
+    telemetryOwnerLastSeen: 0,
+    lastHeard: 0
   };
 }
 

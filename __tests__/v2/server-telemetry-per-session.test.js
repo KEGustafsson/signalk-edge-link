@@ -277,13 +277,17 @@ describe("when another client gets the address", () => {
     ["the same", 2],
     ["a lower", 1],
     ["no", undefined]
-  ])("a name alone does not touch the data stream: a HELLO with %s epoch", async (_, epoch) => {
+  ])("a HELLO with %s epoch does not disturb the client that goes on sending", async (_, epoch) => {
     await hello("alpha", 2);
     await pipeline.receivePacket(telemetryPacket({ rtt: 600 }), SECRET_KEY, rinfo);
     const tracker = pipeline.getSequenceTracker();
     const received = metrics.dataPacketsReceived;
     const reading = pipeline.receivePacket(telemetryPacket({ rtt: 600 }), SECRET_KEY, rinfo);
-    const other = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
+    const other = new PacketBuilder({
+      protocolVersion: 3,
+      secretKey: SECRET_KEY,
+      initialSequence: 1_000_000
+    });
     const packet = other.buildHelloPacket({ clientId: "bravo", instanceId: "bravo", epoch });
     await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
     expect(reported()).toMatchObject([{ name: "bravo" }]);
@@ -469,6 +473,8 @@ describe("when another client gets the address", () => {
         secretKey: SECRET_KEY,
         initialSequence: where === "close to" ? 110 : 1_000_000
       });
+      // A HELLO from the same millisecond is not newer.
+      await new Promise((resolve) => setTimeout(resolve, 2));
       await hello("bravo", 1);
       expect(reported()).toMatchObject([{ name: "bravo", rtt: undefined }]);
       expect(metrics.rtt).toBeUndefined();

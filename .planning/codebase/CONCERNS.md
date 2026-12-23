@@ -35,11 +35,11 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 ## Security Considerations
 
-**DATA replay protection depends on the HELLO handshake:**
+**Replay protection is kept in memory:**
 
-- Risk: Anti-replay enforcement arms only once a peer completes an epoch handshake. A peer that never handshakes is not strictly enforced (retained for pre-H3 compatibility).
-- Current mitigation: HELLO is retried with exponential backoff until a control packet confirms it; DATA arriving on an unhandshaked source port of an already-handshaked address fails closed, so rotating the source port cannot bypass the window.
-- Residual: an attacker able to spoof a source IP that has never been seen by this server lands in the unenforced path. Closed by `epochBoundAuth` (4.0.0), which binds the connection epoch into the packet auth tag so a captured packet only authenticates inside the epoch it was sent in. It is **opt-in and off by default** — both peers must enable it and both must run 4.0.0+ — so the residual still applies to any deployment that has not turned it on.
+- Risk: After a server restart, a captured DATA, METADATA or HELLO packet is accepted once more. So is, at any time, one that never reached the server.
+- Current mitigation: What has arrived is refused from any address, for each run of a client (`reliable-server/runs.ts`, `received-sequences.ts`, `recent-packets.ts`).
+- Residual: `epochBoundAuth` (4.0.0) limits this to packets whose HELLO was captured as well. It is **opt-in and off by default** — both peers must enable it and both must run 4.0.0+.
 
 **Management API can remain open by default for backward compatibility:**
 

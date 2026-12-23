@@ -6,7 +6,9 @@
  */
 
 const { SequenceTracker } = require("../../lib/sequence");
-const { ReplayWindow } = require("../../lib/transport/reliability/replay-window");
+const { ClientWindow } = require("../../lib/transport/reliability/client-window");
+const { ReceivedSequences } = require("../../lib/transport/reliability/received-sequences");
+const { RecentPackets } = require("../../lib/transport/reliability/recent-packets");
 const { createValueDedupState, undedupDelta } = require("../../lib/value-dedup");
 
 const delta = (value) => ({
@@ -124,25 +126,252 @@ describe("SequenceTracker baseline (F3)", () => {
   });
 });
 
-describe("ReplayWindow seed (F2)", () => {
-  test("refuses a far jump until the seeded stream is confirmed", () => {
-    const w = new ReplayWindow();
-    w.seed(1000);
-    expect(w.accept(3_000_000_000)).toBe(false);
-    expect(w.accept(1000)).toBe(true);
-    expect(w.awaitingSeedConfirm).toBe(false);
-    // Once confirmed the window behaves as before.
-    expect(w.accept(1000 + 50_000)).toBe(true);
+describe("ReceivedSequences", () => {
+  const range = (from, count) => Array.from({ length: count }, (_, i) => (from + i) >>> 0);
+  const add = (received, sequences) => sequences.forEach((seq) => received.add(seq));
+  const arrived = (received, sequences) => sequences.filter((seq) => received.has(seq));
+
+  test("knows what has arrived, however long ago", () => {
+    const received = new ReceivedSequences();
+    add(received, range(5000, 3000));
+    expect(arrived(received, range(4999, 3002))).toEqual(range(5000, 3000));
   });
 
-  test("a newer same-epoch HELLO moves an unconfirmed seed forward only", () => {
-    const w = new ReplayWindow();
-    w.seed(1000);
-    w.advanceSeed(900);
-    expect(w.highestSeq).toBe(999);
-    w.advanceSeed(5000);
-    expect(w.highestSeq).toBe(4999);
-    expect(w.accept(5001)).toBe(true);
+  test("a packet of another run takes nothing away from this one", () => {
+    const received = new ReceivedSequences();
+    add(received, range(100, 10));
+    add(received, [50_000, 3_000_000_000, 111]);
+    expect(arrived(received, range(110, 2000))).toEqual([111]);
+    expect(received.ahead(112)).toBe(1);
+  });
+
+  test("keeps open what has not arrived, however many came after it", () => {
+    const received = new ReceivedSequences();
+    add(received, [10, 12, ...range(15, 5000)]);
+    expect(arrived(received, range(9, 7))).toEqual([10, 12, 15]);
+    expect([received.ahead(11), received.ahead(14)]).toEqual([1, 2]);
+    add(received, [13, 11]);
+    expect(arrived(received, range(9, 7))).toEqual([10, 11, 12, 13, 15]);
+  });
+
+  test("keeps open what an outage of any length left", () => {
+    const received = new ReceivedSequences();
+    add(received, range(0, 10));
+    add(received, range(20_000, 5000));
+    expect(arrived(received, range(10, 19_990))).toEqual([]);
+    add(received, range(10, 19_990));
+    expect(arrived(received, range(0, 25_001))).toHaveLength(25_000);
+  });
+
+  test("tells how far ahead a sequence is of the nearest that arrived", () => {
+    const received = new ReceivedSequences();
+    expect(received.ahead(5)).toBe(Infinity);
+    add(received, range(5000, 10));
+    add(received, range(9000, 10));
+    expect([5005, 5010, 8999, 9010].map((seq) => received.ahead(seq))).toEqual([0, 1, 3990, 1]);
+    expect(received.ahead(4999)).toBeGreaterThan(2 ** 31);
+  });
+
+  test("tells what the client can have sent before its first HELLO, except the last ones", () => {
+    const start = 2 ** 25;
+    const old = (sentBefore, resent) => {
+      const received = new ReceivedSequences();
+      received.begin(start, sentBefore, resent);
+      return [1024, 1025, 5000, 5001, 70_000, 2 ** 24, 2 ** 24 + 1].filter((before) =>
+        received.isOld(start - before)
+      );
+    };
+    expect(old(5000, 1024)).toEqual([1025, 5000]);
+    expect(old(Infinity, 1024)).toEqual([1025, 5000, 5001, 70_000, 2 ** 24]);
+    // After a change of its link it sends more of them again.
+    expect(old(Infinity, 65_536)).toEqual([70_000, 2 ** 24]);
+    // It has just started, or its clock was set back since.
+    expect([...old(3, 1024), ...old(-3, 1024)]).toEqual([]);
+    expect(new ReceivedSequences().isOld(5)).toBe(false);
+  });
+
+  test("works across the wrap of the sequence numbers", () => {
+    const received = new ReceivedSequences();
+    add(
+      received,
+      range(2 ** 32 - 5, 10).filter((seq) => seq !== 0)
+    );
+    expect(arrived(received, [2 ** 32 - 1, 0, 1])).toEqual([2 ** 32 - 1, 1]);
+    expect([received.ahead(0), received.ahead(5)]).toEqual([1, 1]);
+  });
+
+  test("forgets the oldest of a run that lasts for years, which gets there again", () => {
+    const received = new ReceivedSequences();
+    received.begin(10, Infinity, 1024);
+    const before = 2 ** 32 - 2000;
+    expect(received.isOld(before)).toBe(true);
+    received.takeOver({ ranges: [{ first: 10, last: 19 }] });
+    received.takeOver({ ranges: [{ first: 30, last: 2 ** 31 + 100 }] });
+    // Of 2 ** 31 + 81, so 81 are too many.
+    expect(arrived(received, [10, 19, 30, 100, 101])).toEqual([101]);
+    received.add(2 ** 31 + 101);
+    expect(arrived(received, [101, 102, 2 ** 31 + 101])).toEqual([102, 2 ** 31 + 101]);
+    expect(received.isOld(before)).toBe(false);
+  });
+
+  describe("with more gaps than it keeps", () => {
+    const LAST = 100_000 + 3 * 16_382;
+    let received;
+
+    beforeEach(() => {
+      received = new ReceivedSequences();
+      add(received, [50, 60]);
+      for (let seq = 100_000; seq <= LAST; seq += 3) {
+        received.add(seq);
+      }
+    });
+
+    test("gives up the smallest one, and the oldest of several", () => {
+      expect(arrived(received, [55, 1000, 100_001, 100_004, LAST - 1])).toEqual([100_001]);
+      received.add(LAST + 3);
+      expect(arrived(received, [55, 1000, 100_001, 100_004, LAST - 1])).toEqual([100_001, 100_004]);
+    });
+
+    test("says that some seem to have arrived, also after a part of it was taken out", () => {
+      expect(received.hasClosedGaps).toBe(true);
+      const run = new ReceivedSequences();
+      expect(run.hasClosedGaps).toBe(false);
+      run.takeOver(received);
+      expect(run.hasClosedGaps).toBe(true);
+      const rest = run.keep(0, 100_000);
+      expect([run.hasClosedGaps, rest.hasClosedGaps]).toEqual([false, true]);
+    });
+  });
+
+  describe("a part of it", () => {
+    // The sequences go round, so any of them can be the first one.
+    test.each([[0], [2 ** 32 - 15], [2 ** 32 - 25], [2 ** 32 - 35]])("from %i on", (from) => {
+      const at = (sequences) => sequences.map((seq) => (from + seq) >>> 0);
+      const all = at([...range(10, 10), ...range(30, 10)]);
+      const received = new ReceivedSequences();
+      add(received, all);
+
+      const other = new ReceivedSequences();
+      other.takeOverPart((from + 15) >>> 0, 20, received);
+      expect(arrived(other, all)).toEqual(at([15, 16, 17, 18, 19, 30, 31, 32, 33, 34]));
+      expect(arrived(received, all)).toEqual(all);
+
+      const rest = received.keep((from + 12) >>> 0, 3);
+      expect(arrived(received, all)).toEqual(at([12, 13, 14]));
+      expect(arrived(rest, all)).toEqual(at([10, 11, ...range(15, 5), ...range(30, 10)]));
+      expect([received.isEmpty(), received.keep((from + 50) >>> 0, 9).isEmpty()]).toEqual([
+        false,
+        false
+      ]);
+      expect(received.isEmpty()).toBe(true);
+    });
+  });
+});
+
+describe("ClientWindow", () => {
+  let missing;
+  let window;
+  const arrive = (...sequences) => sequences.map((seq) => window.processSequence(seq)).pop();
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    missing = [];
+    window = new ClientWindow({
+      nakTimeout: 10,
+      maxNakRounds: 1,
+      onLossDetected: (sequences) => missing.push(...sequences)
+    });
+  });
+
+  afterEach(() => {
+    window.reset();
+    jest.useRealTimers();
+  });
+
+  test("goes back when two packets in a row come from behind it", () => {
+    arrive(1, 2, 3, 2000);
+    expect(window.expectedSeq).toBe(2001);
+    expect(arrive(4).resynced).toBe(false);
+    expect(window.expectedSeq).toBe(2001);
+    expect(arrive(5).resynced).toBe(true);
+    expect(arrive(6).inOrder).toBe(true);
+    expect(window.expectedSeq).toBe(7);
+    // What is that far ahead is of no use to it.
+    expect(window.receivedSeqs.has(2000)).toBe(false);
+  });
+
+  test("stays for one, for two that are not in a row, and for two with a later one between", () => {
+    arrive(1, 2, 3, 2000);
+    for (const sequences of [[4], [7], [10, 12]]) {
+      arrive(...sequences);
+      expect(window.expectedSeq).toBe(2001);
+    }
+    arrive(20, 2001, 21);
+    expect(window.expectedSeq).toBe(2002);
+  });
+
+  test("goes back to what it has given up, and does not ask for what has arrived", () => {
+    arrive(1, 2, 7, 8);
+    jest.advanceTimersByTime(100);
+    expect([missing, window.expectedSeq]).toEqual([[3, 4, 5, 6], 9]);
+    arrive(3, 4);
+    expect(window.expectedSeq).toBe(5);
+    expect(arrive(9).missing).toEqual([5, 6]);
+    arrive(5, 6);
+    expect(window.expectedSeq).toBe(10);
+  });
+
+  test("goes on right after the last one if what follows has arrived", () => {
+    arrive(1, 2, 5);
+    jest.advanceTimersByTime(100);
+    arrive(3, 4);
+    expect(window.expectedSeq).toBe(6);
+  });
+
+  test("stays at a missing one, though somebody else had the sequences after it", () => {
+    arrive(1, 2, 4, 5, 6);
+    arrive(4, 5);
+    expect(window.expectedSeq).toBe(3);
+  });
+
+  test("starts again where somebody else had the sequences", () => {
+    arrive(1, 2, 3, 4, 5, 6);
+    expect(arrive(2)).toMatchObject({ duplicate: true, resynced: false });
+    expect(arrive(3)).toMatchObject({ duplicate: true, resynced: true });
+    expect(window.expectedSeq).toBe(4);
+    // Nothing is known of these any more.
+    expect(arrive(4)).toMatchObject({ duplicate: false, inOrder: true });
+  });
+});
+
+describe("RecentPackets", () => {
+  const packet = (i) => Buffer.from(`{"timestamp":${i},"clientId":"shore"}`);
+
+  test("recognises a copy among the last 10000 packets", () => {
+    const recent = new RecentPackets();
+    expect(recent.has(packet(0))).toBe(false);
+    expect(recent.add(packet(0))).toBe(true);
+    expect(recent.has(packet(0))).toBe(true);
+    expect(recent.add(packet(0))).toBe(false);
+    for (let i = 1; i < 10_000; i++) {
+      recent.add(packet(i));
+    }
+    expect(recent.add(packet(0))).toBe(false);
+    expect(recent.add(packet(10_000))).toBe(true);
+    expect(recent.add(packet(0))).toBe(true);
+  });
+
+  test("knows the labels of the same ones", () => {
+    const recent = new RecentPackets();
+    const known = (...labels) => labels.filter((label) => recent.hasLabel(label));
+    for (let i = 0; i < 10_000; i++) {
+      recent.add(packet(i), `label ${i}`);
+    }
+    recent.forget(packet(5));
+    expect(known("label 0", "label 5", "label 9999", "other")).toEqual(["label 0", "label 9999"]);
+    recent.add(packet(10_000), "label 10000");
+    recent.add(packet(10_001), "label 10001");
+    expect(known("label 0", "label 1", "label 10001")).toEqual(["label 1", "label 10001"]);
   });
 });
 

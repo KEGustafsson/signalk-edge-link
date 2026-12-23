@@ -9,9 +9,15 @@
 
 const { promisify } = require("util");
 const zlib = require("zlib");
-const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
+const {
+  createServerContext,
+  runsAt
+} = require("../../lib/transport/pipeline/reliable-server/context");
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
-const { sendPeriodicACKs } = require("../../lib/transport/pipeline/reliable-server/sessions");
+const {
+  expireIdleSessions,
+  sendPeriodicACKs
+} = require("../../lib/transport/pipeline/reliable-server/sessions");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
 const { PATH_DICTIONARY_ID } = require("../../lib/pathDictionary");
@@ -73,6 +79,9 @@ async function dataPacket(seq, value, path = "navigation.speedOverGround") {
   }).buildDataPacket(encryptBinary(compressed, SECRET), { compressed: true, encrypted: true });
 }
 
+/** The session of the run that was heard last at an address. */
+const sessionAt = (ctx, place) => ctx.clientSessions.get(runsAt(ctx, place)[0].key);
+
 const dispatchedValues = (app) =>
   app.handleMessage.mock.calls.flatMap((c) =>
     c[1].updates.flatMap((u) => u.values.map((v) => v.value))
@@ -106,11 +115,11 @@ describe("F1: a gap given up on is delivered when it arrives late", () => {
     await receivePacket(ctx, late, SECRET, client);
     await receivePacket(ctx, late, SECRET, client);
     expect(dispatchedValues(app)).toEqual([1, 3, 2]);
-    ctx.clientSessions.get(`${client.address}:${client.port}`).sequenceTracker.reset();
+    sessionAt(ctx, client).sequenceTracker.reset();
   });
 });
 
-describe("F2: HELLO seeds the window and tracker", () => {
+describe("F2: HELLO starts a run and seeds its tracker", () => {
   test("DATA just before a restart does not lock out the new epoch", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
@@ -125,29 +134,44 @@ describe("F2: HELLO seeds the window and tracker", () => {
     await receivePacket(ctx, await dataPacket(50, 2), SECRET, client);
     await receivePacket(ctx, await dataPacket(51, 3), SECRET, client);
     expect(dispatchedValues(app)).toEqual([1, 99, 2, 3]);
-    const session = ctx.clientSessions.get(`${client.address}:${client.port}`);
+    const session = sessionAt(ctx, client);
     expect(session.sequenceTracker.expectedSeq).toBe(52);
   });
 
-  test("an old-sequence DATA processed after the HELLO cannot set the window", async () => {
+  test("DATA of another run right after the HELLO does not lock out this one", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
     await receivePacket(ctx, helloPacket(50, { epoch: 2000 }), SECRET, client);
-    // A previous-epoch packet with an unrelated sequence (network reorder).
+    // A packet of a run that the server does not know.
     await receivePacket(ctx, await dataPacket(2_000_000_000, 99), SECRET, client);
     await receivePacket(ctx, await dataPacket(50, 2), SECRET, client);
-    expect(dispatchedValues(app)).toEqual([2]);
+    await receivePacket(ctx, await dataPacket(51, 3), SECRET, client);
+    expect(dispatchedValues(app)).toEqual([99, 2, 3]);
+    const session = sessionAt(ctx, client);
+    expect(session.sequenceTracker.expectedSeq).toBe(52);
   });
 
-  test("the epoch reset drops the session's value-dedup cache (F5)", async () => {
+  test("the session of an earlier run at an address expires as well", async () => {
+    const ctx = makeCtx(makeApp());
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    await receivePacket(ctx, helloPacket(0, { epoch: 1000 }), SECRET, client);
+    await receivePacket(ctx, helloPacket(1_000_000, { epoch: 2000 }), SECRET, client);
+    expect(ctx.clientSessions.size).toBe(2);
+    clock.mockReturnValue(1_000_001 + ctx.SESSION_IDLE_TTL_MS);
+    expireIdleSessions(ctx);
+    expect(ctx.clientSessions.size).toBe(0);
+    clock.mockRestore();
+  });
+
+  test("a new epoch starts without a value-dedup cache (F5)", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
+    const session = () => sessionAt(ctx, client);
     await receivePacket(ctx, helloPacket(0, { epoch: 1000 }), SECRET, client);
     await receivePacket(ctx, await dataPacket(0, "A"), SECRET, client);
-    const session = ctx.clientSessions.get(`${client.address}:${client.port}`);
-    expect(session.valueDedupState).not.toBeNull();
+    expect(session().valueDedupState).not.toBeNull();
     await receivePacket(ctx, helloPacket(70, { epoch: 2000 }), SECRET, client);
-    expect(session.valueDedupState).toBeNull();
+    expect(session().valueDedupState).toBeNull();
   });
 });
 
@@ -170,60 +194,88 @@ describe("F5: sentinel after a missing packet", () => {
     // Packet 1 (which may carry "B") is missing; packet 2 says "same as last".
     await receivePacket(ctx, await dataPacket(2, { $$: "dup" }), SECRET, client);
     expect(dispatchedValues(app)).toEqual(["A"]);
-    ctx.clientSessions.get(`${client.address}:${client.port}`).sequenceTracker.reset();
+    sessionAt(ctx, client).sequenceTracker.reset();
   });
 });
 
 describe("F4: resync HELLO", () => {
-  test("drops the tracker's state and the dedup cache; a copied one is ignored", async () => {
+  test("drops the dedup cache and keeps the sequences; a copied one is ignored", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
-    const key = `${client.address}:${client.port}`;
     // HELLOs are ordered by epoch, then timestamp: the resync HELLO is built
     // later than the handshake one, as the client's next HELLO always is.
     const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
     try {
       await receivePacket(ctx, helloPacket(0, { epoch: 1000 }), SECRET, client);
       await receivePacket(ctx, await dataPacket(0, 1), SECRET, client);
-      await receivePacket(ctx, await dataPacket(1, 2), SECRET, client);
-      const session = ctx.clientSessions.get(key);
+      const arrived = await dataPacket(1, 2);
+      await receivePacket(ctx, arrived, SECRET, client);
+      const session = sessionAt(ctx, client);
       expect(session.valueDedupState).not.toBeNull();
 
       clock.mockReturnValue(1_001_000);
       const resyncHello = helloPacket(500, { epoch: 1000, resync: true });
-      await receivePacket(ctx, resyncHello, SECRET, client);
-      // Not seeded from the HELLO: the client's recovery burst resends
-      // packets below 500 first, and the first DATA starts the baseline.
-      expect(session.sequenceTracker.expectedSeq).toBeNull();
+      const link2 = { address: "10.0.0.6", port: 6001 };
+      await receivePacket(ctx, resyncHello, SECRET, link2);
       expect(session.valueDedupState).toBeNull();
 
-      await receivePacket(ctx, await dataPacket(500, 3), SECRET, client);
+      // The client resends what it got no ACK for, also what did arrive.
+      for (const packet of [arrived, await dataPacket(2, 3), await dataPacket(3, 4)]) {
+        await receivePacket(ctx, packet, SECRET, link2);
+      }
       // A copy of the resync HELLO is not newer, so it resets nothing.
       await receivePacket(ctx, resyncHello, SECRET, client);
-      expect(session.sequenceTracker.expectedSeq).toBe(501);
+      expect(ctx.clientSessions.size).toBe(1);
+      expect(session.sequenceTracker.expectedSeq).toBe(4);
       expect(session.valueDedupState).not.toBeNull();
-      expect(dispatchedValues(app)).toEqual([1, 2, 3]);
+      expect(dispatchedValues(app)).toEqual([1, 2, 3, 4]);
+      expect(acksTo(ctx, link2.port).pop().payload.readUInt32BE(0)).toBe(3);
     } finally {
       clock.mockRestore();
     }
   });
 });
 
-describe("F15/F16: unhandshaked ports", () => {
-  test("a refused DATA does not evict a session at the per-address cap", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
+describe("F15/F16: clients behind one address", () => {
+  test("refused DATA does not evict a session at the per-address cap", async () => {
+    const ctx = makeCtx(makeApp());
+    const at = (port) => ({ address: client.address, port });
     for (let port = 1; port <= 5; port++) {
-      await receivePacket(ctx, helloPacket(0, { epoch: 1000 + port }), SECRET, {
-        address: client.address,
-        port
-      });
+      const hello = helloPacket(port * 100_000, { epoch: 1000 + port });
+      await receivePacket(ctx, hello, SECRET, at(port));
     }
-    expect(ctx.clientSessions.size).toBe(5);
-    await receivePacket(ctx, await dataPacket(0, 1), SECRET, { address: client.address, port: 6 });
-    expect(ctx.clientSessions.size).toBe(5);
-    expect(ctx.clientSessions.has(`${client.address}:1`)).toBe(true);
-    expect(ctx.metrics.replayedPackets).toBe(1);
+    const packet = await dataPacket(100_000, 1);
+    await receivePacket(ctx, packet, SECRET, at(1));
+    const sessions = [...ctx.clientSessions.keys()];
+    expect(sessions).toHaveLength(5);
+    await receivePacket(ctx, packet, SECRET, at(6));
+    expect([...ctx.clientSessions.keys()]).toEqual(sessions);
+  });
+
+  test("a silent client makes room for another one first", async () => {
+    const ctx = makeCtx(makeApp());
+    const at = (port) => ({ address: client.address, port });
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const greet = async (port) => {
+      clock.mockReturnValue(Date.now() + 1000);
+      const hello = helloPacket(port * 1_000_000, { epoch: 1000 + port });
+      await receivePacket(ctx, hello, SECRET, at(port));
+    };
+    for (let port = 1; port <= 5; port++) {
+      await greet(port);
+    }
+    clock.mockReturnValue(Date.now() + 61_000);
+    // All but the one that said hello last.
+    for (let port = 1; port <= 4; port++) {
+      await receivePacket(ctx, await dataPacket(port * 1_000_000, port), SECRET, at(port));
+    }
+    await greet(6);
+    const ports = () => [...ctx.clientSessions.values()].map(({ port }) => port);
+    expect(ports()).toEqual([1, 2, 3, 4, 6]);
+    // Else the one that said hello the longest ago.
+    await greet(7);
+    expect(ports()).toEqual([2, 3, 4, 6, 7]);
+    clock.mockRestore();
   });
 
   test("a client already sending before the address's first HELLO keeps working", async () => {
@@ -233,7 +285,7 @@ describe("F15/F16: unhandshaked ports", () => {
     const a = { address: client.address, port: 1000 };
     // Server restarted: B's DATA arrives before anyone at the address handshakes.
     await receivePacket(ctx, await dataPacket(100, 1), SECRET, b);
-    await receivePacket(ctx, helloPacket(0, { epoch: 5000 }), SECRET, a);
+    await receivePacket(ctx, helloPacket(500_000, { epoch: 5000 }), SECRET, a);
     await receivePacket(ctx, await dataPacket(101, 2), SECRET, b);
     expect(dispatchedValues(app)).toEqual([1, 2]);
   });
@@ -241,51 +293,34 @@ describe("F15/F16: unhandshaked ports", () => {
   test("a copy of such a client's DATA is refused after its session is gone", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
-    const b = { address: client.address, port: 2000 };
-    const a = { address: client.address, port: 1000 };
     const first = await dataPacket(100, 1);
-    await receivePacket(ctx, first, SECRET, b);
-    await receivePacket(ctx, helloPacket(0, { epoch: 5000 }), SECRET, a);
-    await receivePacket(ctx, await dataPacket(101, 2), SECRET, b);
-    // B's session expires; its guard, with epoch 0, stays.
-    ctx.clientSessions.delete(`${b.address}:${b.port}`);
-    const replayed = ctx.metrics.replayedPackets ?? 0;
-
-    await receivePacket(ctx, first, SECRET, b);
-
+    await receivePacket(ctx, first, SECRET, client);
+    await receivePacket(ctx, await dataPacket(101, 2), SECRET, client);
+    ctx.clientSessions.clear();
+    await receivePacket(ctx, first, SECRET, client);
     expect(dispatchedValues(app)).toEqual([1, 2]);
-    expect(ctx.metrics.replayedPackets).toBe(replayed + 1);
+    expect(ctx.metrics.replayedPackets).toBe(1);
   });
 
-  test("accepted DATA keeps its guard recent", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
+  test("the last ACK is not repeated once another client is heard from there", async () => {
+    const ctx = makeCtx(makeApp());
     const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
-    try {
-      await receivePacket(ctx, helloPacket(0, { epoch: 1000 }), SECRET, client);
-      clock.mockReturnValue(1_060_000);
-      await receivePacket(ctx, await dataPacket(0, 1), SECRET, client);
-      expect(ctx.replayGuards.get(`${client.address}:${client.port}`).lastSeen).toBe(1_060_000);
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
-  test("periodic ACKs stop while a session's DATA is refused", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-    const b = { address: client.address, port: 2000 };
-    const a = { address: client.address, port: 1000 };
-    await receivePacket(ctx, await dataPacket(100, 1), SECRET, b);
-    // B's guard is lost (LRU), then A's first HELLO marks the address.
-    ctx.replayGuards.delete(`${b.address}:${b.port}`);
-    await receivePacket(ctx, helloPacket(0, { epoch: 5000 }), SECRET, a);
-    await receivePacket(ctx, await dataPacket(101, 2), SECRET, b);
-    expect(dispatchedValues(app)).toEqual([1]);
-
-    ctx.sent.length = 0;
+    const repeat = async () => {
+      clock.mockReturnValue(Date.now() + ctx.ackResendInterval);
+      ctx.sent.length = 0;
+      await sendPeriodicACKs(ctx);
+      return acksTo(ctx, client.port).length;
+    };
+    await receivePacket(ctx, helloPacket(0, { epoch: 1000 }), SECRET, client);
+    await receivePacket(ctx, await dataPacket(0, 1), SECRET, client);
     await sendPeriodicACKs(ctx);
-    expect(acksTo(ctx, b.port)).toHaveLength(0);
+    expect(await repeat()).toBe(1);
+    // It would take that for the answer to its own packets.
+    await receivePacket(ctx, helloPacket(9_000_000, { epoch: 2000 }), SECRET, client);
+    expect(await repeat()).toBe(0);
+    await receivePacket(ctx, await dataPacket(1, 2), SECRET, client);
+    expect(await repeat()).toBe(1);
+    clock.mockRestore();
   });
 });
 

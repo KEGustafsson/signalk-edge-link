@@ -137,7 +137,7 @@ export const commonConnectionProperties: Record<string, SchemaFragment> = {
     type: "boolean",
     title: "Bind Authentication to Connection Epoch (v3)",
     description:
-      "Additionally bind each packet's authentication tag to the connection epoch negotiated in the HELLO handshake, so a captured packet only authenticates inside the epoch it was sent in. This closes the remaining replay path, where a packet replayed from a spoofed source address the receiver has never seen lands on a fresh anti-replay guard that has no epoch to enforce against. Requires 'Authenticate Packet Headers'. Adds no bytes on the wire. Disabled by default. BOTH ENDS MUST USE THE SAME SETTING AND BOTH MUST RUN 4.0.0 OR LATER — an older peer computes the tag without the epoch, so every packet would be dropped. Enable it once your whole fleet is upgraded.",
+      "Additionally bind each packet's authentication tag to the connection epoch negotiated in the HELLO handshake, so a captured packet only authenticates inside the epoch it was sent in. This makes it harder to replay packets after a restart of the server, which does not remember then what has arrived. Requires 'Authenticate Packet Headers'. Adds no bytes on the wire. Disabled by default. BOTH ENDS MUST USE THE SAME SETTING AND BOTH MUST RUN 4.0.0 OR LATER — an older peer computes the tag without the epoch, so every packet would be dropped. Enable it once your whole fleet is upgraded.",
     default: false
   },
   useMsgpack: {

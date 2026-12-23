@@ -7,6 +7,7 @@
  */
 
 const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
+const { unnamedRunAt } = require("../../lib/transport/pipeline/reliable-server/runs");
 const fleet = require("../../lib/transport/pipeline/reliable-server/fleet");
 const {
   fleetTick,
@@ -77,6 +78,7 @@ function addMember(ctx, port, self) {
     fleet: fleet.createSessionState(ctx, { self, nonce: "00" })
   };
   ctx.clientSessions.set(key, session);
+  unnamedRunAt(ctx, session);
   ctx.fleet.members.set(self, key);
   return session;
 }

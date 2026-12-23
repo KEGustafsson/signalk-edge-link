@@ -108,7 +108,7 @@ describe("pipeline-v2-server multi-client sessions", () => {
     };
 
     await server.receivePacket(packet, SECRET, clientA);
-    await server.receivePacket(packet, SECRET, clientB);
+    await server.receivePacket(await makeSentPacket(SECRET), SECRET, clientB);
 
     const m = server.getMetrics();
     expect(m.totalSessions).toBe(2);

@@ -98,15 +98,16 @@ export const UDP_RATE_LIMIT_MAX_PACKETS = 200; // Max DATA packets per client pe
 // split across MTU-safe datagrams instead of one oversized, fragmenting packet.
 export const MAX_NAK_SEQUENCES_PER_PACKET = 256;
 
-// Anti-replay (H3). Strict sliding-window size: a DATA sequence more than this
-// many positions behind the high-water mark is rejected as a replay/too-old.
-// 1024 tolerates very large reordering while bounding per-peer memory.
+// Anti-replay (H3): how far from the next sequence of a client a packet can be to be told
+// as its own, when packets got lost or it is sent again. The server knows the client's
+// next sequence from its last HELLO and the DATA since.
 export const REPLAY_WINDOW_SIZE = 1024;
-// Max per-peer anti-replay guards retained (survives session idle/eviction).
-// Kept comfortably above MAX_CLIENT_SESSIONS so guards outlive sessions; the
-// oldest guard is LRU-evicted past this cap (evicting one is itself far harder
-// than the idle-expiry replay vector this closes).
-export const MAX_REPLAY_GUARDS = 256;
+// How many packets behind its newest one a client can still resend: a full
+// retransmit queue, whose configurable maximum is 50000.
+export const MAX_RESENT_PACKETS = 65_536;
+// How many client runs the server remembers for this. They outlive their sessions, and
+// one that has a session is never forgotten, so this is above MAX_CLIENT_SESSIONS.
+export const MAX_CLIENT_RUNS = 256;
 
 // Decompression safety
 export const MAX_DECOMPRESSED_SIZE = 10 * 1024 * 1024; // 10 MB - reject decompression bombs

@@ -10,7 +10,7 @@
  */
 
 import { isFreshRemoteTelemetry } from "./telemetry";
-import type { ServerContext } from "./context";
+import { currentSessions, type ServerContext } from "./context";
 
 /**
  * Aggregate per-session packet loss for the current period, then advance each
@@ -155,10 +155,9 @@ export function publishServerMetrics(ctx: ServerContext): void {
     queueDepth: effective.queueDepth,
     retransmitRate: effective.retransmitRate,
     activeLink: effective.activeLink,
-    // Read the first session directly: getFirstSessionTracker allocates a
-    // fresh throwaway tracker when no sessions exist, and this runs per tick.
-    sequenceNumber:
-      ctx.clientSessions.values().next().value?.sequenceTracker.expectedSeq ?? undefined,
+    // Not from getFirstSessionTracker: it allocates a fresh throwaway tracker when no
+    // sessions exist, and this runs per tick.
+    sequenceNumber: currentSessions(ctx)[0]?.sequenceTracker.expectedSeq ?? undefined,
     compressionRatio: metrics.bandwidth.compressionRatio || 0
   });
 

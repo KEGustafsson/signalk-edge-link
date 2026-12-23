@@ -253,8 +253,8 @@ export class PacketBuilder {
       clientId?: string;
       instanceId?: string;
       capabilities?: string[];
-      /** Monotonic per-connection epoch for server-side anti-replay window
-       *  resets. Optional for backward compatibility with pre-H3 peers. */
+      /** Monotonic per-connection epoch, which names this run of the client.
+       *  Optional for backward compatibility with pre-H3 peers. */
       epoch?: number;
       /** Encrypted fleet identity (protocol-v3-spec §15.2). Omitted when the
        *  client does not request fleet sharing, so HELLO bytes are unchanged. */
