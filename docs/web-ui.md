@@ -66,12 +66,12 @@ The dashboard opens on the answer to one question: does each connection work? Wi
 
 The server diagnoses each connection and sends the result with the connection list and the metrics, so the dashboard and scripts read the same verdict ([`health`](api-reference.md#connection-health)).
 
-| Status          | Meaning                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------- |
-| Working         | Data moves.                                                                                                 |
-| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off.                    |
-| Needs attention | It works in part, such as over one bonding link only or with many lost packets, or every sender went quiet. |
-| Not working     | This connection delivers nothing.                                                                           |
+| Status          | Meaning                                                                                                                                      |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Working         | Data moves.                                                                                                                                  |
+| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off.                                                     |
+| Needs attention | It works in part, such as over one bonding link only or with many lost packets, every sender went quiet, or packets arrive with another key. |
+| Not working     | This connection delivers nothing.                                                                                                            |
 
 Three checks show how far a connection gets: it runs on this server, the other end is in contact, data moves. The first one that fails is where to look. Below a problem the page explains the cause and lists what to do, in the order to try it.
 
@@ -79,7 +79,7 @@ Three checks show how far a connection gets: it runs on this server, the other e
 - Data means vessel data. The plugin's own telemetry keeps flowing when the instruments are off and does not count.
 - A status that needs action rests on what happens now. Counters that only grow, such as dropped updates, appear as folded notes.
 - When one of these differs between the two ends, the server names it: the mode, the key, `authenticatedHeaders`, or `epochBoundAuth` if it is on at the server only. If that is on at the client only, the client reports replies that cannot be verified. A differing `stretchAsciiKey` looks like a differing key. An Advanced client without answers can only list what to check.
-- Packets that are not Edge Link's, or that come from an Edge Link with another key in the other mode, are noted and change no status: anything on the internet can send them. A packet that looks like one of this connection but does not open with its key is reported as a key that differs. Basic packets have no recognisable form, so a Basic server reports most unknown packets this way.
+- Packets that are not Edge Link's, or that come from an Edge Link with another key in the other mode, are noted and change no status: anything on the internet can send them. A packet that looks like one of this connection but does not open with its key is reported as a key that differs. Its sender is unknown too, so this needs attention only while no sender is in contact, and is noted otherwise. Basic packets have no recognisable form, so a Basic server reports most unknown packets this way.
 - A server with several senders works while any of them is in contact. An Advanced server lists them by their vessel's name, or by their connection ID when the client did not send one. A vessel that went quiet is noted and stays in the list, up to 100 of them until the connection restarts.
 
 ### Pages of a connection

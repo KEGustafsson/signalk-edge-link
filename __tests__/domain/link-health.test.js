@@ -257,7 +257,6 @@ describe("a receiver", () => {
   });
 
   test.each([
-    ["key", "wrong-key"],
     ["epoch", "security-mismatch"],
     ["headers", "security-mismatch"],
     ["mode", "mode-mismatch"]
@@ -270,6 +269,25 @@ describe("a receiver", () => {
     expect(heard.level).toBe("down");
     expect(states(heard)).toBe("pass pass fail");
     expect(codes(heard)).toEqual([code]);
+  });
+
+  // Anyone can send such packets, so they never make a link read "Not working".
+  test("a key that differs needs attention while no sender is in contact", () => {
+    const never = receiver({ ...silent, refusals: ["key"] });
+    expect(never.level).toBe("attention");
+    expect(states(never)).toBe("pass fail waiting");
+    expect(codes(never)).toEqual(["wrong-key"]);
+
+    const lost = receiver({ heardAgeMs: CONTACT_LOST_MS, acceptedAgeMs: null, refusals: ["key"] });
+    expect(lost.level).toBe("attention");
+    expect(states(lost)).toBe("pass fail waiting");
+    expect(codes(lost)).toEqual(["wrong-key", "contact-lost"]);
+
+    // The sender in contact has this side's key.
+    const idle = receiver({ ...silent, heardAgeMs: 500, refusals: ["key"] });
+    expect(idle.level).toBe("idle");
+    expect(states(idle)).toBe("pass pass waiting");
+    expect(codes(idle)).toEqual(["data-stale", "wrong-key"]);
   });
 
   test("packets nobody can attribute never change the verdict", () => {

@@ -221,11 +221,12 @@ is repeated once, after 30 seconds.
 
 The server ignores a HELLO that is not newer, by `epoch` and then `timestamp`,
 than an earlier one of the same client from the same address and port. The
-client is the `vessel`, or without one the `instanceId`. Without an `epoch` only
-the `timestamp` counts. In a session that DATA created and no HELLO has named
-yet, an older HELLO still tells who the client is; it does not count as contact
-and its `resync` is not honoured. This lets in a client before 4.4.0 whose clock
-was set back.
+client is the `vessel`, or without one the `instanceId`. A HELLO with a `vessel`
+and one without are from the same client when their `instanceId` and `epoch`
+match. Without an `epoch` only the `timestamp` counts. In a session that DATA
+created and no HELLO has named yet, an older HELLO still tells who the client
+is; it does not count as contact and its `resync` is not honoured. This lets in a
+client before 4.4.0 whose clock was set back.
 
 Optional `"resync": true`: sent by a bonded client after a failover or
 failback, on the new link, until the server answers there. The session behind

@@ -319,14 +319,29 @@ describe("a HELLO that is not the newest of its client", () => {
     expect(peers()).toEqual([{ name: "boat", lastSeenMs: MINUTE }]);
   });
 
-  test("one from before the client knew its vessel is outdated too", async () => {
-    const run = { epoch: 7 };
-    await hello(alpha, "home", null, run);
-    const late = helloPacket("home", null, run);
-    await hello(alpha, "home", aurora, run);
+  test.each([["the first"], ["a later"]])(
+    "%s one from before the client knew its vessel is outdated too",
+    async (which) => {
+      const run = { epoch: 7 };
+      if (which === "a later") {
+        await hello(alpha, "home", null, run);
+      }
+      const late = helloPacket("home", null, run);
+      await hello(alpha, "home", aurora, run);
+      wait(MINUTE);
+      await pipeline.receivePacket(late, SECRET_KEY, alpha);
+      expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
+    }
+  );
+
+  test("a boat that does not know its vessel yet can have the lower epoch", async () => {
+    await hello(alpha, "home", aurora, { epoch: 2000 });
     wait(MINUTE);
-    await pipeline.receivePacket(late, SECRET_KEY, alpha);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
+    await hello(alpha, "home", null, { epoch: 1000 });
+    expect(peers()).toEqual([
+      { name: "home", lastSeenMs: 0 },
+      { name: "Aurora", lastSeenMs: MINUTE }
+    ]);
   });
 
   // Clients before 4.4 use their clock as it is, also after it was set back.

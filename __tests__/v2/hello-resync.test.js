@@ -313,7 +313,10 @@ describe("HELLO resync after a bonding link switch", () => {
     expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(2);
   });
 
-  test("a copied resync HELLO does not reset the session again", async () => {
+  test.each([
+    ["", 0],
+    [", also after many other clients at its address", 20]
+  ])("a copied resync HELLO does not reset the session again%s", async (_, others) => {
     pair = makePair();
     await pair.client.sendHello(SERVER.address, SERVER.port);
     await deliverAll(pair, PRIMARY);
@@ -329,6 +332,12 @@ describe("HELLO resync after a bonding link switch", () => {
     pair.wire.shift();
     await deliverAll(pair, PRIMARY);
 
+    for (let i = 0; i < others; i++) {
+      const name = `other-${i}`;
+      const other = new PacketBuilder({ protocolVersion: 3, secretKey });
+      const packet = other.buildHelloPacket({ clientId: name, instanceId: name, epoch: 1 });
+      await pair.server.receivePacket(packet, secretKey, PRIMARY);
+    }
     // A copy of the earlier resync HELLO must not wipe that gap.
     await pair.server.receivePacket(resyncHello, secretKey, PRIMARY);
     for (let round = 0; round < 10; round++) {

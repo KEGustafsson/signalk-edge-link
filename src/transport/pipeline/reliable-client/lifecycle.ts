@@ -275,20 +275,21 @@ export function maybeRehandshake(ctx: ClientContext): void {
  * @param waitedMs - ackWaitMs before the ACK that just arrived
  */
 export function greetAfterSilence(ctx: ClientContext, waitedMs: number): void {
-  const { state } = ctx;
-  if (state.stopped || ctx.protocolVersion < 3 || waitedMs < HELLO_AFTER_SILENCE_MS) return;
+  const { state, mut } = ctx;
+  if (state.stopped || mut.pipelineStopped || ctx.protocolVersion < 3) return;
+  if (waitedMs < HELLO_AFTER_SILENCE_MS) return;
   // An ACK that was not accepted did not end the wait.
   if (ackWaitMs(ctx) >= waitedMs || !state.options?.udpAddress) return;
   ctx.app.debug(`v3 server answers after ${Math.round(waitedMs)}ms — sending HELLO again`);
   void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
   // The next ACK ends its retries as well, whether it arrived or not.
   stopHelloRepeat(ctx);
-  ctx.mut.helloRepeatTimer = setTimeout(() => {
-    ctx.mut.helloRepeatTimer = null;
-    if (state.stopped || ctx.mut.pipelineStopped || !state.options?.udpAddress) return;
+  mut.helloRepeatTimer = setTimeout(() => {
+    mut.helloRepeatTimer = null;
+    if (state.stopped || mut.pipelineStopped || !state.options?.udpAddress) return;
     void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
   }, HELLO_REPEAT_MS);
-  ctx.mut.helloRepeatTimer.unref?.();
+  mut.helloRepeatTimer.unref?.();
 }
 
 /** Cancel the repeat of a HELLO sent after a silence. */

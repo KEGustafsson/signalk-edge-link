@@ -164,6 +164,21 @@ test("a client that is stopped does not repeat its introduction", async () => {
   expect(hellos).toBe(0);
 });
 
+test("an answer that arrives after the stop is not followed by an introduction", async () => {
+  online = false;
+  await sail(10 * SECOND);
+  const ack = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY }).buildACKPacket(
+    client.getPacketBuilder().getCurrentSequence() - 1
+  );
+  client.stop();
+  hellos = 0;
+  const timers = jest.getTimerCount();
+  await client.handleControlPacket(ack, HUB);
+  expect(client.getRetransmitQueue().getSize()).toBe(0);
+  expect(hellos).toBe(0);
+  expect(jest.getTimerCount()).toBe(timers);
+});
+
 test("a boat that gets its answers in time does not repeat its introduction", async () => {
   await sail(2 * MINUTE);
   expect(hellos).toBe(0);

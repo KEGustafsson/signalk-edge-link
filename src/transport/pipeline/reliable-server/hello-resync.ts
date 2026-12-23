@@ -70,6 +70,20 @@ export interface HelloClient {
 const clientKey = ({ vessel, name }: HelloClient): string => vessel ?? name;
 
 /**
+ * Whether a remembered HELLO came from this client. A client can send some
+ * before it knows its vessel: with the vessel in only one of the two, they are
+ * from one client when they are from the same run of a connection.
+ */
+const isFromClient = (
+  known: HelloClient & HelloOrder,
+  client: HelloClient,
+  { epoch }: HelloOrder
+): boolean =>
+  !known.vessel === !client.vessel
+    ? clientKey(known) === clientKey(client)
+    : known.name === client.name && known.epoch === epoch && epoch > 0;
+
+/**
  * Whether this client sent a HELLO at least as new from this `address:port`
  * before, by epoch and then timestamp. It is then a copied or a late one, which
  * does not show who is there now.
@@ -84,9 +98,11 @@ export function isOldHello(
   client: HelloClient,
   order: HelloOrder
 ): boolean {
-  const last = ctx.replayGuards.get(peerKey)?.hellos.get(clientKey(client));
-  if (!last || (!order.epoch && !order.ts)) return false;
-  return order.epoch && last.epoch ? !helloNewer(order, last) : order.ts <= last.ts;
+  if (!order.epoch && !order.ts) return false;
+  const known = ctx.replayGuards.get(peerKey)?.hellos.values() ?? [];
+  return [...known]
+    .filter((last) => isFromClient(last, client, order))
+    .some((last) => (order.epoch && last.epoch ? !helloNewer(order, last) : order.ts <= last.ts));
 }
 
 /**
@@ -99,19 +115,15 @@ export function recordHello(
   client: HelloClient,
   order: HelloOrder
 ): boolean {
-  const { hellos } = getReplayGuard(ctx, peerKey);
-  const newest = [...hellos.values()].every((last) => helloNewer(order, last));
   // One that cannot be judged must not replace what the others are judged by.
-  if (!order.epoch && !order.ts) return newest;
-  const remember = (key: string) => {
-    hellos.delete(key);
-    hellos.set(key, order);
-  };
-  // The same run sent HELLOs before it knew its vessel. A late one of those is
-  // outdated as well.
-  const unnamed = hellos.get(client.name);
-  if (client.vessel && unnamed && unnamed.epoch === order.epoch) remember(client.name);
-  remember(clientKey(client));
+  if (!order.epoch && !order.ts) return false;
+  const guard = getReplayGuard(ctx, peerKey);
+  const { hellos } = guard;
+  const key = clientKey(client);
+  hellos.delete(key);
+  hellos.set(key, { ...client, ...order });
   if (hellos.size > HELLO_CLIENTS_MAX) hellos.delete(hellos.keys().next().value!);
-  return newest;
+  if (!helloNewer(order, guard.newestHello)) return false;
+  guard.newestHello = order;
+  return true;
 }

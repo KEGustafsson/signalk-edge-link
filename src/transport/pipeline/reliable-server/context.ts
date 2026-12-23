@@ -24,6 +24,7 @@ import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/
 import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
 import type { HelloOrder } from "./fleet-replay";
+import type { HelloClient } from "./hello-resync";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -152,7 +153,9 @@ export interface ReplayGuard {
    */
   handshaked: boolean;
   /** The newest HELLO of each client that was at this address (hello-resync.ts). */
-  hellos: Map<string, HelloOrder>;
+  hellos: Map<string, HelloClient & HelloOrder>;
+  /** The newest of all of them, also of clients that `hellos` has forgotten. */
+  newestHello: HelloOrder;
   /**
    * This guard had accepted DATA before any peer at its address handshaked.
    * The unhandshaked-port rule does not apply to it: it belongs to a client
@@ -285,7 +288,8 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
     metaWindow: new ReplayWindow(),
     lastSeen: now,
     handshaked: false,
-    hellos: new Map()
+    hellos: new Map(),
+    newestHello: { epoch: 0, ts: 0 }
   };
   replayGuards.set(peerKey, guard);
   return guard;

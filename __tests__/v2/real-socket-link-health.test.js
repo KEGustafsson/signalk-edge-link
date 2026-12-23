@@ -186,7 +186,7 @@ describe("both ends name the fault", () => {
       "different keys",
       { secretKey: OTHER_KEY },
       {},
-      down("wrong-key", "pass fail waiting"),
+      { level: "attention", checks: "pass fail waiting", codes: ["wrong-key"] },
       down("no-reply", "pass fail waiting")
     ],
     [

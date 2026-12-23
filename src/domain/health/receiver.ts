@@ -65,22 +65,29 @@ function refusal(snap: ReceiverSnapshot, reason: RefusalReason): Explanation {
   }
 }
 
-/** Traffic that reaches this side's port but cannot be used. */
-function refusalFinding(snap: ReceiverSnapshot): HealthFinding | null {
+/**
+ * Traffic that reaches this side's port but cannot be used. The causes other
+ * than `key` and `format` are only noted for packets made with this side's key.
+ */
+function refusalFinding(snap: ReceiverSnapshot, inContact: boolean): HealthFinding | null {
   const [reason] = snap.refusals;
   if (!reason) return null;
   const explanation = refusal(snap, reason);
   // Anything on the internet can send these, so they say nothing about the link.
   if (reason === "format") return { ...explanation, severity: "info" };
-  // While this side accepts data, the rest comes from a second sender.
+  // While this side accepts data, the rest comes from a second sender. So do
+  // packets with another key while a sender is in contact: that one has this key.
   const accepting = snap.acceptedAgeMs !== null && snap.acceptedAgeMs < DATA_STALE_MS;
-  return accepting
-    ? {
-        ...explanation,
-        severity: "info",
-        title: `Some packets are refused: ${lowerFirst(explanation.title)}`
-      }
-    : { ...explanation, severity: "down" };
+  if (accepting || (reason === "key" && inContact)) {
+    return {
+      ...explanation,
+      severity: "info",
+      title: `Some packets are refused: ${lowerFirst(explanation.title)}`,
+      steps: ["If all your senders get through, ignore this.", ...explanation.steps]
+    };
+  }
+  // Nothing shows who sent a packet with another key.
+  return { ...explanation, severity: reason === "key" ? "attention" : "down" };
 }
 
 const lowerFirst = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
@@ -169,8 +176,8 @@ function rateLimitedFinding(count: number): HealthFinding | null {
 }
 
 export function assessReceiver(snap: ReceiverSnapshot): LinkHealth {
-  const refused = refusalFinding(snap);
   const inContact = snap.heardAgeMs !== null && snap.heardAgeMs < CONTACT_LOST_MS;
+  const refused = refusalFinding(snap, inContact);
   if (refused?.severity === "down") {
     // In contact and refused: the handshake passes, the data does not.
     return assemble(
@@ -183,11 +190,13 @@ export function assessReceiver(snap: ReceiverSnapshot): LinkHealth {
     );
   }
   if (!inContact) {
-    const silence = silenceFinding(snap);
-    const contact = silence.severity === "idle" ? "waiting" : "fail";
+    const neverHeard = snap.heardAgeMs === null;
+    const otherKey = refused?.severity === "attention";
+    const contact = neverHeard && !otherKey ? "waiting" : "fail";
     return assemble("receiver", "", { running: "pass", contact, data: "waiting" }, [
-      silence,
-      refused
+      refused,
+      // "Nothing has arrived yet" would contradict packets with another key.
+      neverHeard && otherKey ? null : silenceFinding(snap)
     ]);
   }
   const stale = staleFinding(snap);
