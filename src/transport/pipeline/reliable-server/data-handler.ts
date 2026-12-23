@@ -188,7 +188,8 @@ function processDelta(
   // Before dispatch: dispatch fans the delta out to the fleet synchronously.
   noteUplink(ctx, session, deltaMessage.context);
 
-  ingestRemoteTelemetry(ctx, deltaMessage, session);
+  // Without a session it is dropped: it says nothing about the client there now.
+  ingestRemoteTelemetry(ctx, deltaMessage, hooks.senderReplaced ? null : session);
   if (!Array.isArray(deltaMessage.updates) || deltaMessage.updates.length === 0) {
     return;
   }
@@ -359,7 +360,8 @@ function decodeAndDispatchPayload(
   session: ClientSession | null,
   packet: Buffer,
   parsed: ParsedPacket,
-  secretKey: string
+  secretKey: string,
+  senderAtReceipt: ClientSession["sender"] | undefined
 ): void {
   const { app } = ctx;
   const jsonContent = parsePayloadContent(ctx, decompressed, parsed);
@@ -380,6 +382,8 @@ function decodeAndDispatchPayload(
 
   const receivedBefore = ctx.metrics.deltasReceived;
   const hooks: DeltaReceiveHooks = {
+    // identifySender() replaces the object for another client only.
+    senderReplaced: senderAtReceipt !== undefined && session?.sender !== senderAtReceipt,
     onMissingBaseline: makeMissingBaselineHandler(ctx, session, secretKey),
     onUnknownSourceRef: makeUnknownSourceRefHandler(ctx, session, secretKey)
   };
@@ -458,6 +462,7 @@ export async function handleDataPacket(
     return;
   }
   const epochAtReceipt = peerEpoch(ctx, peerKey);
+  const senderAtReceipt = existingDataSession?.sender;
 
   // Decrypt (authenticates the payload via AES-GCM; throws on bad tag)
   const decrypted = decryptBinary(parsed.payload, secretKey, { stretchAsciiKey });
@@ -501,5 +506,5 @@ export async function handleDataPacket(
     reportPayloadTooLarge(ctx, `more than ${MAX_PARSE_PAYLOAD_SIZE}`);
     return;
   }
-  decodeAndDispatchPayload(ctx, decompressed, session, packet, parsed, secretKey);
+  decodeAndDispatchPayload(ctx, decompressed, session, packet, parsed, secretKey, senderAtReceipt);
 }

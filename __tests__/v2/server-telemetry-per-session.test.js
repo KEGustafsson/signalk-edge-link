@@ -236,6 +236,21 @@ describe("when another client gets the address", () => {
     expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
   });
 
+  test.each([
+    ["the same", 1],
+    ["no", undefined]
+  ])("nor for another client with %s epoch, but its data does", async (_, epoch) => {
+    await hello("alpha", epoch);
+    const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("bravo", epoch);
+    await late;
+    expect(metrics.dataPacketsReceived).toBe(1);
+    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+    expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
+    await pipeline.receivePacket(telemetryPacket({ jitter: 7 }), SECRET_KEY, rinfo);
+    expect(metrics.remoteNetworkQuality).toEqual({ jitter: 7, lastUpdate: expect.any(Number) });
+  });
+
   // The HELLO can be a copy, sent by someone who does not have the key.
   test.each([
     ["the same", 2],
@@ -288,6 +303,25 @@ describe("when another client gets the address", () => {
     expect(reported()[0].remoteTelemetry?.packetLoss).toBeUndefined();
     await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.1 }), SECRET_KEY, moved);
     expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.1 } }]);
+    clock.mockRestore();
+  });
+
+  test("a boat that left one of two addresses keeps the readings from the other", async () => {
+    const second = { address: "10.0.0.7", port: 1000 };
+    const vessel = (mmsi, name) => ({
+      vessel: encodeSenderIdentity(`vessels.urn:mrn:imo:mmsi:${mmsi}`, name, SECRET_KEY)
+    });
+    const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+    await hello("alpha", 1, vessel("230000011", "Aurora"));
+    await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.4 }), SECRET_KEY, rinfo);
+    clock.mockReturnValue(2000);
+    await hello("alpha", 1, vessel("230000011", "Aurora"), second);
+    clock.mockReturnValue(3000);
+    await hello("bravo", 2, vessel("230000012", "Borealis"), second);
+    expect(reported()).toMatchObject([
+      { name: "Aurora", heardAt: 2000, remoteTelemetry: { packetLoss: 0.4 } },
+      { name: "Borealis", heardAt: 3000 }
+    ]);
     clock.mockRestore();
   });
 

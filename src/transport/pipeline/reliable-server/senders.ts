@@ -77,18 +77,21 @@ export function identifySender(ctx: ServerContext, session: ClientSession, sende
 /** Everyone in contact, and the vessels that were: each as it was heard last. */
 export function listSenders(ctx: ServerContext): ListedSender[] {
   const listed = new Map<string, ListedSender>();
-  const add = (key: string, entry: ListedSender) => {
-    const other = listed.get(key);
-    if (!other || other.heardAt < entry.heardAt) listed.set(key, entry);
-  };
   for (const { key, sender, heardAt, remoteTelemetry } of ctx.clientSessions.values()) {
-    if (heardAt === null) continue;
-    add(sender?.vessel?.context ?? key, {
+    const id = sender?.vessel?.context ?? key;
+    const other = listed.get(id);
+    if (heardAt === null || (other && other.heardAt >= heardAt)) continue;
+    listed.set(id, {
       name: displayName(sender),
       heardAt,
       remoteTelemetry: remoteTelemetry && { ...remoteTelemetry }
     });
   }
-  ctx.departedVessels.forEach((entry, context) => add(context, entry));
+  ctx.departedVessels.forEach((entry, context) => {
+    // One that left an address can still be in contact from another one.
+    const other = listed.get(context);
+    if (other && other.heardAt >= entry.heardAt) return;
+    listed.set(context, { ...entry, remoteTelemetry: other?.remoteTelemetry });
+  });
   return [...listed.values()];
 }
