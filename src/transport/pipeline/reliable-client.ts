@@ -56,6 +56,7 @@ import {
   startCongestionControl,
   stopCongestionControl,
   sendHello,
+  stopHelloRepeat,
   stopHelloRetry,
   stopHeartbeat,
   startHeartbeat,
@@ -351,6 +352,7 @@ function buildControlApi(ctx: ClientContext) {
       stopLocalSend(ctx);
       stopRecoveryBurst(ctx, "pipeline stop");
       stopHelloRetry(ctx);
+      stopHelloRepeat(ctx);
       stopHeartbeat(ctx);
       stopMetricsPublishing(ctx);
       stopCongestionControl(ctx);

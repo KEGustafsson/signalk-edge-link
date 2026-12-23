@@ -141,14 +141,26 @@ test("the introduction is repeated soon, in case it got lost", async () => {
   boat = { address: "10.9.9.9", port: 2000 };
   online = true;
   lostHellos = 1;
-  client.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 5 * SECOND });
   await sail(20 * SECOND);
   expect(peers()).toHaveLength(2);
   await sail(30 * SECOND);
   expect(peers()).toMatchObject([{ name: "Aurora" }]);
-  // Once: after that the usual five minutes count again.
+  // Once, and without the help of heartbeats, which can be minutes apart.
   hellos = 0;
   await sail(4 * MINUTE);
+  expect(hellos).toBe(0);
+});
+
+test("a client that is stopped does not repeat its introduction", async () => {
+  online = false;
+  await sail(10 * SECOND);
+  online = true;
+  await sail(10 * SECOND);
+  expect(hellos).toBeGreaterThan(0);
+  client.stop();
+  hellos = 0;
+  jest.advanceTimersByTime(2 * MINUTE);
+  await settle();
   expect(hellos).toBe(0);
 });
 

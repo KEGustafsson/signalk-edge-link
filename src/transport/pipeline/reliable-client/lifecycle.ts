@@ -172,7 +172,6 @@ export async function sendHello(
   mut.helloAcknowledged = false;
   mut.helloRetryDelay = HELLO_RETRY_BASE_MS;
   mut.lastHelloSentAt = Date.now();
-  mut.helloRefreshMs = HELLO_REFRESH_INTERVAL_MS;
   if (options.resync) {
     mut.pendingResync = true;
   }
@@ -282,9 +281,20 @@ export function greetAfterSilence(ctx: ClientContext, waitedMs: number): void {
   if (ackWaitMs(ctx) >= waitedMs || !state.options?.udpAddress) return;
   ctx.app.debug(`v3 server answers after ${Math.round(waitedMs)}ms — sending HELLO again`);
   void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
-  // The next ACK ends its retries as well, whether it arrived or not, so have
-  // the periodic HELLO follow soon.
-  ctx.mut.helloRefreshMs = HELLO_REPEAT_MS;
+  // The next ACK ends its retries as well, whether it arrived or not.
+  stopHelloRepeat(ctx);
+  ctx.mut.helloRepeatTimer = setTimeout(() => {
+    ctx.mut.helloRepeatTimer = null;
+    if (state.stopped || ctx.mut.pipelineStopped || !state.options?.udpAddress) return;
+    void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
+  }, HELLO_REPEAT_MS);
+  ctx.mut.helloRepeatTimer.unref?.();
+}
+
+/** Cancel the repeat of a HELLO sent after a silence. */
+export function stopHelloRepeat({ mut }: ClientContext): void {
+  if (mut.helloRepeatTimer) clearTimeout(mut.helloRepeatTimer);
+  mut.helloRepeatTimer = null;
 }
 
 function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: number): void {
@@ -346,7 +356,7 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
 export function maybeRefreshHello(ctx: ClientContext, udpAddress: string, udpPort: number): void {
   const { state, mut } = ctx;
   if (state.stopped || ctx.protocolVersion < 3) return;
-  if (Date.now() - mut.lastHelloSentAt < mut.helloRefreshMs) return;
+  if (Date.now() - mut.lastHelloSentAt < HELLO_REFRESH_INTERVAL_MS) return;
   ctx.app.debug("v3 periodic HELLO refresh");
   void sendHello(ctx, udpAddress, udpPort);
 }

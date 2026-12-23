@@ -29,7 +29,7 @@ import { ensureFleetMetrics } from "../../fleet/common";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
 import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked } from "./context";
-import { isOldHello, recordHello, resetSessionBaselines } from "./hello-resync";
+import { isOldHello, recordHello, resetSessionBaselines, type HelloClient } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -230,36 +230,38 @@ function parseHelloInfo(ctx: ServerContext, parsed: ParsedPacket): Record<string
   }
 }
 
-/** A HELLO and who it says it is from. */
 interface Hello {
   info: Record<string, unknown>;
   vessel: SenderIdentity | null;
-  /** The vessel, or else the connection id: tells the clients at one address apart. */
-  client: string;
+  client: HelloClient;
   order: HelloOrder;
 }
 
 function readHello(ctx: ServerContext, info: Record<string, unknown>): Hello {
   const { secretKey = "" } = ctx.state.options ?? {};
   const vessel = decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx));
-  const client = vessel?.context ?? String(info.instanceId || info.clientId);
+  const client = { vessel: vessel?.context, name: String(info.instanceId || info.clientId) };
   return { info, vessel, client, order: helloOrder(info) };
 }
 
-/** Bind the client that a HELLO names to its session. Returns whether it restarted. */
+/**
+ * Bind the client that a HELLO names to its session. Returns whether it
+ * restarted. An outdated one only names it: it shows no contact.
+ */
 function applyHello(
   ctx: ServerContext,
   session: ClientSession,
   { info, vessel, client, order }: Hello,
-  helloSequence: number
+  helloSequence: number,
+  isOld: boolean
 ): boolean {
   // The guard key matches the DATA path: session address/port come from rinfo.
   const peerKey = `${session.address}:${session.port}`;
   const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
-  const newest = recordHello(ctx, peerKey, client, order);
+  const newest = !isOld && recordHello(ctx, peerKey, client, order);
   applyHelloIdentity(session, info);
   identifySender(ctx, session, { vessel, epoch: order.epoch });
-  noteHeard(ctx, session);
+  if (!isOld) noteHeard(ctx, session);
   // Mark the handshake first and unconditionally — a pre-H3 peer sends no
   // epoch, and its DATA must still be distinguishable from a rotated-port
   // replay when another peer shares its NAT address.
@@ -325,8 +327,13 @@ function handleHelloPacket(
   }
   const hello = readHello(ctx, info);
   const peerKey = `${rinfo.address}:${rinfo.port}`;
-  if (isOldHello(ctx, peerKey, hello.client, hello.order)) {
-    if (ctx.clientSessions.get(peerKey)?.fleet) ensureFleetMetrics(metrics).replayedHellos++;
+  const isOld = isOldHello(ctx, peerKey, hello.client, hello.order);
+  const existing = ctx.clientSessions.get(peerKey);
+  // DATA created the session and no HELLO has named its client yet. An old one
+  // still does: a client before 4.4 whose clock was set back has no newer one.
+  const isUnnamed = existing?.sourceClientInstanceId === null;
+  if (isOld && !isUnnamed) {
+    if (existing?.fleet) ensureFleetMetrics(metrics).replayedHellos++;
     app.debug(`v2 HELLO from ${peerKey} is not newer than the client's last one; ignored`);
     return;
   }
@@ -337,7 +344,7 @@ function handleHelloPacket(
     // Over per-IP cap: drop without creating state.
     return;
   }
-  const restarted = applyHello(ctx, session, hello, parsed.sequence >>> 0);
+  const restarted = applyHello(ctx, session, hello, parsed.sequence >>> 0, isOld);
   primeSessionRequests(ctx, session, secretKey);
   handleFleetHello(ctx, session, info, restarted);
 }

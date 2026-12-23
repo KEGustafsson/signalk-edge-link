@@ -43,8 +43,8 @@ All notable changes to signalk-edge-link are documented here.
   while its heartbeats still arrived.
 - After an outage, or when a client got a new address, an Advanced (v3) server
   could take up to 5 minutes to learn who it was, and dropped its link telemetry
-  until then. The client now introduces itself again when the server answers
-  after 5 seconds or more of silence.
+  until then. The client now introduces itself again when the server
+  acknowledges data after 5 seconds or more without an answer.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

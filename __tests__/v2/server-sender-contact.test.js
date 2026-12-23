@@ -45,6 +45,11 @@ const helloPacket = (name, vessel, more) =>
   });
 const hello = (rinfo, ...sender) =>
   pipeline.receivePacket(helloPacket(...sender), SECRET_KEY, rinfo);
+const dataPacket = () =>
+  client.buildDataPacket(encryptBinary(brotliCompressSync(Buffer.from("[]")), SECRET_KEY), {
+    compressed: true,
+    encrypted: true
+  });
 const heartbeat = (rinfo) =>
   pipeline.receivePacket(builder().buildHeartbeatPacket(), SECRET_KEY, rinfo);
 const peers = () => listLinkPeers({ pipelineServer: pipeline });
@@ -287,17 +292,60 @@ describe("a HELLO that is not the newest of its client", () => {
     ]);
   });
 
+  /** A HELLO without an epoch and a timestamp, as no client of ours sends. */
+  const bare = (name) => {
+    const packets = builder();
+    jest
+      .spyOn(JSON, "stringify")
+      .mockReturnValueOnce(`{"clientId":"${name}","instanceId":"${name}"}`);
+    return packets.buildHelloPacket({ clientId: name });
+  };
+
   test("is accepted when it has neither an epoch nor a timestamp to judge by", async () => {
-    const bare = (name) => {
-      const packets = builder();
-      jest.spyOn(JSON, "stringify").mockReturnValueOnce(`{"clientId":"${name}"}`);
-      return packets.buildHelloPacket({ clientId: name });
-    };
     for (const name of ["boat", "boat"]) {
       wait(6 * MINUTE);
       await pipeline.receivePacket(bare(name), SECRET_KEY, alpha);
       expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }]);
     }
+  });
+
+  test("one that cannot be judged does not let an older one in", async () => {
+    const old = helloPacket("boat");
+    await pipeline.receivePacket(old, SECRET_KEY, alpha);
+    await hello(alpha, "boat");
+    await pipeline.receivePacket(bare("boat"), SECRET_KEY, alpha);
+    wait(MINUTE);
+    await pipeline.receivePacket(old, SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: "boat", lastSeenMs: MINUTE }]);
+  });
+
+  test("one from before the client knew its vessel is outdated too", async () => {
+    const run = { epoch: 7 };
+    await hello(alpha, "home", null, run);
+    const late = helloPacket("home", null, run);
+    await hello(alpha, "home", aurora, run);
+    wait(MINUTE);
+    await pipeline.receivePacket(late, SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
+  });
+
+  // Clients before 4.4 use their clock as it is, also after it was set back.
+  test("still names the client of a session that only DATA has created", async () => {
+    const old = helloPacket("boat");
+    await hello(alpha, "boat");
+    wait(6 * MINUTE);
+    expect(pipeline.getMetrics().sessions).toEqual([]);
+    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: null, lastSeenMs: 0 }]);
+    wait(MINUTE);
+    send.mockClear();
+    await pipeline.receivePacket(old, SECRET_KEY, alpha);
+    // It says who is there, but not that they are there now.
+    expect(peers()).toEqual([{ name: "boat", lastSeenMs: MINUTE }]);
+    expect(send).toHaveBeenCalledTimes(1);
+    send.mockClear();
+    await pipeline.receivePacket(old, SECRET_KEY, alpha);
+    expect(send).not.toHaveBeenCalled();
   });
 
   test("does not bring back a client whose session has ended", async () => {
@@ -314,13 +362,7 @@ describe("a HELLO that is not the newest of its client", () => {
 
 test("data counts as contact, a repeated packet does not", async () => {
   await hello(alpha, "home", aurora);
-  const packet = builder().buildDataPacket(
-    encryptBinary(brotliCompressSync(Buffer.from("[]")), SECRET_KEY),
-    {
-      compressed: true,
-      encrypted: true
-    }
-  );
+  const packet = dataPacket();
   wait(MINUTE);
   await pipeline.receivePacket(packet, SECRET_KEY, alpha);
   expect(peers()[0].lastSeenMs).toBe(0);

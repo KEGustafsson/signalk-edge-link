@@ -59,24 +59,32 @@ export function resetSessionBaselines(session: ClientSession, nextSequence?: num
 /** Clients remembered for an `address:port`; the one heard longest ago is forgotten. */
 const HELLO_CLIENTS_MAX = 8;
 
+/** Tells the clients at one address apart. */
+export interface HelloClient {
+  /** The context of the vessel, when the client says which one it is on. */
+  vessel: string | undefined;
+  /** Its connection id. Different vessels can use the same one. */
+  name: string;
+}
+
+const clientKey = ({ vessel, name }: HelloClient): string => vessel ?? name;
+
 /**
  * Whether this client sent a HELLO at least as new from this `address:port`
  * before, by epoch and then timestamp. It is then a copied or a late one, which
- * says nothing about who is there now, so it is refused as a whole.
+ * does not show who is there now.
  *
  * Only HELLOs of one client are compared: epochs and clocks of two say nothing
  * about which came later. Clients before 3.0 send no epoch, so only the
- * timestamp counts. Those before 4.4 may repeat one after their clock was set
- * back, and are refused until it has caught up. A HELLO without either cannot
- * be judged, and passes.
+ * timestamp counts. A HELLO without either cannot be judged, and passes.
  */
 export function isOldHello(
   ctx: ServerContext,
   peerKey: string,
-  client: string,
+  client: HelloClient,
   order: HelloOrder
 ): boolean {
-  const last = ctx.replayGuards.get(peerKey)?.hellos.get(client);
+  const last = ctx.replayGuards.get(peerKey)?.hellos.get(clientKey(client));
   if (!last || (!order.epoch && !order.ts)) return false;
   return order.epoch && last.epoch ? !helloNewer(order, last) : order.ts <= last.ts;
 }
@@ -88,13 +96,22 @@ export function isOldHello(
 export function recordHello(
   ctx: ServerContext,
   peerKey: string,
-  client: string,
+  client: HelloClient,
   order: HelloOrder
 ): boolean {
   const { hellos } = getReplayGuard(ctx, peerKey);
   const newest = [...hellos.values()].every((last) => helloNewer(order, last));
-  hellos.delete(client);
-  hellos.set(client, order);
+  // One that cannot be judged must not replace what the others are judged by.
+  if (!order.epoch && !order.ts) return newest;
+  const remember = (key: string) => {
+    hellos.delete(key);
+    hellos.set(key, order);
+  };
+  // The same run sent HELLOs before it knew its vessel. A late one of those is
+  // outdated as well.
+  const unnamed = hellos.get(client.name);
+  if (client.vessel && unnamed && unnamed.epoch === order.epoch) remember(client.name);
+  remember(clientKey(client));
   if (hellos.size > HELLO_CLIENTS_MAX) hellos.delete(hellos.keys().next().value!);
   return newest;
 }
