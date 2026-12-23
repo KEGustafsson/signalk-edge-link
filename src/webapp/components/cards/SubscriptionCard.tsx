@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { ConfigLoadState, SubscriptionConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked, versionHeader } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked, savedNotice, versionHeader } from "./shared";
 
 const DEBOUNCE_MS = 300;
 
@@ -346,8 +346,9 @@ export function SubscriptionCard({
       });
 
       if (res.ok) {
+        const notice = await savedNotice(res, "Subscription configuration");
         onSaved(cfg, res.headers?.get("ETag") ?? null);
-        onNotify("Subscription configuration saved successfully!", "success");
+        onNotify(...notice);
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit
         // and a validation rejection are different problems with different

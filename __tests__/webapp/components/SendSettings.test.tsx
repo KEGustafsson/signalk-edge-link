@@ -83,6 +83,25 @@ describe("SendSettings config file loading", () => {
     expect(sent).toEqual(['"loaded"', '"saved"']);
   });
 
+  test.each(SAVE_LABELS)("%s says when the connection has not confirmed it", async (label) => {
+    const files = { deltaTimer: 1000, context: "*", subscribe: [], excludedSentences: [] };
+    (apiFetch as jest.Mock).mockImplementation((_url: string, init?: RequestInit) =>
+      Promise.resolve(
+        jsonResponse(200, init?.method === "POST" ? { success: true, applied: false } : files)
+      )
+    );
+    const onNotify = renderSettings();
+    await waitFor(() => expect(screen.getByText(label)).toBeEnabled());
+    fireEvent.click(screen.getByText(label));
+    await waitFor(() =>
+      expect(onNotify).toHaveBeenCalledWith(
+        expect.stringMatching(/saved, but the connection has not confirmed/),
+        "error"
+      )
+    );
+    expect(onNotify).toHaveBeenCalledTimes(1);
+  });
+
   test("an empty {} file is flagged and Save stays available", async () => {
     (apiFetch as jest.Mock).mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
     renderSettings();

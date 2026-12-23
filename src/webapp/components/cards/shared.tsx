@@ -118,6 +118,25 @@ export function ConfigLoadNotice({
   return null;
 }
 
+/** What to say after a save, and as what. The answer tells whether the connection uses it. */
+export async function savedNotice(
+  res: Response,
+  what: string
+): Promise<[message: string, type: string]> {
+  let applied: unknown;
+  try {
+    ({ applied } = await res.clone().json());
+  } catch {
+    // An answer that is no JSON does not tell.
+  }
+  return applied === false
+    ? [
+        `${what} saved, but the connection has not confirmed that it uses it. Overview shows its state.`,
+        "error"
+      ]
+    : [`${what} saved successfully!`, "success"];
+}
+
 /** Makes the server refuse a save when the file is no longer the version that was loaded. */
 export const versionHeader = (version: string | null | undefined): Record<string, string> =>
   version ? { "If-Match": version } : {};

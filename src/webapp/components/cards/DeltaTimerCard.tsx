@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { ConfigLoadState, DeltaTimerConfig } from "../../types";
 import { configPath, DELTA_TIMER_MIN, DELTA_TIMER_MAX } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked, versionHeader } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked, savedNotice, versionHeader } from "./shared";
 
 interface Props {
   connId: string;
@@ -51,8 +51,9 @@ export function DeltaTimerCard({
         body: JSON.stringify({ deltaTimer: value })
       });
       if (res.ok) {
+        const notice = await savedNotice(res, "Delta timer configuration");
         onSaved({ deltaTimer: value }, res.headers?.get("ETag") ?? null);
-        onNotify("Delta timer configuration saved successfully!", "success");
+        onNotify(...notice);
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit
         // and a validation rejection are different problems with different

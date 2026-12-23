@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { ConfigLoadState, SentenceFilterConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked, versionHeader } from "./shared";
+import { Card, ConfigLoadNotice, saveBlocked, savedNotice, versionHeader } from "./shared";
 
 interface Props {
   connId: string;
@@ -45,8 +45,9 @@ export function SentenceFilterCard({
         body: JSON.stringify({ excludedSentences })
       });
       if (res.ok) {
+        const notice = await savedNotice(res, "Sentence filter");
         onSaved({ excludedSentences }, res.headers?.get("ETag") ?? null);
-        onNotify("Sentence filter saved successfully!", "success");
+        onNotify(...notice);
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit
         // and a validation rejection are different problems with different
