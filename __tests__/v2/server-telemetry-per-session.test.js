@@ -179,7 +179,13 @@ describe("when another client gets the address", () => {
       encrypted: true
     });
   };
-  const reported = () => pipeline.getMetrics().senders;
+  /** The senders, with the values of their readings. */
+  const reported = () =>
+    pipeline.getMetrics().senders.map(({ rtt, packetLoss, ...sender }) => ({
+      ...sender,
+      rtt: rtt?.value,
+      packetLoss: packetLoss?.value
+    }));
 
   beforeEach(async () => {
     app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
@@ -214,17 +220,17 @@ describe("when another client gets the address", () => {
   ])("it does not inherit the readings of the last one, %s epochs", async (_, first, second) => {
     await hello("alpha", first);
     await pipeline.receivePacket(telemetryPacket({ rtt: 42, jitter: 7 }), SECRET_KEY, rinfo);
-    expect(reported()).toMatchObject([{ name: "alpha", remoteTelemetry: { rtt: 42 } }]);
+    expect(reported()).toMatchObject([{ name: "alpha", rtt: 42 }]);
     expect(metrics.remoteNetworkQuality).toMatchObject({ rtt: 42, jitter: 7 });
 
     await hello("bravo", second);
-    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+    expect(reported()).toMatchObject([{ name: "bravo", rtt: undefined }]);
     expect(pipeline.getMetrics().telemetryOwner).toBeNull();
     expect(metrics.remoteNetworkQuality).toEqual({});
     expect([metrics.rtt, metrics.jitter]).toEqual([undefined, undefined]);
 
     await pipeline.receivePacket(telemetryPacket({ rtt: 900 }), SECRET_KEY, rinfo);
-    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: { rtt: 900 } }]);
+    expect(reported()).toMatchObject([{ name: "bravo", rtt: 900 }]);
     expect(metrics.remoteNetworkQuality).toEqual({ rtt: 900, lastUpdate: expect.any(Number) });
     expect([metrics.rtt, metrics.jitter]).toEqual([900, undefined]);
   });
@@ -239,7 +245,7 @@ describe("when another client gets the address", () => {
     await hello("bravo", second);
     await late;
     expect(metrics.dataPacketsReceived).toBe(1);
-    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+    expect(reported()).toMatchObject([{ name: "bravo", rtt: undefined }]);
     expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
     await pipeline.receivePacket(telemetryPacket({ jitter: 7 }), SECRET_KEY, rinfo);
     expect(metrics.remoteNetworkQuality).toEqual({ jitter: 7, lastUpdate: expect.any(Number) });
@@ -251,7 +257,7 @@ describe("when another client gets the address", () => {
     await early;
     expect(metrics.dataPacketsReceived).toBe(1);
     expect(reported()).toMatchObject([{ name: "bravo" }]);
-    expect(reported()[0].remoteTelemetry?.rtt).toBeUndefined();
+    expect(reported()[0].rtt).toBeUndefined();
   });
 
   test("data that came just before another client got the address is no contact of it", async () => {
@@ -299,7 +305,7 @@ describe("when another client gets the address", () => {
     const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
     await hello("alpha", epoch);
     await late;
-    expect(reported()).toMatchObject([{ name: "alpha", remoteTelemetry: { rtt: 42 } }]);
+    expect(reported()).toMatchObject([{ name: "alpha", rtt: 42 }]);
   });
 
   test("a boat with a new address keeps its readings until it reports from there", async () => {
@@ -312,14 +318,14 @@ describe("when another client gets the address", () => {
     const date = jest.spyOn(Date, "now").mockReturnValue(at);
     await hello("alpha", 1, aurora);
     await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.4 }), SECRET_KEY, rinfo);
-    expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.4 } }]);
+    expect(reported()).toMatchObject([{ name: "Aurora", packetLoss: 0.4 }]);
 
     clock.mockReturnValue(2000);
     await hello("alpha", 1, aurora, moved);
-    expect(reported()).toMatchObject([{ heardAt: 2000, remoteTelemetry: { packetLoss: 0.4 } }]);
+    expect(reported()).toMatchObject([{ heardAt: 2000, packetLoss: 0.4 }]);
     date.mockReturnValue(at + 1000);
     await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.1 }), SECRET_KEY, moved);
-    expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.1 } }]);
+    expect(reported()).toMatchObject([{ name: "Aurora", packetLoss: 0.1 }]);
     clock.mockRestore();
     date.mockRestore();
   });
@@ -364,9 +370,7 @@ describe("when another client gets the address", () => {
       clock.mockReturnValue(2000);
       const heartbeat = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
       await pipeline.receivePacket(heartbeat.buildHeartbeatPacket(), SECRET_KEY, other);
-      expect(reported()).toMatchObject([
-        { name: "Aurora", heardAt: 2000, remoteTelemetry: { packetLoss: 0.4 } }
-      ]);
+      expect(reported()).toMatchObject([{ name: "Aurora", heardAt: 2000, packetLoss: 0.4 }]);
       clock.mockRestore();
     }
   );
@@ -384,7 +388,7 @@ describe("when another client gets the address", () => {
     clock.mockReturnValue(3000);
     await hello("bravo", 2, vessel("230000012", "Borealis"), second);
     expect(reported()).toMatchObject([
-      { name: "Aurora", heardAt: 2000, remoteTelemetry: { packetLoss: 0.4 } },
+      { name: "Aurora", heardAt: 2000, packetLoss: 0.4 },
       { name: "Borealis", heardAt: 3000 }
     ]);
     clock.mockRestore();
@@ -415,13 +419,43 @@ describe("when another client gets the address", () => {
     clock.mockRestore();
   });
 
+  // The list goes through the sessions in the order that they were made in.
+  test.each([["abc"], ["acb"], ["bac"], ["bca"], ["cab"], ["cba"]])(
+    "of each reading the newest one counts, from whichever session: %s",
+    async (order) => {
+      const vessel = encodeSenderIdentity(
+        "vessels.urn:mrn:imo:mmsi:230000011",
+        "Aurora",
+        SECRET_KEY
+      );
+      const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+      const at = (name) => ({ address: "10.0.0.7", port: name.charCodeAt(0) });
+      for (const [i, name] of [...order].entries()) {
+        await hello(name, 1 + i, { vessel }, at(name));
+      }
+      const reports = [
+        ["a", { rtt: 42, packetLoss: 0.3 }],
+        ["b", { rtt: 80 }],
+        ["a", { packetLoss: 0.2 }],
+        ["c", { packetLoss: 0.1 }]
+      ];
+      for (const [name, readings] of reports) {
+        clock.mockReturnValue(performance.now() + 1000);
+        await pipeline.receivePacket(telemetryPacket(readings), SECRET_KEY, at(name));
+      }
+      const [{ rtt, packetLoss }] = listLinkPeers({ pipelineServer: pipeline });
+      expect([rtt, packetLoss]).toEqual([80, 0.1]);
+      clock.mockRestore();
+    }
+  );
+
   test("a client that learns its vessel while it runs keeps its readings", async () => {
     await hello("alpha", 1);
     const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
     const vessel = encodeSenderIdentity("vessels.urn:mrn:imo:mmsi:230000011", "Aurora", SECRET_KEY);
     await hello("alpha", 1, { vessel });
     await late;
-    expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { rtt: 42 } }]);
+    expect(reported()).toMatchObject([{ name: "Aurora", rtt: 42 }]);
     expect(metrics.rtt).toBe(42);
   });
 
@@ -436,11 +470,11 @@ describe("when another client gets the address", () => {
         initialSequence: where === "close to" ? 110 : 1_000_000
       });
       await hello("bravo", 1);
-      expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+      expect(reported()).toMatchObject([{ name: "bravo", rtt: undefined }]);
       expect(metrics.rtt).toBeUndefined();
       for (const rtt of [900, 901]) {
         await pipeline.receivePacket(telemetryPacket({ rtt }), SECRET_KEY, rinfo);
-        expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: { rtt } }]);
+        expect(reported()).toMatchObject([{ name: "bravo", rtt }]);
       }
     }
   );

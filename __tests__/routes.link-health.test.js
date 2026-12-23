@@ -73,12 +73,16 @@ function serverState(senders) {
     pipelineServer: { getMetrics: () => ({ senders }) }
   };
 }
-const session = (name, ageMs, telemetry, reportedMs = 0) => ({
-  name,
-  heardAt: NOW - ageMs,
-  remoteTelemetry: telemetry,
-  reportedAt: NOW - reportedMs
-});
+const session = (name, ageMs, readings, reportedMs = 0) => {
+  const { rtt, packetLoss } = readings ?? {};
+  const reading = (value) => ({ value, at: NOW - reportedMs });
+  return {
+    name,
+    heardAt: NOW - ageMs,
+    ...(rtt !== undefined && { rtt: reading(rtt) }),
+    ...(packetLoss !== undefined && { packetLoss: reading(packetLoss) })
+  };
+};
 
 describe("link events", () => {
   test("a fault counts while it repeats within the window", () => {

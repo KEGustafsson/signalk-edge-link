@@ -32,6 +32,17 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
+/** A reading of its link that a client reported, and the performance.now() of that. */
+export interface Reading {
+  value: number;
+  at: number;
+}
+
+export interface LinkReadings {
+  rtt?: Reading;
+  packetLoss?: Reading;
+}
+
 /** Who a client is, as its HELLO said. */
 export interface SenderId {
   /** Its connection id; null when it has none. */
@@ -112,8 +123,8 @@ export interface ClientSession {
   dataRefusedAt?: number;
   /** Telemetry this session's client reported (rtt, jitter, loss, ...). */
   remoteTelemetry?: NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]> | null;
-  /** performance.now() of the last report. */
-  reportedAt?: number;
+  /** The newest of each reading in those reports, for the list of senders (senders.ts). */
+  readings?: LinkReadings;
   /** A path dictionary mismatch was already logged for this session. */
   pathDictionaryWarned?: boolean;
   /** Last FULL_STATUS_REQUEST sent because a dedup sentinel had no usable

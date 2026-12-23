@@ -236,10 +236,21 @@ function adoptOwnerRecord(remote: RemoteQuality, metrics: Metrics, own: RemoteQu
 /** Another client sends from this session's address now: drop what the last one reported. */
 export function forgetTelemetry({ mut, metrics }: ServerContext, session: ClientSession): void {
   session.remoteTelemetry = null;
+  session.readings = undefined;
   if (mut.telemetryOwnerSessionKey !== session.key) return;
   mut.telemetryOwnerSessionKey = null;
   mut.telemetryOwnerLastSeen = 0;
   adoptOwnerRecord(metrics.remoteNetworkQuality, metrics, {} as RemoteQuality);
+}
+
+/** A report can lack a reading, so each has a time of its own. */
+function noteReadings(session: ClientSession, { rtt, packetLoss }: Partial<RemoteQuality>): void {
+  const at = performance.now();
+  session.readings = {
+    ...session.readings,
+    ...(rtt !== undefined && { rtt: { value: rtt, at } }),
+    ...(packetLoss !== undefined && { packetLoss: { value: packetLoss, at } })
+  };
 }
 
 /**
@@ -272,9 +283,12 @@ function consumeTelemetryUpdate(
     return { changed: false, sessionChanged: false, forward: null };
   }
   const own = (session!.remoteTelemetry ??= {} as RemoteQuality);
+  const report = {} as RemoteQuality;
   // The session record never touches the top-level metrics.
   const scratch = {} as Metrics;
-  const sessionResult = processTelemetryUpdateValues(ctx, own, update.values, scratch);
+  const sessionResult = processTelemetryUpdateValues(ctx, report, update.values, scratch);
+  Object.assign(own, report);
+  noteReadings(session!, report);
   if (!sessionResult.changed) {
     // Nothing in it was accepted (e.g. rtt -1): it neither takes nor
     // refreshes the single slot, which would otherwise read as fresh.
@@ -338,7 +352,6 @@ export function ingestRemoteTelemetry(
   }
   if (sessionChanged && session?.remoteTelemetry) {
     session.remoteTelemetry.lastUpdate = Date.now();
-    session.reportedAt = performance.now();
     // The client's RTT spaces this session's NAK retries (SequenceTracker backoff).
     if (typeof session.remoteTelemetry.rtt === "number") {
       session.sequenceTracker.setRttEstimate(session.remoteTelemetry.rtt);

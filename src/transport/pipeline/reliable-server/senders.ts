@@ -13,21 +13,17 @@
  */
 
 import type { SenderIdentity } from "../../../codec/sender-identity";
-import { REMOTE_TELEMETRY_TTL_MS } from "../../../foundation/constants";
-import type { ClientSession, SenderId, ServerContext } from "./context";
+import type { ClientSession, LinkReadings, Reading, SenderId, ServerContext } from "./context";
 import { forgetTelemetry } from "./telemetry";
 
 /** Vessels remembered after their session was removed; the oldest are forgotten. */
 const DEPARTED_VESSELS_MAX = 100;
 
-export interface ListedSender {
+export interface ListedSender extends LinkReadings {
   /** The vessel's name, or else the connection id. */
   name: string | null;
   /** performance.now() of the last packet that shows it is there. */
   heardAt: number;
-  /** The readings of its link that it reported last in any of its sessions, and when. */
-  remoteTelemetry?: ClientSession["remoteTelemetry"];
-  reportedAt?: number;
 }
 
 const displayName = (sender: SenderId | null): string | null =>
@@ -76,19 +72,15 @@ export function identifySender(ctx: ServerContext, session: ClientSession, sende
   session.sender = sender;
 }
 
-/**
- * One entry for a vessel from two: the later contact, and the later report of its link.
- * After a restart that can lack the round-trip time, so a current one is kept.
- */
+const newer = (a?: Reading, b?: Reading): Reading | undefined =>
+  a && b ? (a.at > b.at ? a : b) : (a ?? b);
+
+/** One entry for a vessel from two: the later contact, and the newer one of each reading. */
 function merge(a: ListedSender, b: ListedSender): ListedSender {
-  const [earlier, later] = (a.reportedAt ?? 0) > (b.reportedAt ?? 0) ? [b, a] : [a, b];
-  const before = earlier.remoteTelemetry;
-  const last = later.remoteTelemetry;
-  const isCurrent = performance.now() - (earlier.reportedAt ?? 0) <= REMOTE_TELEMETRY_TTL_MS;
   return {
     ...(a.heardAt > b.heardAt ? a : b),
-    remoteTelemetry: before && last && isCurrent ? { ...before, ...last } : last,
-    reportedAt: later.reportedAt
+    rtt: newer(a.rtt, b.rtt),
+    packetLoss: newer(a.packetLoss, b.packetLoss)
   };
 }
 
@@ -99,13 +91,12 @@ export function listSenders(ctx: ServerContext): ListedSender[] {
     const other = listed.get(id);
     listed.set(id, other ? merge(other, entry) : entry);
   };
-  for (const { key, sender, heardAt, remoteTelemetry, reportedAt } of ctx.clientSessions.values()) {
+  for (const { key, sender, heardAt, readings } of ctx.clientSessions.values()) {
     if (heardAt === null) continue;
     add(sender?.vessel?.context ?? key, {
       name: displayName(sender),
       heardAt,
-      remoteTelemetry: remoteTelemetry && { ...remoteTelemetry },
-      reportedAt: remoteTelemetry ? reportedAt : undefined
+      ...readings
     });
   }
   ctx.departedVessels.forEach((entry, context) => add(context, entry));

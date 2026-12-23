@@ -12,6 +12,7 @@ import {
   type RefusalReason
 } from "../domain/health/snapshot";
 import type { LinkEvent } from "../foundation/types";
+import type { Reading } from "../transport/pipeline/reliable-server/context";
 import type { ListedSender } from "../transport/pipeline/reliable-server/senders";
 import type { LinkHealth } from "../shared/link-health";
 import type { EffectiveNetworkQuality, InstanceBundle, InstanceState, Metrics } from "./types";
@@ -28,17 +29,14 @@ export interface LinkPeer {
 const since = (time: number | undefined): number | null =>
   time === undefined ? null : Math.max(0, performance.now() - time);
 
-/** The link quality a sender reported, while it is current. */
-function reportedQuality({
-  remoteTelemetry,
-  reportedAt
-}: ListedSender): Pick<LinkPeer, "rtt" | "packetLoss"> {
-  const age = since(reportedAt);
-  if (!remoteTelemetry || age === null || age > REMOTE_TELEMETRY_TTL_MS) return {};
-  const { rtt, packetLoss } = remoteTelemetry;
+const isCurrent = (reading: Reading | undefined): reading is Reading =>
+  reading !== undefined && performance.now() - reading.at <= REMOTE_TELEMETRY_TTL_MS;
+
+/** The readings of its link that a sender reported, while they are current. */
+function reportedQuality({ rtt, packetLoss }: ListedSender): Pick<LinkPeer, "rtt" | "packetLoss"> {
   return {
-    ...(typeof rtt === "number" && { rtt }),
-    ...(typeof packetLoss === "number" && { packetLoss })
+    ...(isCurrent(rtt) && { rtt: rtt.value }),
+    ...(isCurrent(packetLoss) && { packetLoss: packetLoss.value })
   };
 }
 
