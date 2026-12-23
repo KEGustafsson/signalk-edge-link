@@ -8,6 +8,7 @@
 const createMetrics = require("../../lib/metrics");
 const { encryptBinary } = require("../../lib/crypto");
 const { PacketBuilder } = require("../../lib/packet");
+const { UDP_RATE_LIMIT_MAX_PACKETS } = require("../../lib/foundation/constants");
 const { recentLinkEvent } = require("../../lib/foundation/link-events");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { unpackDecrypt } = require("../../lib/transport/pipeline/v1-helpers");
@@ -111,18 +112,20 @@ describe("an Advanced receiver and a security option that differs", () => {
     };
     server = createPipeline(3, "server", app, state, metricsApi);
     return {
-      receive: (packet) => server.receivePacket(packet, KEY, rinfo),
+      receive: (packet, from = rinfo) => server.receivePacket(packet, KEY, from),
       noted: (event) => recentLinkEvent(metricsApi.metrics, event, 60_000, 1) !== null
     };
   }
 
   afterEach(() => server.stop());
 
-  test.each([
+  const cases = [
     ["the client does not bind to the epoch", { epochBoundAuth: true }, {}, "refused-epoch"],
     ["only the client signs headers", { authenticatedHeaders: false }, {}, "refused-headers"],
     ["only the server signs headers", {}, { authenticatedHeaders: false }, "refused-headers"]
-  ])("%s", async (_what, serverOptions, clientOptions, event) => {
+  ];
+
+  test.each(cases)("%s", async (_what, serverOptions, clientOptions, event) => {
     const own = start(serverOptions);
     await own.receive(data(KEY, clientOptions));
     expect(own.noted(event)).toBe(true);
@@ -133,5 +136,19 @@ describe("an Advanced receiver and a security option that differs", () => {
     await other.receive(data(OTHER, clientOptions));
     expect(other.noted(event)).toBe(false);
     expect(other.noted("refused-key")).toBe(true);
+  });
+
+  test.each(cases)("%s: not each packet of a flood is looked at", async (_what, ...rest) => {
+    const [serverOptions, clientOptions, event] = rest;
+    const { receive, noted } = start(serverOptions);
+    const foreign = data(OTHER, clientOptions);
+    for (let i = 0; i < UDP_RATE_LIMIT_MAX_PACKETS; i++) {
+      await receive(foreign);
+    }
+    await receive(data(KEY, clientOptions));
+    expect(noted(event)).toBe(false);
+    // It hides nothing that comes from another address.
+    await receive(data(KEY, clientOptions), { address: "10.0.0.2", port: 1000 });
+    expect(noted(event)).toBe(true);
   });
 });

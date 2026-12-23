@@ -71,7 +71,7 @@ describe("SendSettings config file loading", () => {
         );
       }
       sent.push((init.headers as Record<string, string>)["If-Match"]);
-      return Promise.resolve(tagged({ success: true }, '"saved"'));
+      return Promise.resolve(tagged({ success: true, applied: true }, '"saved"'));
     });
     const onNotify = renderSettings();
     const field = await screen.findByLabelText("Delta Timer (ms):");
@@ -83,23 +83,39 @@ describe("SendSettings config file loading", () => {
     expect(sent).toEqual(['"loaded"', '"saved"']);
   });
 
-  test.each(SAVE_LABELS)("%s says when the connection has not confirmed it", async (label) => {
+  describe.each(SAVE_LABELS)("%s", (label) => {
     const files = { deltaTimer: 1000, context: "*", subscribe: [], excludedSentences: [] };
-    (apiFetch as jest.Mock).mockImplementation((_url: string, init?: RequestInit) =>
-      Promise.resolve(
-        jsonResponse(200, init?.method === "POST" ? { success: true, applied: false } : files)
-      )
-    );
-    const onNotify = renderSettings();
-    await waitFor(() => expect(screen.getByText(label)).toBeEnabled());
-    fireEvent.click(screen.getByText(label));
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith(
-        expect.stringMatching(/saved, but the connection has not confirmed/),
-        "error"
-      )
-    );
-    expect(onNotify).toHaveBeenCalledTimes(1);
+    const applied = { success: true, applied: true };
+    const save = (name: string) => fireEvent.click(screen.getByText(name));
+
+    test.each([
+      ["says that the connection does not use it", () => Promise.resolve({ applied: false })],
+      ["with an unreadable answer", () => Promise.reject(new SyntaxError("cut off"))]
+    ])("warns until the next one of its kind: %s", async (_what, body) => {
+      let answers = [body];
+      (apiFetch as jest.Mock).mockImplementation((_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return Promise.resolve(jsonResponse(200, files));
+        const json = answers.shift() ?? (() => Promise.resolve(applied));
+        return Promise.resolve({ ...jsonResponse(200, {}), clone: () => ({ json }) });
+      });
+      const onNotify = renderSettings();
+      await waitFor(() => expect(screen.getByText(label)).toBeEnabled());
+      save(label);
+      expect(await screen.findByRole("alert")).toHaveTextContent(/has not confirmed that it uses/);
+      expect(onNotify).not.toHaveBeenCalled();
+
+      // The success of another setting does not hide it.
+      save(SAVE_LABELS.find((other) => other !== label)!);
+      await waitFor(() => expect(onNotify).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole("alert")).toBeVisible();
+      save(label);
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+
+      answers = [body];
+      save(label);
+      fireEvent.click(await screen.findByText("Dismiss"));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
   });
 
   test("an empty {} file is flagged and Save stays available", async () => {

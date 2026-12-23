@@ -13,6 +13,9 @@ jest.mock("../../../../src/webapp/utils/apiFetch", () => ({
 
 const { apiFetch } = require("../../../../src/webapp/utils/apiFetch");
 
+const answer = { success: true, applied: true };
+const SAVED = { status: 200, ok: true, clone: () => ({ json: () => Promise.resolve(answer) }) };
+
 describe("DeltaTimerCard", () => {
   beforeEach(() => jest.clearAllMocks());
 
@@ -30,7 +33,7 @@ describe("DeltaTimerCard", () => {
   });
 
   test("save button calls API and notifies success", async () => {
-    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+    (apiFetch as jest.Mock).mockResolvedValue(SAVED);
     const onSaved = jest.fn();
     const onNotify = jest.fn();
 

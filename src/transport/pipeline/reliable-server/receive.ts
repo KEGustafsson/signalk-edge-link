@@ -10,8 +10,8 @@
  * @module transport/pipeline/reliable-server/receive
  */
 
-import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
-import { keyOptions, reportReceiveError } from "./receive-errors";
+import { isFromBasicPeer } from "../peer-mode";
+import { keyOptions, noteRefusedOption, reportReceiveError } from "./receive-errors";
 import { helloOrder } from "./fleet-replay";
 import { identifySender } from "./senders";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
@@ -73,7 +73,8 @@ function isPacketAccepted(
   ctx: ServerContext,
   parsed: ParsedPacket,
   packet: Buffer,
-  secretKey: string
+  secretKey: string,
+  rinfo?: { address: string }
 ): boolean {
   const { app, metrics, protocolVersion, authenticatedHeaders, mut } = ctx;
   const { PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS } = ctx;
@@ -103,7 +104,7 @@ function isPacketAccepted(
     (parsed.type === PacketType.DATA || parsed.type === PacketType.METADATA)
   ) {
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    noteOptionMismatch(metrics, "refused-headers", packet, secretKey, keyOptions(ctx));
+    noteRefusedOption(ctx, "refused-headers", packet, secretKey, rinfo);
     const now = Date.now();
     if (now - mut.lastAuthHeaderMismatchWarnAt >= PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS) {
       mut.lastAuthHeaderMismatchWarnAt = now;
@@ -469,12 +470,12 @@ export async function receivePacket(
       epoch: peerAuthEpoch(ctx, rinfo)
     });
 
-    if (!isPacketAccepted(ctx, parsed, packet, secretKey)) {
+    if (!isPacketAccepted(ctx, parsed, packet, secretKey, rinfo)) {
       return;
     }
 
     await dispatchByType(ctx, packet, parsed, secretKey, rinfo);
   } catch (error: unknown) {
-    reportReceiveError(ctx, error, packet, secretKey);
+    reportReceiveError(ctx, error, packet, secretKey, rinfo);
   }
 }

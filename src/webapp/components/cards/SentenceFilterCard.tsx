@@ -2,7 +2,14 @@ import React, { useState, useEffect } from "react";
 import { ConfigLoadState, SentenceFilterConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked, savedNotice, versionHeader } from "./shared";
+import {
+  Card,
+  ConfigLoadNotice,
+  saveBlocked,
+  isApplied,
+  useUnconfirmedSave,
+  versionHeader
+} from "./shared";
 
 interface Props {
   connId: string;
@@ -27,6 +34,7 @@ export function SentenceFilterCard({
 }: Props) {
   const [filterText, setFilterText] = useState(config?.excludedSentences?.join(", ") ?? "");
   const { request, authMessage } = useApi();
+  const [unconfirmedNotice, setUnconfirmed] = useUnconfirmedSave();
 
   useEffect(() => {
     setFilterText(config?.excludedSentences?.join(", ") ?? "");
@@ -45,9 +53,10 @@ export function SentenceFilterCard({
         body: JSON.stringify({ excludedSentences })
       });
       if (res.ok) {
-        const notice = await savedNotice(res, "Sentence filter");
+        const applied = await isApplied(res);
         onSaved({ excludedSentences }, res.headers?.get("ETag") ?? null);
-        onNotify(...notice);
+        setUnconfirmed(!applied);
+        if (applied) onNotify("Sentence filter saved successfully!", "success");
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit
         // and a validation rejection are different problems with different
@@ -83,6 +92,7 @@ export function SentenceFilterCard({
         />
         <small className="help-text">Comma-separated list of NMEA sentence types to exclude.</small>
       </div>
+      {unconfirmedNotice}
       <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Sentence Filter
       </button>

@@ -2,7 +2,14 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { ConfigLoadState, SubscriptionConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked, savedNotice, versionHeader } from "./shared";
+import {
+  Card,
+  ConfigLoadNotice,
+  saveBlocked,
+  isApplied,
+  useUnconfirmedSave,
+  versionHeader
+} from "./shared";
 
 const DEBOUNCE_MS = 300;
 
@@ -174,6 +181,7 @@ export function SubscriptionCard({
   const editingJsonRef = useRef(false);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const { request, authMessage } = useApi();
+  const [unconfirmedNotice, setUnconfirmed] = useUnconfirmedSave();
 
   useEffect(() => {
     return () => {
@@ -346,9 +354,10 @@ export function SubscriptionCard({
       });
 
       if (res.ok) {
-        const notice = await savedNotice(res, "Subscription configuration");
+        const applied = await isApplied(res);
         onSaved(cfg, res.headers?.get("ETag") ?? null);
-        onNotify(...notice);
+        setUnconfirmed(!applied);
+        if (applied) onNotify("Subscription configuration saved successfully!", "success");
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit
         // and a validation rejection are different problems with different
@@ -502,6 +511,7 @@ export function SubscriptionCard({
         <small className="help-text">Advanced: Edit the raw JSON configuration</small>
       </div>
 
+      {unconfirmedNotice}
       <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Subscription
       </button>

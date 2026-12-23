@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { ConfigLoadState } from "../../types";
 
 export function Card({
@@ -118,23 +118,30 @@ export function ConfigLoadNotice({
   return null;
 }
 
-/** What to say after a save, and as what. The answer tells whether the connection uses it. */
-export async function savedNotice(
-  res: Response,
-  what: string
-): Promise<[message: string, type: string]> {
-  let applied: unknown;
+/** Whether the connection uses what was just saved. Only a clear yes counts. */
+export async function isApplied(res: Response): Promise<boolean> {
   try {
-    ({ applied } = await res.clone().json());
+    return (await res.clone().json()).applied === true;
   } catch {
-    // An answer that is no JSON does not tell.
+    return false;
   }
-  return applied === false
-    ? [
-        `${what} saved, but the connection has not confirmed that it uses it. Overview shows its state.`,
-        "error"
-      ]
-    : [`${what} saved successfully!`, "success"];
+}
+
+/** For a save that is not confirmed. It stays in its card until the next one, or until dismissed. */
+export function useUnconfirmedSave(): [
+  notice: React.ReactNode,
+  setUnconfirmed: (unconfirmed: boolean) => void
+] {
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const notice = unconfirmed && (
+    <div className="card-load-notice error" role="alert">
+      Saved, but the connection has not confirmed that it uses it. Overview shows its state.{" "}
+      <button type="button" className="btn btn-secondary" onClick={() => setUnconfirmed(false)}>
+        Dismiss
+      </button>
+    </div>
+  );
+  return [notice, setUnconfirmed];
 }
 
 /** Makes the server refuse a save when the file is no longer the version that was loaded. */

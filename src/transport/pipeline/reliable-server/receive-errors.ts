@@ -9,11 +9,26 @@
 import { DecryptError } from "../../../foundation/result";
 import { noteLinkEvent } from "../../../foundation/link-events";
 import { noteOptionMismatch } from "../peer-mode";
-import type { ServerContext } from "./context";
+import { preAuthRateLimited, type ServerContext } from "./context";
 
 export const keyOptions = (ctx: ServerContext): { stretchAsciiKey: boolean } => ({
   stretchAsciiKey: !!ctx.state.options?.stretchAsciiKey
 });
+
+/**
+ * Note the security option that a refused packet lacks or has too much. That takes a try to
+ * decrypt it, so not for each packet of a flood. The limit is per address.
+ */
+export function noteRefusedOption(
+  ctx: ServerContext,
+  event: "refused-epoch" | "refused-headers",
+  packet: Buffer,
+  secretKey: string,
+  rinfo?: { address: string }
+): void {
+  if (rinfo && preAuthRateLimited(ctx, rinfo.address)) return;
+  noteOptionMismatch(ctx.metrics, event, packet, secretKey, keyOptions(ctx));
+}
 
 /**
  * Report the two ways epoch-bound authentication refuses a packet, which have
@@ -29,7 +44,8 @@ function reportEpochAuthError(
   ctx: ServerContext,
   msg: string,
   packet: Buffer,
-  secretKey: string
+  secretKey: string,
+  rinfo?: { address: string }
 ): boolean {
   const { app, metrics, recordError } = ctx;
 
@@ -39,7 +55,7 @@ function reportEpochAuthError(
     // "packet tampered or wrong key", sending operators after a key mismatch
     // that does not exist.
     metrics.epochAuthMismatches = (metrics.epochAuthMismatches || 0) + 1;
-    noteOptionMismatch(metrics, "refused-epoch", packet, secretKey, keyOptions(ctx));
+    noteRefusedOption(ctx, "refused-epoch", packet, secretKey, rinfo);
     app.error(
       "v2 epoch-bound authentication mismatch: this receiver requires " +
         "epochBoundAuth and the sender is not using it. Set the same " +
@@ -73,11 +89,12 @@ export function reportReceiveError(
   ctx: ServerContext,
   error: unknown,
   packet: Buffer,
-  secretKey: string
+  secretKey: string,
+  rinfo?: { address: string }
 ): void {
   const { app, metrics, recordError } = ctx;
   const msg = error instanceof Error ? error.message : String(error);
-  if (reportEpochAuthError(ctx, msg, packet, secretKey)) {
+  if (reportEpochAuthError(ctx, msg, packet, secretKey, rinfo)) {
     return;
   }
   if (error instanceof DecryptError) {
@@ -102,7 +119,7 @@ export function reportReceiveError(
     recordError("general", `v2 packet error: ${msg}`);
   } else {
     if (msg.includes("AUTHENTICATED_HEADER flag not set")) {
-      noteOptionMismatch(metrics, "refused-headers", packet, secretKey, keyOptions(ctx));
+      noteRefusedOption(ctx, "refused-headers", packet, secretKey, rinfo);
     }
     app.error(`v2 receivePacket error: ${msg}`);
     recordError("general", `v2 receivePacket error: ${msg}`);
