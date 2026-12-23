@@ -416,26 +416,9 @@ function allocateDataSession(
   return session;
 }
 
-/** Who sends from an address: the client's epoch (0 without one) and its session's sender. */
-function clientAt({ replayGuards, clientSessions }: ServerContext, peerKey: string | null) {
-  const key = peerKey ?? "";
-  return {
-    epoch: replayGuards.get(key)?.epoch ?? 0,
-    sender: clientSessions.get(key)?.sender
-  };
-}
-
-type Client = ReturnType<typeof clientAt>;
-
-/**
- * Whether a HELLO raised the epoch or named another client in the meantime. One
- * that names the client for the first time does not count: a client before 3.0
- * that introduces itself while its packet is read looks the same as another one
- * taking over its address, and the first is what happens.
- */
-function clientChanged(before: Client, now: Client): boolean {
-  if (before.epoch !== now.epoch) return true;
-  return !!before.sender && !!now.sender && before.sender !== now.sender;
+/** The peer's current replay-guard epoch (0 without a guard), read-only. */
+function peerEpoch(ctx: ServerContext, peerKey: string | null): number {
+  return peerKey ? (ctx.replayGuards.get(peerKey)?.epoch ?? 0) : 0;
 }
 
 /**
@@ -474,19 +457,19 @@ export async function handleDataPacket(
   if (udpPacketRateLimited(ctx, existingDataSession, rinfo, "DATA")) {
     return;
   }
-  const clientAtReceipt = clientAt(ctx, peerKey);
+  const epochAtReceipt = peerEpoch(ctx, peerKey);
 
   // Decrypt (authenticates the payload via AES-GCM; throws on bad tag)
   const decrypted = decryptBinary(parsed.payload, secretKey, { stretchAsciiKey });
   const decompressed = await decompressOrNull(decrypted);
 
-  // This packet is from before a HELLO that was handled while it was
-  // decompressing. Processing it now would set the new epoch's replay window
-  // and tracker baseline from an unrelated sequence space, and count the last
-  // client's link telemetry for the new one.
-  if (clientChanged(clientAtReceipt, clientAt(ctx, peerKey))) {
+  // A HELLO raising this peer's epoch was handled while this packet was
+  // decompressing, so it belongs to the previous epoch. Processing it now
+  // would set the new epoch's replay window and tracker baseline from an
+  // unrelated sequence space.
+  if (peerEpoch(ctx, peerKey) !== epochAtReceipt) {
     ctx.app.debug(
-      `v2 DATA seq=${parsed.sequence >>> 0} from ${peerKey} predates its last HELLO; dropped`
+      `v2 DATA seq=${parsed.sequence >>> 0} from ${peerKey} predates its epoch change; dropped`
     );
     return;
   }

@@ -117,8 +117,11 @@ function isPacketAccepted(
   return true;
 }
 
-/** Apply HELLO identity to the session (clientId / sourceClientInstanceId). */
-function applyHelloIdentity(session: ClientSession, info: Record<string, unknown>): void {
+/**
+ * Apply HELLO identity to the session (clientId / sourceClientInstanceId).
+ * Returns the connection's id, or null when the HELLO has none.
+ */
+function applyHelloIdentity(session: ClientSession, info: Record<string, unknown>): string | null {
   const helloClientId =
     typeof info.clientId === "string" && info.clientId.trim() ? info.clientId.trim() : null;
   const helloInstanceId =
@@ -127,11 +130,9 @@ function applyHelloIdentity(session: ClientSession, info: Record<string, unknown
   // Bind sourceClientInstanceId to a verified address so a peer cannot claim
   // another peer's instance bucket in the source registry by faking instanceId.
   const peerSuffix = `${session.address}:${session.port}`;
-  session.sourceClientInstanceId = helloInstanceId
-    ? `${helloInstanceId}@${peerSuffix}`
-    : helloClientId
-      ? `${helloClientId}@${peerSuffix}`
-      : peerSuffix;
+  const name = helloInstanceId ?? helloClientId;
+  session.sourceClientInstanceId = name ? `${name}@${peerSuffix}` : peerSuffix;
+  return name;
 }
 
 /**
@@ -245,8 +246,9 @@ function applyHello(
   const { secretKey = "" } = ctx.state.options ?? {};
   // The guard key matches the DATA path: session address/port come from rinfo.
   const peerKey = `${session.address}:${session.port}`;
-  applyHelloIdentity(session, info);
+  const name = applyHelloIdentity(session, info);
   identifySender(ctx, session, {
+    name,
     vessel: decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx)),
     epoch: helloOrder(info).epoch
   });

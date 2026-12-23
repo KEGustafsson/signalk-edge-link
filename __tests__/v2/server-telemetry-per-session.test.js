@@ -219,7 +219,6 @@ describe("when another client gets the address", () => {
     expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
     expect(pipeline.getMetrics().telemetryOwner).toBeNull();
     expect(metrics.remoteNetworkQuality).toEqual({});
-    expect(pipeline.getSequenceTracker().rttEstimate).toBe(0);
     expect([metrics.rtt, metrics.jitter]).toEqual([undefined, undefined]);
 
     await pipeline.receivePacket(telemetryPacket({ rtt: 900 }), SECRET_KEY, rinfo);
@@ -228,17 +227,38 @@ describe("when another client gets the address", () => {
     expect([metrics.rtt, metrics.jitter]).toEqual([900, undefined]);
   });
 
-  test.each([
-    ["with", 1, 2],
-    ["without", undefined, undefined]
-  ])("a report still being read does not count for it, %s epochs", async (_, first, second) => {
-    await hello("alpha", first);
+  test("a report still being read when it starts a new epoch does not count for it", async () => {
+    await hello("alpha", 1);
     const late = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
-    await hello("bravo", second);
+    await hello("bravo", 2);
     await late;
-    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("predates its last HELLO"));
     expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
     expect(metrics.remoteNetworkQuality.rtt).toBeUndefined();
+  });
+
+  // The HELLO can be a copy, sent by someone who does not have the key.
+  test.each([
+    ["the same", 2],
+    ["a lower", 1],
+    ["no", undefined]
+  ])("a name alone does not touch the data stream: a HELLO with %s epoch", async (_, epoch) => {
+    await hello("alpha", 2);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 600 }), SECRET_KEY, rinfo);
+    const tracker = pipeline.getSequenceTracker();
+    const received = metrics.dataPacketsReceived;
+    const reading = pipeline.receivePacket(telemetryPacket({ rtt: 600 }), SECRET_KEY, rinfo);
+    const other = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
+    const packet = other.buildHelloPacket({ clientId: "bravo", instanceId: "bravo", epoch });
+    await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
+    expect(reported()).toMatchObject([{ name: "bravo" }]);
+    // The spacing of the NAKs follows the round-trip time.
+    expect(tracker.rttEstimate).toBe(600);
+    await reading;
+    expect(metrics.dataPacketsReceived).toBe(received + 1);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 600 }), SECRET_KEY, rinfo);
+    expect(metrics.dataPacketsReceived).toBe(received + 2);
+    expect(pipeline.getSequenceTracker()).toBe(tracker);
+    expect(sent.filter((sentPacket) => sentPacket[3] === PacketType.NAK)).toEqual([]);
   });
 
   test.each([
@@ -281,26 +301,23 @@ describe("when another client gets the address", () => {
     expect(metrics.rtt).toBe(42);
   });
 
-  test("another client with the same epoch does not inherit the readings", async () => {
-    await hello("alpha", 1);
-    await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
-    // It has a packet sequence of its own.
-    client = new PacketBuilder({
-      protocolVersion: 3,
-      secretKey: SECRET_KEY,
-      initialSequence: 1_000_000
-    });
-    await hello("bravo", 1);
-    expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
-    expect(metrics.rtt).toBeUndefined();
-
-    sent.length = 0;
-    for (const rtt of [900, 901]) {
-      await pipeline.receivePacket(telemetryPacket({ rtt }), SECRET_KEY, rinfo);
-      expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: { rtt } }]);
+  test.each([["close to"], ["far from"]])(
+    "another client with the same epoch does not inherit the readings, its packets %s the last ones",
+    async (where) => {
+      await hello("alpha", 1);
+      await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+      client = new PacketBuilder({
+        protocolVersion: 3,
+        secretKey: SECRET_KEY,
+        initialSequence: where === "close to" ? 110 : 1_000_000
+      });
+      await hello("bravo", 1);
+      expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: null }]);
+      expect(metrics.rtt).toBeUndefined();
+      for (const rtt of [900, 901]) {
+        await pipeline.receivePacket(telemetryPacket({ rtt }), SECRET_KEY, rinfo);
+        expect(reported()).toMatchObject([{ name: "bravo", remoteTelemetry: { rtt } }]);
+      }
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(sent.filter((packet) => packet[3] === PacketType.NAK)).toEqual([]);
-    expect(metrics.duplicatePackets ?? 0).toBe(0);
-  });
+  );
 });

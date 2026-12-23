@@ -58,7 +58,7 @@ export interface ClientSession {
    * HELLO, a heartbeat or new data. Null before the first one.
    */
   heardAt: number | null;
-  /** Null until its HELLO names it, then the same object until another client takes over. */
+  /** Who sends here, for the dashboard. Null until a HELLO says so. */
   sender: SenderId | null;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;

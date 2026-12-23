@@ -57,17 +57,16 @@ function isSameClient(known: SenderId | null, sender: SenderId): known is Sender
   return known.name === sender.name && known.epoch === sender.epoch;
 }
 
-/** Take over from a HELLO who sends from this session's address now. */
-export function identifySender(
-  ctx: ServerContext,
-  session: ClientSession,
-  { vessel, epoch }: Pick<SenderId, "vessel" | "epoch">
-): void {
-  const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
-  const sender: SenderId = { name: name && address ? name : null, vessel, epoch };
+/**
+ * Take over from a HELLO who sends from this session's address now.
+ *
+ * This only decides what the dashboard shows. A HELLO can be a copy, so a name
+ * alone never touches the data stream; that takes a higher epoch or `resync`.
+ */
+export function identifySender(ctx: ServerContext, session: ClientSession, sender: SenderId): void {
   const known = session.sender;
   if (isSameClient(known, sender)) {
-    Object.assign(known, sender, { vessel: vessel ?? known.vessel });
+    Object.assign(known, sender, { vessel: sender.vessel ?? known.vessel });
     return;
   }
   rememberDeparted(ctx, session);
