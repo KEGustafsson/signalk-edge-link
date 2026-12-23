@@ -17,9 +17,8 @@
  * @module transport/pipeline/reliable-server/hello-resync
  */
 
-import { getReplayGuard } from "./context";
 import type { ServerContext, ClientSession } from "./context";
-import { helloNewer, type HelloOrder } from "./fleet-replay";
+import type { HelloOrder } from "./fleet-replay";
 
 /** Drop a session's expected sequence and packet-loss window. */
 export function resetSessionSequence(session: ClientSession): void {
@@ -56,74 +55,21 @@ export function resetSessionBaselines(session: ClientSession, nextSequence?: num
   session.dedupResyncRequestedAt = undefined;
 }
 
-/** Clients remembered for an `address:port`; the one heard longest ago is forgotten. */
-const HELLO_CLIENTS_MAX = 8;
-
-/** Tells the clients at one address apart. */
-export interface HelloClient {
-  /** The context of the vessel, when the client says which one it is on. */
-  vessel: string | undefined;
-  /** Its connection id. Different vessels can use the same one. */
-  name: string;
-}
-
-const clientKey = ({ vessel, name }: HelloClient): string => vessel ?? name;
-
 /**
- * Whether a remembered HELLO came from this client. A client can send some
- * before it knows its vessel: with the vessel in only one of the two, they are
- * from one client when they are from the same run of a connection.
- */
-const isFromClient = (
-  known: HelloClient & HelloOrder,
-  client: HelloClient,
-  { epoch }: HelloOrder
-): boolean =>
-  !known.vessel === !client.vessel
-    ? clientKey(known) === clientKey(client)
-    : known.name === client.name && known.epoch === epoch && epoch > 0;
-
-/**
- * Whether this client sent a HELLO at least as new from this `address:port`
- * before, by epoch and then timestamp. It is then a copied or a late one, which
- * does not show who is there now.
+ * Whether a HELLO is outdated: a copy of one that this `address:port` sent, or
+ * one that was overtaken on the way. Neither its epoch nor its timestamp is then
+ * higher than all before it, and it does not show who is there now.
  *
- * Only HELLOs of one client are compared: epochs and clocks of two say nothing
- * about which came later. Clients before 3.0 send no epoch, so only the
- * timestamp counts. A HELLO without either cannot be judged, and passes.
+ * A restarted client has a higher epoch, also when its clock was set back.
+ * Another client at the same address can have a lower one, but sends later. A
+ * HELLO with neither, from a client before 2.8, cannot be judged and passes.
  */
 export function isOldHello(
   ctx: ServerContext,
   peerKey: string,
-  client: HelloClient,
-  order: HelloOrder
+  { epoch, ts }: HelloOrder
 ): boolean {
-  if (!order.epoch && !order.ts) return false;
-  const known = ctx.replayGuards.get(peerKey)?.hellos.values() ?? [];
-  return [...known]
-    .filter((last) => isFromClient(last, client, order))
-    .some((last) => (order.epoch && last.epoch ? !helloNewer(order, last) : order.ts <= last.ts));
-}
-
-/**
- * Remember an accepted HELLO, and report whether it is newer than every earlier
- * one from its `address:port`. Only then is its `resync` request honoured.
- */
-export function recordHello(
-  ctx: ServerContext,
-  peerKey: string,
-  client: HelloClient,
-  order: HelloOrder
-): boolean {
-  // One that cannot be judged must not replace what the others are judged by.
-  if (!order.epoch && !order.ts) return false;
-  const guard = getReplayGuard(ctx, peerKey);
-  const { hellos } = guard;
-  const key = clientKey(client);
-  hellos.delete(key);
-  hellos.set(key, { ...client, ...order });
-  if (hellos.size > HELLO_CLIENTS_MAX) hellos.delete(hellos.keys().next().value!);
-  if (!helloNewer(order, guard.newestHello)) return false;
-  guard.newestHello = order;
-  return true;
+  const guard = ctx.replayGuards.get(peerKey);
+  if (!guard || (!epoch && !ts)) return false;
+  return epoch <= guard.epoch && ts <= guard.helloTs;
 }

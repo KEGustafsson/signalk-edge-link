@@ -66,12 +66,12 @@ The dashboard opens on the answer to one question: does each connection work? Wi
 
 The server diagnoses each connection and sends the result with the connection list and the metrics, so the dashboard and scripts read the same verdict ([`health`](api-reference.md#connection-health)).
 
-| Status          | Meaning                                                                                                                                      |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Working         | Data moves.                                                                                                                                  |
-| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off.                                                     |
-| Needs attention | It works in part, such as over one bonding link only or with many lost packets, every sender went quiet, or packets arrive with another key. |
-| Not working     | This connection delivers nothing.                                                                                                            |
+| Status          | Meaning                                                                                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Working         | Data moves.                                                                                                                                                                |
+| Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off.                                                                                   |
+| Needs attention | It works in part, such as over one bonding link only or with many lost packets, every sender went quiet, or packets with another key arrive while no sender is in contact. |
+| Not working     | This connection delivers nothing.                                                                                                                                          |
 
 Three checks show how far a connection gets: it runs on this server, the other end is in contact, data moves. The first one that fails is where to look. Below a problem the page explains the cause and lists what to do, in the order to try it.
 

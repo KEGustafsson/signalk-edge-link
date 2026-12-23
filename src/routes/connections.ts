@@ -10,7 +10,7 @@ import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-
 import { buildLinkHealth } from "./link-health";
 import {
   applySavedRuntimeFile,
-  contentTag,
+  fileTag,
   readRuntimeConfigFile,
   sendWriteProblem,
   wrap,
@@ -526,7 +526,7 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: "Invalid filename" });
         }
         const config = await readRuntimeConfigFile(filePath);
-        res.set("ETag", contentTag(config));
+        res.set("ETag", fileTag(filePath, config));
         res.contentType("application/json").send(JSON.stringify(config));
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
@@ -563,7 +563,7 @@ function register(router: Router, ctx: RouteContext): void {
         const result = await writeRuntimeConfigFile(filePath, req, saveConfigFile);
         if (result !== "saved") return sendWriteProblem(res, result);
         const applied = await applySavedRuntimeFile(bundle, req.params.filename);
-        res.set("ETag", contentTag(req.body));
+        res.set("ETag", fileTag(filePath, req.body));
         return res.status(200).json({ success: true, applied });
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);

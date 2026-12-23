@@ -34,10 +34,11 @@ const displayName = (sender: SenderId | null): string | null =>
 /** Keep which vessel left and when, so the operator can still see it once the session is gone. */
 export function rememberDeparted(
   { departedVessels }: ServerContext,
-  { sender, heardAt }: ClientSession
+  { sender, heardAt, isNameCurrent }: ClientSession
 ): void {
   const context = sender?.vessel?.context;
-  if (!context || heardAt === null) return;
+  // An outdated HELLO can name a vessel other than the one that was heard.
+  if (!context || heardAt === null || !isNameCurrent) return;
   if ((departedVessels.get(context)?.heardAt ?? -Infinity) > heardAt) return;
   // Set anew, so that the first entry is the one that left longest ago.
   departedVessels.delete(context);

@@ -24,7 +24,6 @@ import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/
 import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
 import type { HelloOrder } from "./fleet-replay";
-import type { HelloClient } from "./hello-resync";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -62,6 +61,8 @@ export interface ClientSession {
   heardAt: number | null;
   /** Null until its HELLO names it, then the same object until another client takes over. */
   sender: SenderId | null;
+  /** The HELLO that named it was not outdated. Until then any other one can name it anew. */
+  isNameCurrent: boolean;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -152,10 +153,8 @@ export interface ReplayGuard {
    * rejected as a rotated-port replay and silently dropped.
    */
   handshaked: boolean;
-  /** The newest HELLO of each client that was at this address (hello-resync.ts). */
-  hellos: Map<string, HelloClient & HelloOrder>;
-  /** The newest of all of them, also of clients that `hellos` has forgotten. */
-  newestHello: HelloOrder;
+  /** The latest timestamp of a HELLO from here. With `epoch` it tells an outdated one. */
+  helloTs: number;
   /**
    * This guard had accepted DATA before any peer at its address handshaked.
    * The unhandshaked-port rule does not apply to it: it belongs to a client
@@ -288,8 +287,7 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
     metaWindow: new ReplayWindow(),
     lastSeen: now,
     handshaked: false,
-    hellos: new Map(),
-    newestHello: { epoch: 0, ts: 0 }
+    helloTs: 0
   };
   replayGuards.set(peerKey, guard);
   return guard;

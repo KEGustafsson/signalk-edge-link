@@ -28,8 +28,14 @@ import { handleDataPacket } from "./data-handler";
 import { ensureFleetMetrics } from "../../fleet/common";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
-import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked } from "./context";
-import { isOldHello, recordHello, resetSessionBaselines, type HelloClient } from "./hello-resync";
+import {
+  applyHelloEpoch,
+  getReplayGuard,
+  markPeerHandshaked,
+  preAuthRateLimited,
+  verifyHbProbe
+} from "./context";
+import { isOldHello, resetSessionBaselines } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -233,15 +239,13 @@ function parseHelloInfo(ctx: ServerContext, parsed: ParsedPacket): Record<string
 interface Hello {
   info: Record<string, unknown>;
   vessel: SenderIdentity | null;
-  client: HelloClient;
   order: HelloOrder;
 }
 
 function readHello(ctx: ServerContext, info: Record<string, unknown>): Hello {
   const { secretKey = "" } = ctx.state.options ?? {};
   const vessel = decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx));
-  const client = { vessel: vessel?.context, name: String(info.instanceId || info.clientId) };
-  return { info, vessel, client, order: helloOrder(info) };
+  return { info, vessel, order: helloOrder(info) };
 }
 
 /**
@@ -251,17 +255,21 @@ function readHello(ctx: ServerContext, info: Record<string, unknown>): Hello {
 function applyHello(
   ctx: ServerContext,
   session: ClientSession,
-  { info, vessel, client, order }: Hello,
+  { info, vessel, order }: Hello,
   helloSequence: number,
   isOld: boolean
 ): boolean {
   // The guard key matches the DATA path: session address/port come from rinfo.
   const peerKey = `${session.address}:${session.port}`;
-  const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
-  const newest = !isOld && recordHello(ctx, peerKey, client, order);
+  const guard = getReplayGuard(ctx, peerKey);
+  const previousEpoch = guard.epoch;
   applyHelloIdentity(session, info);
   identifySender(ctx, session, { vessel, epoch: order.epoch });
-  if (!isOld) noteHeard(ctx, session);
+  if (!isOld) {
+    session.isNameCurrent = true;
+    guard.helloTs = Math.max(guard.helloTs, order.ts);
+    noteHeard(ctx, session);
+  }
   // Mark the handshake first and unconditionally — a pre-H3 peer sends no
   // epoch, and its DATA must still be distinguishable from a rotated-port
   // replay when another peer shares its NAT address.
@@ -271,7 +279,7 @@ function applyHello(
   // resync does not seed it: the recovery burst that follows resends packets
   // below the HELLO sequence, possibly more than the window reaches behind a
   // seed.
-  const resync = newest && order.ts > 0 && info.resync === true;
+  const resync = !isOld && order.ts > 0 && info.resync === true;
   const restarted = applyHelloEpoch(ctx, peerKey, info.epoch, resync ? undefined : helloSequence);
   applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
   checkPathDictionary(ctx, session, info);
@@ -327,14 +335,13 @@ function handleHelloPacket(
   }
   const hello = readHello(ctx, info);
   const peerKey = `${rinfo.address}:${rinfo.port}`;
-  const isOld = isOldHello(ctx, peerKey, hello.client, hello.order);
+  const isOld = isOldHello(ctx, peerKey, hello.order);
   const existing = ctx.clientSessions.get(peerKey);
-  // DATA created the session and no HELLO has named its client yet. An old one
-  // still does: a client before 4.4 whose clock was set back has no newer one.
-  const isUnnamed = existing?.sourceClientInstanceId === null;
-  if (isOld && !isUnnamed) {
+  // An outdated one still names the client of a session that DATA created: one
+  // before 4.4 whose clock was set back has no other.
+  if (isOld && (!existing || existing.isNameCurrent)) {
     if (existing?.fleet) ensureFleetMetrics(metrics).replayedHellos++;
-    app.debug(`v2 HELLO from ${peerKey} is not newer than the client's last one; ignored`);
+    app.debug(`v2 HELLO from ${peerKey} is outdated; ignored`);
     return;
   }
   // HELLO is HMAC-authenticated by parseHeader, so it is safe to allocate a

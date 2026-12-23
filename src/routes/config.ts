@@ -14,7 +14,7 @@ import {
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
 import {
   applySavedRuntimeFile,
-  contentTag,
+  fileTag,
   readRuntimeConfigFile,
   sendWriteProblem,
   wrap,
@@ -505,7 +505,7 @@ function register(router: Router, ctx: RouteContext): void {
         }
 
         const config = await readRuntimeConfigFile(filePath);
-        res.set("ETag", contentTag(config));
+        res.set("ETag", fileTag(filePath, config));
         res.contentType("application/json");
         res.send(JSON.stringify(config));
       } catch (error: unknown) {
@@ -544,7 +544,7 @@ function register(router: Router, ctx: RouteContext): void {
         const result = await writeRuntimeConfigFile(filePath, req, saveConfigFile);
         if (result !== "saved") return sendWriteProblem(res, result);
         const applied = await applySavedRuntimeFile(bundle, req.params.filename);
-        res.set("ETag", contentTag(req.body));
+        res.set("ETag", fileTag(filePath, req.body));
         return res.status(200).json({ success: true, applied });
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);

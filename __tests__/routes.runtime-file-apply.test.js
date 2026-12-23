@@ -124,6 +124,26 @@ describe("a saved runtime file is applied to the running connection", () => {
     });
   });
 
+  test("a version read from one connection does not fit another with the same content", async () => {
+    const [first, second] = ["first", "second"].map((id) => {
+      fs.mkdirSync(path.join(dir, id));
+      return clientBundle(id, path.join(dir, id));
+    });
+    const bundles = [first, second];
+    const router = setup(bundles);
+    const call = (method, content, headers) =>
+      invoke(
+        router.routes.get(`${method} /config/:filename`),
+        makeReq(content, { params: { filename: "delta_timer.json" }, headers })
+      );
+    const read = (await call("GET")).headers.etag;
+    // The route serves the first client, and that is another one now.
+    bundles.shift();
+    const headers = { "content-type": "application/json", "if-match": read };
+    expect((await call("POST", { deltaTimer: 2000 }, headers)).statusCode).toBe(412);
+    expect(fs.existsSync(second.state.deltaTimerFile)).toBe(false);
+  });
+
   test("the legacy routes skip a client registered with a configuration error", async () => {
     const reloadRuntimeFile = jest.fn().mockResolvedValue(true);
     const invalid = clientBundle("broken", null);

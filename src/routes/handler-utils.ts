@@ -26,9 +26,14 @@ export async function readRuntimeConfigFile(filePath: string): Promise<unknown> 
   throw new Error(`${result.status}: ${result.message}`);
 }
 
-/** The version of a runtime file's content, as an HTTP entity tag. */
-export function contentTag(content: unknown): string {
-  const hash = createHash("sha256").update(JSON.stringify(content)).digest("base64url");
+/**
+ * The version of a runtime file, as an HTTP entity tag. It covers the path: the
+ * file of another connection can hold the same.
+ */
+export function fileTag(filePath: string, content: unknown): string {
+  const hash = createHash("sha256")
+    .update(JSON.stringify([filePath, content]))
+    .digest("base64url");
   return `"${hash.slice(0, 22)}"`;
 }
 
@@ -49,7 +54,7 @@ export async function writeRuntimeConfigFile(
   const write = async () => {
     const expected = req.headers?.["if-match"];
     if (typeof expected === "string") {
-      const current = contentTag(await readRuntimeConfigFile(filePath));
+      const current = fileTag(filePath, await readRuntimeConfigFile(filePath));
       // A compressing proxy marks the tag as weak.
       if (expected.replace(/^W\//, "") !== current) return "changed";
     }

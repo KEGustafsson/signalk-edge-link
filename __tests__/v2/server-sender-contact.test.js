@@ -344,6 +344,56 @@ describe("a HELLO that is not the newest of its client", () => {
     ]);
   });
 
+  test("a copy stays outdated, however many clients were there since", async () => {
+    const copy = helloPacket("home", aurora, { epoch: 100 });
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    for (let i = 1; i <= 20; i++) {
+      await hello(alpha, `other-${i}`, null, { epoch: i });
+    }
+    wait(MINUTE);
+    const before = contact();
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    expect(contact()).toEqual(before);
+  });
+
+  test("a restarted client whose clock was set back is not outdated", async () => {
+    const early = helloPacket("home", aurora, { epoch: 2 });
+    await hello(alpha, "home", aurora, { epoch: 1 });
+    wait(MINUTE);
+    await pipeline.receivePacket(early, SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
+  });
+
+  test("a name taken from an outdated one can be corrected by any other", async () => {
+    const copy = helloPacket("previous", borealis, { epoch: 1 });
+    const own = helloPacket("boat");
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    await hello(alpha, "boat");
+    wait(6 * MINUTE);
+    const left = peers().find((peer) => peer.name === "Borealis");
+    // The boat returns with its clock set back, and its data comes first.
+    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    expect(names()).toEqual(["Borealis"]);
+    await pipeline.receivePacket(own, SECRET_KEY, alpha);
+    // The other boat did not call in the meantime.
+    expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }, left]);
+    // A current one is final.
+    await hello(alpha, "boat");
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    expect(peers()).toEqual([{ name: "boat", lastSeenMs: 0 }, left]);
+  });
+
+  test("a boat named only by an outdated one was not heard", async () => {
+    const copy = helloPacket("home", aurora, { epoch: 1 });
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    wait(6 * MINUTE);
+    await pipeline.receivePacket(dataPacket(), SECRET_KEY, alpha);
+    await pipeline.receivePacket(copy, SECRET_KEY, alpha);
+    wait(6 * MINUTE);
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 12 * MINUTE }]);
+  });
+
   // Clients before 4.4 use their clock as it is, also after it was set back.
   test("still names the client of a session that only DATA has created", async () => {
     const old = helloPacket("boat");

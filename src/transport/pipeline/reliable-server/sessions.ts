@@ -167,6 +167,7 @@ export function getOrCreateSession(
     lastPacketTime: Date.now(),
     heardAt: null,
     sender: null,
+    isNameCurrent: false,
     // per-session loss window counters
     lossBaseSeq: null,
     lossHighestSeq: null,
