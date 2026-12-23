@@ -189,7 +189,8 @@ describe("listLinkPeers", () => {
     const { state } = makeBundle({
       state: serverState([
         session("aurora", 200_000),
-        session("aurora", 300, { rtt: 42, packetLoss: 0.01 }),
+        // The clock has fractions of a millisecond.
+        session("aurora", 299.7, { rtt: 42, packetLoss: 0.01 }),
         session(null, 900, null),
         session(null, 700, {}),
         session("borealis", 3_600_000, null)

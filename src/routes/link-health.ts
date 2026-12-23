@@ -25,8 +25,9 @@ export interface LinkPeer {
   packetLoss?: number;
 }
 
+/** Whole milliseconds since a performance.now() time. */
 const since = (time: number | undefined): number | null =>
-  time === undefined ? null : Math.max(0, performance.now() - time);
+  time === undefined ? null : Math.max(0, Math.round(performance.now() - time));
 
 /** The link quality a sender reported, while it is current. */
 function reportedQuality({
