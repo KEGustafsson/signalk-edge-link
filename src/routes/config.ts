@@ -13,7 +13,6 @@ import {
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
 import {
-  applySavedRuntimeFile,
   fileTag,
   readRuntimeConfigFile,
   sendWriteProblem,
@@ -48,7 +47,6 @@ function register(router: Router, ctx: RouteContext): void {
     getFirstBundle,
     getFirstClientBundle,
     getConfigFilePath,
-    saveConfigFile,
     managementAuthMiddleware
   } = ctx;
   const REDACTED_SECRET = "[redacted]";
@@ -541,8 +539,10 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: validationError });
         }
 
-        const result = await writeRuntimeConfigFile(filePath, req, saveConfigFile, () =>
-          applySavedRuntimeFile(bundle, req.params.filename)
+        const result = await writeRuntimeConfigFile(
+          ctx,
+          { name: req.params.filename, path: filePath, findConnection: getFirstClientBundle },
+          req
         );
         if ("problem" in result) return sendWriteProblem(res, result.problem);
         res.set("ETag", fileTag(filePath, req.body));

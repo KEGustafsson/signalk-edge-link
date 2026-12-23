@@ -134,6 +134,48 @@ describe("a saved runtime file is applied to the running connection", () => {
       expect((await call(router, "GET")).headers.etag).toBe(results[1].headers.etag);
     });
 
+    describe("a save that waits for another one", () => {
+      const save = (router) =>
+        Promise.all([2000, 3000].map((deltaTimer) => call(router, "POST", { deltaTimer })));
+
+      test("is applied to the connection that has taken over meanwhile", async () => {
+        const applied = [];
+        const reload = (by) => async () => applied.push([by, onDisk().deltaTimer]) > 0;
+        const next = clientBundle("boat", dir, { reloadRuntimeFile: reload("next") });
+        const first = clientBundle("boat", dir, {
+          reloadRuntimeFile: async () => {
+            bundles[0] = next;
+            return reload("first")();
+          }
+        });
+        const bundles = [first];
+        const results = await save(setup(bundles));
+        expect(results.map(({ body: answer }) => answer.applied)).toEqual([true, true]);
+        expect(applied).toEqual([
+          ["first", 2000],
+          ["next", 3000]
+        ]);
+      });
+
+      test.each([
+        ["is gone", () => []],
+        ["has other files now", () => [clientBundle("boat", path.join(dir, "other"))]]
+      ])("is refused when its connection %s", async (_, after) => {
+        const first = clientBundle("boat", dir, {
+          reloadRuntimeFile: async () => {
+            bundles.splice(0, 1, ...after());
+            return true;
+          }
+        });
+        const bundles = [first];
+        const results = await save(setup(bundles));
+        expect(results.map((res) => res.statusCode)).toEqual([200, 409]);
+        expect(results[1].body.error).toMatch(/was stopped before this could be saved/);
+        expect(onDisk()).toEqual({ deltaTimer: 2000 });
+        expect(fs.readdirSync(dir)).toEqual(["delta_timer.json"]);
+      });
+    });
+
     test("a broken file can be repaired, also with a version that was read before", async () => {
       const router = setup([clientBundle("boat", dir)]);
       const read = (await call(router, "GET")).headers.etag;

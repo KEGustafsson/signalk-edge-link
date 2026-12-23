@@ -8,7 +8,13 @@
 
 import { createHash } from "crypto";
 import { loadConfigFileSafe, type ConfigFileResult } from "../foundation/config-io";
-import type { RouteHandler, RouteRequest, RouteResponse } from "./types";
+import type {
+  InstanceBundle,
+  RouteContext,
+  RouteHandler,
+  RouteRequest,
+  RouteResponse
+} from "./types";
 
 /**
  * Read a runtime config file for a GET route: `{}` when it does not exist yet,
@@ -46,7 +52,14 @@ export function fileTag(filePath: string, content: unknown): string {
  */
 const pendingWrites = new Map<string, Promise<unknown>>();
 
-type WriteProblem = "failed" | "changed";
+type WriteProblem = "failed" | "changed" | "gone";
+
+interface RuntimeFile {
+  name: string;
+  path: string;
+  /** The connection that it is of, at the moment of the call. */
+  findConnection: () => InstanceBundle | null | undefined;
+}
 
 /** The version that a runtime file holds, or null if it is no JSON. */
 async function storedTag(filePath: string): Promise<string | null> {
@@ -61,11 +74,14 @@ async function storedTag(filePath: string): Promise<string | null> {
  * read. Without it the caller replaces whatever is there, and always a broken file.
  */
 export async function writeRuntimeConfigFile(
-  filePath: string,
-  req: RouteRequest,
-  save: (filePath: string, data: unknown) => Promise<boolean>,
-  apply: () => Promise<boolean>
+  { getConfigFilePath, saveConfigFile }: RouteContext,
+  { name, path: filePath, findConnection }: RuntimeFile,
+  req: RouteRequest
 ): Promise<{ applied: boolean } | { problem: WriteProblem }> {
+  const findUser = () => {
+    const bundle = findConnection();
+    return bundle && getConfigFilePath(bundle.state, name) === filePath ? bundle : null;
+  };
   const write = async (): Promise<{ applied: boolean } | { problem: WriteProblem }> => {
     const expected = req.headers?.["if-match"];
     if (typeof expected === "string") {
@@ -75,8 +91,10 @@ export async function writeRuntimeConfigFile(
         return { problem: "changed" };
       }
     }
-    if (!(await save(filePath, req.body))) return { problem: "failed" };
-    const applied = await apply();
+    // The connection can have been replaced while this waited for the write before it.
+    if (!findUser()) return { problem: "gone" };
+    if (!(await saveConfigFile(filePath, req.body))) return { problem: "failed" };
+    const applied = await applySavedRuntimeFile(findUser(), name);
     // The connection has read what an editor wrote meanwhile, if one did.
     const stored = await storedTag(filePath).catch(() => null);
     return { applied: applied && stored === fileTag(filePath, req.body) };
@@ -100,6 +118,13 @@ export function sendWriteProblem(res: RouteResponse, problem: WriteProblem): voi
     });
     return;
   }
+  if (problem === "gone") {
+    res.status(409).json({
+      error:
+        "The connection was stopped before this could be saved. Reload the page, then make your change again."
+    });
+    return;
+  }
   res.status(500).json({ error: "Failed to save configuration file" });
 }
 
@@ -110,11 +135,11 @@ export function sendWriteProblem(res: RouteResponse, problem: WriteProblem): voi
  * subscription waiting for a retry, connection not running); the file stays
  * saved either way.
  */
-export async function applySavedRuntimeFile(
-  bundle: { reloadRuntimeFile?: (filename: string) => Promise<boolean> },
+async function applySavedRuntimeFile(
+  bundle: InstanceBundle | null,
   filename: string
 ): Promise<boolean> {
-  if (typeof bundle.reloadRuntimeFile !== "function") {
+  if (typeof bundle?.reloadRuntimeFile !== "function") {
     return false;
   }
   try {

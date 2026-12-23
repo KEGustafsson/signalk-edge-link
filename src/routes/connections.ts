@@ -9,7 +9,6 @@ import {
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
 import { buildLinkHealth } from "./link-health";
 import {
-  applySavedRuntimeFile,
   fileTag,
   readRuntimeConfigFile,
   sendWriteProblem,
@@ -53,7 +52,6 @@ function register(router: Router, ctx: RouteContext): void {
     getBundleById,
     getEffectiveNetworkQuality,
     getConfigFilePath,
-    saveConfigFile,
     buildFullMetricsResponse,
     pluginRef,
     authorizeManagement,
@@ -560,8 +558,11 @@ function register(router: Router, ctx: RouteContext): void {
         if (validationError) {
           return res.status(400).json({ error: validationError });
         }
-        const result = await writeRuntimeConfigFile(filePath, req, saveConfigFile, () =>
-          applySavedRuntimeFile(bundle, req.params.filename)
+        const findConnection = () => getBundleById(req.params.id);
+        const result = await writeRuntimeConfigFile(
+          ctx,
+          { name: req.params.filename, path: filePath, findConnection },
+          req
         );
         if ("problem" in result) return sendWriteProblem(res, result.problem);
         res.set("ETag", fileTag(filePath, req.body));
