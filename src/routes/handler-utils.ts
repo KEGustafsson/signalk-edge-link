@@ -58,8 +58,8 @@ interface RuntimeFile {
   name: string;
   path: string;
   bundle: InstanceBundle;
-  /** Whether the connection is still the one that runs. */
-  isCurrent: () => boolean;
+  /** Get the connection that has its place now. */
+  lookUp: () => InstanceBundle | null;
 }
 
 /** The version that a runtime file holds, or null if it is no JSON. */
@@ -76,7 +76,7 @@ async function storedTag(filePath: string): Promise<string | null> {
  */
 export async function writeRuntimeConfigFile(
   { saveConfigFile }: RouteContext,
-  { name, path: filePath, bundle, isCurrent }: RuntimeFile,
+  { name, path: filePath, bundle, lookUp }: RuntimeFile,
   req: RouteRequest
 ): Promise<{ applied: boolean } | { problem: WriteProblem }> {
   const write = async (): Promise<{ applied: boolean } | { problem: WriteProblem }> => {
@@ -89,8 +89,8 @@ export async function writeRuntimeConfigFile(
       }
     }
     // While this waited for the write before it, the connection can have been restarted,
-    // also with other settings.
-    if (!isCurrent()) return { problem: "gone" };
+    // also with other settings. Then it has another state. The bundle is new each time.
+    if (lookUp()?.state !== bundle.state) return { problem: "gone" };
     if (!(await saveConfigFile(filePath, req.body))) return { problem: "failed" };
     const applied = await applySavedRuntimeFile(bundle, name);
     // The connection has read what an editor wrote meanwhile, if one did.

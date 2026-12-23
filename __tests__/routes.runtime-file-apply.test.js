@@ -3,15 +3,18 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { createConnectionManager } = require("../lib/app/connection-manager");
 const createRoutes = require("../lib/routes");
 const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
 
 function setup(bundles) {
   const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+  // Like the real one, it makes a new bundle each time.
+  const viewOf = (bundle) => (bundle ? { ...bundle } : null);
   const registry = {
-    get: (id) => bundles.find((b) => b.id === id) || null,
-    getFirst: () => bundles[0],
-    getAll: () => bundles
+    get: (id) => viewOf(bundles.find((b) => b.id === id)),
+    getFirst: () => viewOf(bundles[0]),
+    getAll: () => bundles.map(viewOf)
   };
   const router = makeRouter();
   createRoutes(app, registry, {}).registerWithRouter(router);
@@ -86,6 +89,35 @@ describe("a saved runtime file is applied to the running connection", () => {
         })
       );
     const onDisk = () => JSON.parse(fs.readFileSync(path.join(dir, "delta_timer.json"), "utf8"));
+
+    test("a save is applied to a connection that really runs", async () => {
+      const app = {
+        debug: jest.fn(),
+        error: jest.fn(),
+        handleMessage: jest.fn(),
+        reportOutputMessages: jest.fn(),
+        getSelfPath: jest.fn(),
+        getDataDirPath: () => dir,
+        subscriptionmanager: { subscribe: jest.fn() }
+      };
+      const manager = createConnectionManager({ app, pluginId: "test", setStatus: jest.fn() });
+      const client = { serverType: "client", udpAddress: "127.0.0.1", udpPort: 4599 };
+      const secretKey = "12345678901234567890123456789012";
+      const router = makeRouter();
+      createRoutes(app, manager.registry, {}).registerWithRouter(router);
+      try {
+        await manager.start({
+          connections: [{ name: "boat", ...client, secretKey, protocolVersion: 3 }]
+        });
+        const { state } = manager.registry.get("boat");
+        const read = (await call(router, "GET")).headers.etag;
+        const res = await call(router, "POST", { deltaTimer: 2000 }, { "if-match": read });
+        expect([res.statusCode, res.body]).toEqual([200, { success: true, applied: true }]);
+        expect(state.deltaTimerTime).toBe(2000);
+      } finally {
+        manager.stop();
+      }
+    });
 
     test("a save of a version that is no longer there is refused", async () => {
       const router = setup([clientBundle("boat", dir)]);
