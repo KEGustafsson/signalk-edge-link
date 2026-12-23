@@ -19,7 +19,7 @@
 
 import { getReplayGuard } from "./context";
 import type { ServerContext, ClientSession } from "./context";
-import { helloNewer, helloOrder } from "./fleet-replay";
+import { helloNewer, type HelloOrder } from "./fleet-replay";
 
 /** Drop a session's expected sequence and packet-loss window. */
 export function resetSessionSequence(session: ClientSession): void {
@@ -56,25 +56,44 @@ export function resetSessionBaselines(session: ClientSession, nextSequence?: num
   session.dedupResyncRequestedAt = undefined;
 }
 
+/** Clients remembered for an `address:port`; the one heard longest ago is forgotten. */
+const HELLO_CLIENTS_MAX = 8;
+
 /**
- * Record this HELLO's order for the peer and report whether it is strictly
- * newer, by epoch and then timestamp, than every earlier HELLO from this
- * `address:port`. A copied or reordered HELLO is not, so it says nothing about
- * who is there now, and replaying a captured resync HELLO does nothing. The
- * client's HELLO timestamps strictly increase, so each retry of a resync HELLO
- * is honoured, matching the client, which resets its own baselines on every
- * retry.
+ * Whether this client sent a HELLO at least as new from this `address:port`
+ * before, by epoch and then timestamp. It is then a copied or a late one, which
+ * says nothing about who is there now, so it is refused as a whole.
+ *
+ * Only HELLOs of one client are compared: epochs and clocks of two say nothing
+ * about which came later. Clients before 3.0 send no epoch, so only the
+ * timestamp counts. Those before 4.4 may repeat one after their clock was set
+ * back, and are refused until it has caught up.
  */
-export function takeHelloOrder(
+export function isOldHello(
   ctx: ServerContext,
   peerKey: string,
-  info: Record<string, unknown>
+  client: string,
+  order: HelloOrder
 ): boolean {
-  const guard = getReplayGuard(ctx, peerKey);
-  const order = helloOrder(info);
-  if (!helloNewer(order, guard.lastHello)) {
-    return false;
-  }
-  guard.lastHello = order;
-  return true;
+  const last = ctx.replayGuards.get(peerKey)?.hellos.get(client);
+  if (!last) return false;
+  return order.epoch && last.epoch ? !helloNewer(order, last) : order.ts <= last.ts;
+}
+
+/**
+ * Remember an accepted HELLO, and report whether it is newer than every earlier
+ * one from its `address:port`. Only then is its `resync` request honoured.
+ */
+export function recordHello(
+  ctx: ServerContext,
+  peerKey: string,
+  client: string,
+  order: HelloOrder
+): boolean {
+  const { hellos } = getReplayGuard(ctx, peerKey);
+  const newest = [...hellos.values()].every((last) => helloNewer(order, last));
+  hellos.delete(client);
+  hellos.set(client, order);
+  if (hellos.size > HELLO_CLIENTS_MAX) hellos.delete(hellos.keys().next().value!);
+  return newest;
 }

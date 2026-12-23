@@ -220,6 +220,9 @@ export const HELLO_RETRY_MAX_MS = 30000;
  */
 export const HELLO_REHANDSHAKE_ACK_IDLE_MS = 30000;
 
+/** A server that answers after this long a silence gets one more HELLO: it may see a new client. */
+export const HELLO_AFTER_SILENCE_MS = 5000;
+
 /**
  * Cadence for re-sending HELLO on a live link.
  *

@@ -41,6 +41,10 @@ All notable changes to signalk-edge-link are documented here.
   for.
 - An Advanced (v3) server dropped the session of an idle client after 5 minutes
   while its heartbeats still arrived.
+- After an outage, or when a client got a new address, an Advanced (v3) server
+  could take up to 5 minutes to learn who it was, and dropped its link telemetry
+  until then. The client now introduces itself again as soon as the server
+  answers.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

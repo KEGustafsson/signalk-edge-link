@@ -22,9 +22,9 @@ const DEPARTED_VESSELS_MAX = 100;
 export interface ListedSender {
   /** The vessel's name, or else the connection id. */
   name: string | null;
-  /** performance.now() of the last authenticated packet. */
+  /** performance.now() of the last packet that shows it is there. */
   heardAt: number;
-  /** The link quality that it reported last. */
+  /** The link quality that it reported there. */
   remoteTelemetry?: ClientSession["remoteTelemetry"];
 }
 
@@ -47,41 +47,37 @@ export function rememberDeparted(
   }
 }
 
-/**
- * Take over from a HELLO who sends from this session's address now. A client
- * raises its epoch at every start, so with the same epoch it is the same one,
- * whatever it calls itself. Clients before 3.0 send none: their name decides.
- */
+/** Whether the sender that a HELLO names is the one known at its address. */
+function isSameClient(known: SenderId | null, sender: SenderId): known is SenderId {
+  if (!known) return false;
+  if (known.vessel && sender.vessel) return known.vessel.context === sender.vessel.context;
+  return known.epoch === sender.epoch && (sender.epoch > 0 || known.name === sender.name);
+}
+
+/** Take over from a HELLO who sends from this session's address now. */
 export function identifySender(
   ctx: ServerContext,
   session: ClientSession,
-  hello: { vessel: SenderIdentity | null; epoch: number; previousEpoch: number }
+  { vessel, epoch }: Pick<SenderId, "vessel" | "epoch">
 ): void {
   const [name, address] = (session.sourceClientInstanceId ?? "").split("@");
-  const sender = name && address ? { name, vessel: hello.vessel } : null;
-  const sameClient = hello.epoch
-    ? hello.epoch === hello.previousEpoch
-    : session.sender?.name === sender?.name;
-  if (!sameClient) {
-    rememberDeparted(ctx, session);
-    forgetTelemetry(ctx, session);
-  } else if (session.sender && sender) {
-    Object.assign(session.sender, sender);
+  const sender: SenderId = { name: name && address ? name : null, vessel, epoch };
+  const known = session.sender;
+  if (isSameClient(known, sender)) {
+    Object.assign(known, sender, { vessel: vessel ?? known.vessel });
     return;
   }
+  rememberDeparted(ctx, session);
+  forgetTelemetry(ctx, session);
   session.sender = sender;
 }
 
-/** Everyone in contact, and the vessels that were. */
+/** Everyone in contact, and the vessels that were: each as it was heard last. */
 export function listSenders(ctx: ServerContext): ListedSender[] {
   const listed = new Map<string, ListedSender>();
   const add = (key: string, entry: ListedSender) => {
-    const other = listed.get(key) ?? entry;
-    const reportedAt = ({ remoteTelemetry }: ListedSender) => remoteTelemetry?.lastUpdate ?? 0;
-    listed.set(key, {
-      ...(other.heardAt > entry.heardAt ? other : entry),
-      remoteTelemetry: (reportedAt(other) > reportedAt(entry) ? other : entry).remoteTelemetry
-    });
+    const other = listed.get(key);
+    if (!other || other.heardAt < entry.heardAt) listed.set(key, entry);
   };
   for (const { key, sender, heardAt, remoteTelemetry } of ctx.clientSessions.values()) {
     if (heardAt === null) continue;

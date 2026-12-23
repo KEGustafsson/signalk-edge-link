@@ -9,6 +9,7 @@ const zlib = require("zlib");
 const { promisify } = require("util");
 const { PacketBuilder } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
+const { encodeSenderIdentity } = require("../../lib/codec/sender-identity");
 const createMetrics = require("../../lib/metrics");
 const { createPipeline } = require("../../lib/pipeline-factory");
 
@@ -153,11 +154,11 @@ describe("when another client gets the address", () => {
   let pipeline;
   let client;
 
-  const hello = (name, epoch) =>
+  const hello = (name, epoch, more = {}, from = rinfo) =>
     pipeline.receivePacket(
-      client.buildHelloPacket({ clientId: name, instanceId: name, epoch }),
+      client.buildHelloPacket({ clientId: name, instanceId: name, epoch, ...more }),
       SECRET_KEY,
-      rinfo
+      from
     );
   const telemetryPacket = (values) => {
     const update = {
@@ -242,6 +243,25 @@ describe("when another client gets the address", () => {
     await hello("alpha", epoch);
     await late;
     expect(reported()).toMatchObject([{ name: "alpha", remoteTelemetry: { rtt: 42 } }]);
+  });
+
+  test("a boat's readings from its last address do not count for its new one", async () => {
+    const moved = { address: "10.0.0.7", port: 1000 };
+    const aurora = {
+      vessel: encodeSenderIdentity("vessels.urn:mrn:imo:mmsi:230000011", "Aurora", SECRET_KEY)
+    };
+    const clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+    await hello("alpha", 1, aurora);
+    await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.4 }), SECRET_KEY, rinfo);
+    expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.4 } }]);
+
+    clock.mockReturnValue(2000);
+    await hello("alpha", 1, aurora, moved);
+    expect(reported()).toHaveLength(1);
+    expect(reported()[0].remoteTelemetry?.packetLoss).toBeUndefined();
+    await pipeline.receivePacket(telemetryPacket({ packetLoss: 0.1 }), SECRET_KEY, moved);
+    expect(reported()).toMatchObject([{ name: "Aurora", remoteTelemetry: { packetLoss: 0.1 } }]);
+    clock.mockRestore();
   });
 
   test("a client that renames itself while it runs keeps its readings", async () => {

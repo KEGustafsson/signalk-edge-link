@@ -427,7 +427,12 @@ function clientAt({ replayGuards, clientSessions }: ServerContext, peerKey: stri
 
 type Client = ReturnType<typeof clientAt>;
 
-/** Whether a HELLO raised the epoch or named another client in the meantime. */
+/**
+ * Whether a HELLO raised the epoch or named another client in the meantime. One
+ * that names the client for the first time does not count: a client before 3.0
+ * that introduces itself while its packet is read looks the same as another one
+ * taking over its address, and the first is what happens.
+ */
 function clientChanged(before: Client, now: Client): boolean {
   if (before.epoch !== now.epoch) return true;
   return !!before.sender && !!now.sender && before.sender !== now.sender;

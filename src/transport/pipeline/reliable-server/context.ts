@@ -23,6 +23,7 @@ import type { ValueDedupState } from "../../../codec/value-dedup";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/types";
 import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
+import type { HelloOrder } from "./fleet-replay";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -34,10 +35,12 @@ import {
 
 /** Who a client is, as its HELLO said. */
 export interface SenderId {
-  /** Its connection id. */
-  name: string;
+  /** Its connection id; null when it has none. */
+  name: string | null;
   /** The boat it is on; null when it did not say. */
   vessel: SenderIdentity | null;
+  /** Raised at every start of the client; 0 for one before 3.0, which sends none. */
+  epoch: number;
 }
 
 export interface ClientSession {
@@ -148,12 +151,8 @@ export interface ReplayGuard {
    * rejected as a rotated-port replay and silently dropped.
    */
   handshaked: boolean;
-  /**
-   * Order (epoch, then timestamp) of the newest HELLO seen from this peer.
-   * A HELLO `resync` request is honoured only on a HELLO newer than this, so
-   * a replayed one does nothing (hello-resync.ts).
-   */
-  lastHello: { epoch: number; ts: number };
+  /** The newest HELLO of each client that was at this address (hello-resync.ts). */
+  hellos: Map<string, HelloOrder>;
   /**
    * This guard had accepted DATA before any peer at its address handshaked.
    * The unhandshaked-port rule does not apply to it: it belongs to a client
@@ -286,7 +285,7 @@ export function getReplayGuard(ctx: ServerContext, peerKey: string): ReplayGuard
     metaWindow: new ReplayWindow(),
     lastSeen: now,
     handshaked: false,
-    lastHello: { epoch: 0, ts: 0 }
+    hellos: new Map()
   };
   replayGuards.set(peerKey, guard);
   return guard;

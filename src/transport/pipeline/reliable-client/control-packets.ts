@@ -10,11 +10,11 @@
  */
 
 import { isIP } from "net";
-import { PacketType } from "../../../codec/packet-codec";
+import { PacketType, type ParsedPacket } from "../../../codec/packet-codec";
 import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
-import { receiveACK, receiveNAK } from "./reliability";
-import { confirmHelloAcknowledged } from "./lifecycle";
+import { ackWaitMs, receiveACK, receiveNAK } from "./reliability";
+import { confirmHelloAcknowledged, greetAfterSilence } from "./lifecycle";
 import { handleHelloAck, handleFleetData } from "./fleet";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
@@ -54,6 +54,17 @@ function ensureHostResolved(ctx: ClientContext, host: string): void {
   refreshHostResolution(host, (message) => {
     ctx.app.debug(`Could not resolve configured peer ${host}: ${message}`);
   });
+}
+
+function handleACK(
+  ctx: ClientContext,
+  parsed: ParsedPacket,
+  rinfo: dgram.RemoteInfo,
+  onActiveLink: boolean
+): void {
+  const waitedMs = ackWaitMs(ctx);
+  receiveACK(ctx, parsed, rinfo, onActiveLink);
+  greetAfterSilence(ctx, waitedMs);
 }
 
 /**
@@ -235,7 +246,7 @@ export async function handleControlPacket(
     const { address: peerAddress, port: peerPort } = configuredPeer(ctx, rinfo);
 
     if (parsed.type === PacketType.ACK) {
-      receiveACK(
+      handleACK(
         ctx,
         parsed,
         { address: peerAddress, port: peerPort } as dgram.RemoteInfo,

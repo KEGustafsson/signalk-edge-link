@@ -13,6 +13,7 @@
 import { BondingManager } from "../../bonding";
 import {
   HELLO_REFRESH_INTERVAL_MS,
+  HELLO_AFTER_SILENCE_MS,
   HELLO_REHANDSHAKE_ACK_IDLE_MS,
   HELLO_RETRY_BASE_MS,
   HELLO_RETRY_MAX_MS
@@ -260,6 +261,25 @@ export function maybeRehandshake(ctx: ClientContext): void {
   );
   // Resets `helloAcknowledged` and restarts the retry chain.
   void sendHello(ctx, options.udpAddress, options.udpPort);
+}
+
+/**
+ * Introduce this client once more when the server answers after a silence.
+ *
+ * An outage or a change of network can leave the server with a new session that
+ * DATA created. It acknowledges that DATA, which ends the HELLO retries, while
+ * no HELLO got through: the server would not know who sends, and drop the
+ * telemetry, until the next periodic HELLO.
+ *
+ * @param waitedMs - ackWaitMs before the ACK that just arrived
+ */
+export function greetAfterSilence(ctx: ClientContext, waitedMs: number): void {
+  const { state } = ctx;
+  if (state.stopped || ctx.protocolVersion < 3 || waitedMs < HELLO_AFTER_SILENCE_MS) return;
+  // An ACK that was not accepted did not end the wait.
+  if (ackWaitMs(ctx) >= waitedMs || !state.options?.udpAddress) return;
+  ctx.app.debug(`v3 server answers after ${Math.round(waitedMs)}ms — sending HELLO again`);
+  void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
 }
 
 function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: number): void {

@@ -12,9 +12,9 @@
 
 import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
 import { keyOptions, reportReceiveError } from "./receive-errors";
-import { helloOrder } from "./fleet-replay";
+import { helloOrder, type HelloOrder } from "./fleet-replay";
 import { identifySender } from "./senders";
-import { decodeSenderIdentity } from "../../../codec/sender-identity";
+import { decodeSenderIdentity, type SenderIdentity } from "../../../codec/sender-identity";
 import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
   getOrCreateSession,
@@ -25,10 +25,11 @@ import {
 } from "./sessions";
 import { handleMetadataPacket } from "./metadata";
 import { handleDataPacket } from "./data-handler";
+import { ensureFleetMetrics } from "../../fleet/common";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
 import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked } from "./context";
-import { resetSessionBaselines, takeHelloOrder } from "./hello-resync";
+import { isOldHello, recordHello, resetSessionBaselines } from "./hello-resync";
 import type { ServerContext, ClientSession } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -213,53 +214,13 @@ function checkPathDictionary(
   );
 }
 
-/** Parse a HELLO payload and, on success, bind the session identity. */
-function parseHelloInfo(
-  ctx: ServerContext,
-  parsed: ParsedPacket,
-  session: ClientSession | null
-): { info: Record<string, unknown>; restarted: boolean } | null {
+/** Parse a HELLO payload; null when it is not an object. */
+function parseHelloInfo(ctx: ServerContext, parsed: ParsedPacket): Record<string, unknown> | null {
   const { app } = ctx;
   try {
     const info = JSON.parse(parsed.payload.toString());
     app.debug(`v2 hello from client: ${JSON.stringify(info)}`);
-    if (session && info && typeof info === "object") {
-      applyHelloIdentity(session, info);
-      // The guard key matches the DATA path: session address/port come from rinfo.
-      const peerKey = `${session.address}:${session.port}`;
-      const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
-      const newest = takeHelloOrder(ctx, peerKey, info);
-      if (newest) {
-        const { secretKey = "" } = ctx.state.options ?? {};
-        identifySender(ctx, session, {
-          vessel: decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx)),
-          epoch: helloOrder(info).epoch,
-          previousEpoch
-        });
-        noteHeard(ctx, session);
-      }
-      // Mark the handshake first and unconditionally — a pre-H3 peer sends no
-      // epoch, and its DATA must still be distinguishable from a rotated-port
-      // replay when another peer shares its NAT address.
-      markPeerHandshaked(ctx, peerKey, session.address);
-      // Advance the per-peer anti-replay epoch (seeds the window from the HELLO
-      // sequence on a strictly higher epoch = legitimate restart; ignores
-      // replayed/stale HELLOs). An honoured resync does not seed it: the
-      // recovery burst that follows resends packets below the HELLO sequence,
-      // possibly more than the window reaches behind a seed.
-      const helloSequence = parsed.sequence >>> 0;
-      const resync = newest && info.resync === true;
-      const restarted = applyHelloEpoch(
-        ctx,
-        peerKey,
-        info.epoch,
-        resync ? undefined : helloSequence
-      );
-      applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
-      checkPathDictionary(ctx, session, info);
-      return { info: info as Record<string, unknown>, restarted };
-    }
-    return null;
+    return info && typeof info === "object" ? info : null;
   } catch (parseErr: unknown) {
     const parseMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
     // Truncate so an attacker-controlled JSON parse error can't bloat the log.
@@ -267,6 +228,52 @@ function parseHelloInfo(
     app.error(`v2 failed to parse HELLO payload: ${truncated}`);
     return null;
   }
+}
+
+/** A HELLO and who it says it is from. */
+interface Hello {
+  info: Record<string, unknown>;
+  vessel: SenderIdentity | null;
+  /** The vessel, or else the connection id: tells the clients at one address apart. */
+  client: string;
+  order: HelloOrder;
+}
+
+function readHello(ctx: ServerContext, info: Record<string, unknown>): Hello {
+  const { secretKey = "" } = ctx.state.options ?? {};
+  const vessel = decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx));
+  const client = vessel?.context ?? String(info.instanceId || info.clientId);
+  return { info, vessel, client, order: helloOrder(info) };
+}
+
+/** Bind the client that a HELLO names to its session. Returns whether it restarted. */
+function applyHello(
+  ctx: ServerContext,
+  session: ClientSession,
+  { info, vessel, client, order }: Hello,
+  helloSequence: number
+): boolean {
+  // The guard key matches the DATA path: session address/port come from rinfo.
+  const peerKey = `${session.address}:${session.port}`;
+  const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
+  const newest = recordHello(ctx, peerKey, client, order);
+  applyHelloIdentity(session, info);
+  identifySender(ctx, session, { vessel, epoch: order.epoch });
+  noteHeard(ctx, session);
+  // Mark the handshake first and unconditionally — a pre-H3 peer sends no
+  // epoch, and its DATA must still be distinguishable from a rotated-port
+  // replay when another peer shares its NAT address.
+  markPeerHandshaked(ctx, peerKey, session.address);
+  // Advance the per-peer anti-replay epoch (seeds the window from the HELLO
+  // sequence on a strictly higher epoch = legitimate restart). An honoured
+  // resync does not seed it: the recovery burst that follows resends packets
+  // below the HELLO sequence, possibly more than the window reaches behind a
+  // seed.
+  const resync = newest && info.resync === true;
+  const restarted = applyHelloEpoch(ctx, peerKey, info.epoch, resync ? undefined : helloSequence);
+  applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
+  checkPathDictionary(ctx, session, info);
+  return restarted;
 }
 
 /**
@@ -305,13 +312,6 @@ function handleHelloPacket(
   rinfo?: { address: string; port: number }
 ): void {
   const { app, metrics } = ctx;
-  // HELLO is HMAC-authenticated by parseHeader, so it is safe to allocate a
-  // long-lived session here (the handshake is the intended trigger).
-  const session = rinfo ? getOrCreateSession(ctx, rinfo) : null;
-  if (rinfo && !session) {
-    // Over per-IP cap: drop without creating state.
-    return;
-  }
   if (parsed.payload.length > HELLO_PAYLOAD_MAX_BYTES) {
     app.debug(
       `[v2-server] HELLO payload ${parsed.payload.length}B exceeds cap ${HELLO_PAYLOAD_MAX_BYTES}B — rejecting`
@@ -319,13 +319,27 @@ function handleHelloPacket(
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
     return;
   }
-  const hello = parseHelloInfo(ctx, parsed, session);
-  if (session) {
-    primeSessionRequests(ctx, session, secretKey);
-    if (hello) {
-      handleFleetHello(ctx, session, hello.info, hello.restarted);
-    }
+  const info = parseHelloInfo(ctx, parsed);
+  if (!info || !rinfo) {
+    return;
   }
+  const hello = readHello(ctx, info);
+  const peerKey = `${rinfo.address}:${rinfo.port}`;
+  if (isOldHello(ctx, peerKey, hello.client, hello.order)) {
+    if (ctx.clientSessions.get(peerKey)?.fleet) ensureFleetMetrics(metrics).replayedHellos++;
+    app.debug(`v2 HELLO from ${peerKey} is not newer than the client's last one; ignored`);
+    return;
+  }
+  // HELLO is HMAC-authenticated by parseHeader, so it is safe to allocate a
+  // long-lived session here (the handshake is the intended trigger).
+  const session = getOrCreateSession(ctx, rinfo);
+  if (!session) {
+    // Over per-IP cap: drop without creating state.
+    return;
+  }
+  const restarted = applyHello(ctx, session, hello, parsed.sequence >>> 0);
+  primeSessionRequests(ctx, session, secretKey);
+  handleFleetHello(ctx, session, info, restarted);
 }
 
 /** Handle a METADATA (0x06) packet: rate-limit then decode/dispatch. */

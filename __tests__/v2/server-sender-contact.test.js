@@ -27,6 +27,7 @@ let elapsed;
 let client;
 let pipeline;
 let metrics;
+let send;
 
 const builder = () =>
   new PacketBuilder({
@@ -62,12 +63,13 @@ beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   elapsed = 0;
   client = builder();
+  send = jest.fn((_buffer, _port, _address, done) => done && done(null));
   jest.spyOn(performance, "now").mockImplementation(() => 1_000_000 + elapsed);
   jest.spyOn(Date, "now").mockImplementation(() => 1_800_000_000_000 + elapsed);
   const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
   const state = {
     options: { secretKey: SECRET_KEY, udpPort: 12345, protocolVersion: 3, reliability: {} },
-    socketUdp: { send: (_buffer, _port, _address, done) => done && done(null) },
+    socketUdp: { send },
     instanceId: null
   };
   const metricsApi = createMetrics();
@@ -132,16 +134,21 @@ describe("a boat that says which one it is", () => {
     expect(names()).toEqual(["Aurora"]);
   });
 
-  test("counts once when it learns or changes its own identity while it runs", async () => {
-    const run = { epoch: 7 };
+  test.each([
+    ["with", { epoch: 7 }],
+    ["without", {}]
+  ])("counts once when it learns its own identity while it runs, %s an epoch", async (_, run) => {
     await hello(alpha, "home", null, run);
     expect(names()).toEqual(["home"]);
-    await hello(alpha, "home", borealis, run);
-    expect(names()).toEqual(["Borealis"]);
     await hello(alpha, "home", aurora, run);
     expect(names()).toEqual(["Aurora"]);
+    await hello(alpha, "home", { ...aurora, name: "Aurora II" }, run);
+    expect(names()).toEqual(["Aurora II"]);
+    // Not said again: it is still the same client.
+    await hello(alpha, "home", null, run);
+    expect(names()).toEqual(["Aurora II"]);
     wait(6 * MINUTE);
-    expect(names()).toEqual(["Aurora"]);
+    expect(names()).toEqual(["Aurora II"]);
   });
 
   test("keeps its latest contact and name when an older session ends last", async () => {
@@ -170,6 +177,39 @@ describe("a boat that says which one it is", () => {
     ]);
   });
 
+  test.each([
+    ["the same epoch", { epoch: 7 }],
+    ["no epoch", {}]
+  ])("stays known when another boat greets from its address with %s", async (_, run) => {
+    await hello(alpha, "home", aurora, run);
+    wait(MINUTE);
+    await hello(alpha, "home", borealis, run);
+    expect(peers()).toEqual([
+      { name: "Borealis", lastSeenMs: 0 },
+      { name: "Aurora", lastSeenMs: MINUTE }
+    ]);
+  });
+
+  test("stays known when a client before 3.0, without an epoch, gets its address", async () => {
+    const first = helloPacket("home", aurora, { epoch: 7 });
+    await pipeline.receivePacket(first, SECRET_KEY, alpha);
+    wait(MINUTE);
+    const second = helloPacket("home");
+    await pipeline.receivePacket(second, SECRET_KEY, alpha);
+    const both = [
+      { name: "home", lastSeenMs: 0 },
+      { name: "Aurora", lastSeenMs: MINUTE }
+    ];
+    expect(peers()).toEqual(both);
+    // Copies of either say nothing about who is there now.
+    await pipeline.receivePacket(first, SECRET_KEY, alpha);
+    await pipeline.receivePacket(second, SECRET_KEY, alpha);
+    expect(peers()).toEqual(both);
+    wait(MINUTE);
+    await hello(alpha, "home", aurora, { epoch: 7 });
+    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
+  });
+
   test("stays known when another client gets its address", async () => {
     await hello(alpha, "home", aurora, { epoch: 1 });
     wait(MINUTE);
@@ -196,12 +236,20 @@ describe("a boat that says which one it is", () => {
     expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 0 }]);
   });
 
-  test("is not renamed by a HELLO from before the last restart at its address", async () => {
-    await hello(alpha, "home", aurora, { epoch: 1 });
-    await hello(alpha, "home", borealis, { epoch: 2 });
-    await hello(alpha, "home", aurora, { epoch: 1 });
-    expect(peers()[0]).toEqual({ name: "Borealis", lastSeenMs: 0 });
-    expect(names()).toEqual(["Aurora", "Borealis"]);
+  // Each client's epoch is its own: the boat that comes later can have the lower one.
+  test.each([
+    ["is still connected", MINUTE],
+    ["has left", 6 * MINUTE]
+  ])("gets the address of a boat that started after it and %s", async (_, later) => {
+    await hello(alpha, "home", aurora, { epoch: 2000 });
+    wait(later);
+    await hello(alpha, "home", borealis, { epoch: 1000 });
+    await heartbeat(alpha);
+    expect(peers()).toEqual([
+      { name: "Borealis", lastSeenMs: 0 },
+      { name: "Aurora", lastSeenMs: later }
+    ]);
+    expect(pipeline.getMetrics().sessions).toHaveLength(1);
   });
 });
 
@@ -217,29 +265,37 @@ test("a client that does not say which boat it is on is listed while it is conne
   expect(peers()).toEqual([]);
 });
 
-describe("a HELLO that is not the newest from its address", () => {
+describe("a HELLO that is not the newest of its client", () => {
   const contact = () => [peers(), metrics.lastHeardAt];
 
   test.each([
-    ["repeated", { epoch: 2 }],
-    ["from before a restart", { epoch: 1 }]
-  ])("does not count as contact when it is %s", async (_, run) => {
-    const old = helloPacket("home", aurora, run);
+    ["earlier in the same run", ["home", aurora, { epoch: 2 }]],
+    ["before a restart", ["home", aurora, { epoch: 1 }]],
+    ["another boat that was there before", ["other", borealis, { epoch: 3 }]]
+  ])("changes nothing when it is from %s", async (_, sender) => {
+    const old = helloPacket(...sender);
     await pipeline.receivePacket(old, SECRET_KEY, alpha);
+    wait(MINUTE);
     await hello(alpha, "home", aurora, { epoch: 2 });
     wait(MINUTE);
     const before = contact();
     await pipeline.receivePacket(old, SECRET_KEY, alpha);
     expect(contact()).toEqual(before);
-    expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: MINUTE }]);
+    expect(peers()[0]).toEqual({ name: "Aurora", lastSeenMs: MINUTE });
+    expect(pipeline.getMetrics().sessions).toMatchObject([
+      { clientId: "home", instanceId: "home@10.0.0.1:1000" }
+    ]);
   });
 
   test("does not bring back a client whose session has ended", async () => {
     const packet = helloPacket("home", aurora, { epoch: 1 });
     await pipeline.receivePacket(packet, SECRET_KEY, alpha);
     wait(6 * MINUTE);
+    send.mockClear();
     await pipeline.receivePacket(packet, SECRET_KEY, alpha);
     expect(peers()).toEqual([{ name: "Aurora", lastSeenMs: 6 * MINUTE }]);
+    expect(pipeline.getMetrics().sessions).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
