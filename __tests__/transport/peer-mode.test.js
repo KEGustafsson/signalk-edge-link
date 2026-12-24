@@ -12,6 +12,7 @@ const { UDP_RATE_LIMIT_MAX_PACKETS } = require("../../lib/foundation/constants")
 const { recentLinkEvent } = require("../../lib/foundation/link-events");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { unpackDecrypt } = require("../../lib/transport/pipeline/v1-helpers");
+const { createHmac } = require("node:crypto");
 const { brotliCompressSync } = require("node:zlib");
 
 const KEY = "12345678901234567890123456789012";
@@ -32,7 +33,7 @@ function receiver() {
   return {
     app,
     metrics: metricsApi.metrics,
-    receive: (packet) => unpackDecrypt(ctx, packet, KEY),
+    receive: (packet, from) => unpackDecrypt(ctx, packet, KEY, from),
     noted: (event) => recentLinkEvent(metricsApi.metrics, event, 60_000, 1) !== null
   };
 }
@@ -75,6 +76,36 @@ test("a Basic packet with another key is still a key that differs", async () => 
   expect(noted("refused-format")).toBe(false);
 });
 
+describe("a flood of packets that are refused", () => {
+  const [here, elsewhere] = [{ address: "10.0.0.1" }, { address: "10.0.0.2" }];
+
+  test("is not looked at packet by packet, and hides nothing from elsewhere", () => {
+    const { receive, noted, metrics } = receiver();
+    for (let i = 0; i < 100; i++) {
+      receive(data(OTHER), here);
+    }
+    receive(data(KEY), here);
+    expect(noted("refused-mode")).toBe(false);
+    receive(data(KEY), elsewhere);
+    expect(noted("refused-mode")).toBe(true);
+    expect(metrics.malformedPackets).toBe(102);
+  });
+
+  test("is not looked at without end from many addresses either, for a second", () => {
+    const now = jest.spyOn(performance, "now").mockReturnValue(5000);
+    const { receive, noted } = receiver();
+    for (let i = 0; i < 300; i++) {
+      receive(data(OTHER), { address: `10.0.1.${i}` });
+    }
+    receive(data(KEY), here);
+    expect(noted("refused-mode")).toBe(false);
+    now.mockReturnValue(6000);
+    receive(data(KEY), here);
+    expect(noted("refused-mode")).toBe(true);
+    now.mockRestore();
+  });
+});
+
 test("a packet this side cannot use counts as heard, a keepalive as accepted", async () => {
   const { receive, metrics } = receiver();
   await receive(encryptBinary(brotliCompressSync(Buffer.alloc(3_000_000, 32)), KEY));
@@ -105,13 +136,19 @@ describe("an Advanced receiver and a security option that differs", () => {
   function start(options) {
     const metricsApi = createMetrics();
     const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
+    const sent = [];
+    const send = (packet, _port, _address, done) => {
+      sent.push(packet);
+      done?.(null);
+    };
     const state = {
       options: { secretKey: KEY, udpPort: 12345, protocolVersion: 3, reliability: {}, ...options },
-      socketUdp: { send: (_buffer, _port, _address, done) => done && done(null) },
+      socketUdp: { send },
       instanceId: null
     };
     server = createPipeline(3, "server", app, state, metricsApi);
     return {
+      sent,
       receive: (packet, from = rinfo) => server.receivePacket(packet, KEY, from),
       noted: (event) => recentLinkEvent(metricsApi.metrics, event, 60_000, 1) !== null
     };
@@ -140,13 +177,18 @@ describe("an Advanced receiver and a security option that differs", () => {
 
   test.each(cases)("%s: not each packet of a flood is looked at", async (_what, ...rest) => {
     const [serverOptions, clientOptions, event] = rest;
-    const { receive, noted } = start(serverOptions);
+    const { receive, noted, sent } = start(serverOptions);
     const foreign = data(OTHER, clientOptions);
-    for (let i = 0; i < UDP_RATE_LIMIT_MAX_PACKETS; i++) {
+    for (let i = 0; i <= UDP_RATE_LIMIT_MAX_PACKETS; i++) {
       await receive(foreign);
     }
     await receive(data(KEY, clientOptions));
     expect(noted(event)).toBe(false);
+    // Nor does it use up what a link that is checked for bonding needs.
+    const probe = Buffer.from("HBPROBE\0\0\0\x01\0");
+    const tag = createHmac("sha256", KEY).update(probe).digest().subarray(0, 8);
+    await receive(Buffer.concat([probe, tag]));
+    expect(sent).toHaveLength(1);
     // It hides nothing that comes from another address.
     await receive(data(KEY, clientOptions), { address: "10.0.0.2", port: 1000 });
     expect(noted(event)).toBe(true);

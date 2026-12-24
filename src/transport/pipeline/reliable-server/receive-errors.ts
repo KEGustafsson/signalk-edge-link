@@ -9,26 +9,15 @@
 import { DecryptError } from "../../../foundation/result";
 import { noteLinkEvent } from "../../../foundation/link-events";
 import { noteOptionMismatch } from "../peer-mode";
-import { preAuthRateLimited, type ServerContext } from "./context";
+import type { ServerContext } from "./context";
 
-export const keyOptions = (ctx: ServerContext): { stretchAsciiKey: boolean } => ({
-  stretchAsciiKey: !!ctx.state.options?.stretchAsciiKey
-});
-
-/**
- * Note the security option that a refused packet lacks or has too much. That takes a try to
- * decrypt it, so not for each packet of a flood. The limit is per address.
- */
-export function noteRefusedOption(
+export const keyOptions = (
   ctx: ServerContext,
-  event: "refused-epoch" | "refused-headers",
-  packet: Buffer,
-  secretKey: string,
-  rinfo?: { address: string }
-): void {
-  if (rinfo && preAuthRateLimited(ctx, rinfo.address)) return;
-  noteOptionMismatch(ctx.metrics, event, packet, secretKey, keyOptions(ctx));
-}
+  from?: { address: string }
+): { stretchAsciiKey: boolean; address?: string } => ({
+  stretchAsciiKey: !!ctx.state.options?.stretchAsciiKey,
+  address: from?.address
+});
 
 /**
  * Report the two ways epoch-bound authentication refuses a packet, which have
@@ -55,7 +44,7 @@ function reportEpochAuthError(
     // "packet tampered or wrong key", sending operators after a key mismatch
     // that does not exist.
     metrics.epochAuthMismatches = (metrics.epochAuthMismatches || 0) + 1;
-    noteRefusedOption(ctx, "refused-epoch", packet, secretKey, rinfo);
+    noteOptionMismatch(metrics, "refused-epoch", packet, secretKey, keyOptions(ctx, rinfo));
     app.error(
       "v2 epoch-bound authentication mismatch: this receiver requires " +
         "epochBoundAuth and the sender is not using it. Set the same " +
@@ -119,7 +108,7 @@ export function reportReceiveError(
     recordError("general", `v2 packet error: ${msg}`);
   } else {
     if (msg.includes("AUTHENTICATED_HEADER flag not set")) {
-      noteRefusedOption(ctx, "refused-headers", packet, secretKey, rinfo);
+      noteOptionMismatch(metrics, "refused-headers", packet, secretKey, keyOptions(ctx, rinfo));
     }
     app.error(`v2 receivePacket error: ${msg}`);
     recordError("general", `v2 receivePacket error: ${msg}`);

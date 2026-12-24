@@ -44,7 +44,7 @@ export interface V1PipelineLike {
     address: string,
     port: number
   ): Promise<void>;
-  unpackDecrypt(msg: Buffer, secretKey: string): void;
+  unpackDecrypt(msg: Buffer, secretKey: string, from?: { address: string }): void;
 }
 
 /** Domain services constructed by the factory and shared with the helpers. */

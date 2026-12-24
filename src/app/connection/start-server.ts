@@ -186,8 +186,8 @@ function attachServerPipeline(ctx: ConnectionContext): void {
       app.debug(`[${instanceId}] [v3] Server pipeline with ACK/NAK initialized`);
     });
   } else {
-    state.socketUdp?.on("message", (delta: Buffer) => {
-      ctx.getV1Pipeline().unpackDecrypt(delta, options.secretKey);
+    state.socketUdp?.on("message", (delta: Buffer, rinfo: { address: string }) => {
+      ctx.getV1Pipeline().unpackDecrypt(delta, options.secretKey, rinfo);
     });
     app.debug(`[${instanceId}] [v1] Server pipeline initialized`);
   }

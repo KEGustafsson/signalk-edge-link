@@ -417,7 +417,12 @@ export async function packCrypt(
  * Decompresses, decrypts, and processes received UDP data.
  * Pipeline: Receive -> Decrypt (AES-256-GCM) -> Decompress -> Parse -> Process
  */
-export function unpackDecrypt(ctx: V1PipelineContext, packet: Buffer, secretKey: string): void {
+export function unpackDecrypt(
+  ctx: V1PipelineContext,
+  packet: Buffer,
+  secretKey: string,
+  from?: { address: string }
+): void {
   const { app, state, metricsApi } = ctx;
   const { metrics, recordError, trackPathStats } = metricsApi;
   try {
@@ -451,7 +456,8 @@ export function unpackDecrypt(ctx: V1PipelineContext, packet: Buffer, secretKey:
   } catch (error: unknown) {
     if (error instanceof DecryptError && hasReliableHeader(packet)) {
       refuseAdvancedPacket(app, metrics, packet, secretKey, {
-        stretchAsciiKey: !!state.options?.stretchAsciiKey
+        stretchAsciiKey: !!state.options?.stretchAsciiKey,
+        address: from?.address
       });
       return;
     }

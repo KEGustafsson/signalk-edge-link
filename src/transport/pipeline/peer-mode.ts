@@ -14,15 +14,49 @@
 import { CONTROL_AUTH_TAG_LENGTH, decryptBinary } from "../../codec/crypto";
 import { PacketType } from "../../codec/packet/constants";
 import { PacketParser } from "../../codec/packet/parser";
+import { UDP_RATE_LIMIT_WINDOW } from "../../foundation/constants";
 import { noteLinkEvent } from "../../foundation/link-events";
 import type { Metrics, SignalKApp } from "../../foundation/types";
 
-interface KeyOptions {
+interface ReceiveOptions {
   stretchAsciiKey?: boolean;
+  /** Where the packet came from. */
+  address?: string;
+}
+
+/** How many a receiver looks at in a second. Three are enough to tell what differs. */
+const MAX_LOOKS = 200;
+const MAX_LOOKS_PER_ADDRESS = 20;
+
+/** What each receiver has looked at in the current second, by its metrics. */
+const looks = new WeakMap<Metrics, { since: number; total: number; by: Map<string, number> }>();
+
+/**
+ * Whether to look at one more refused packet. That is another try to decrypt it, too much
+ * for each one of a flood. A flood from one address hides nothing from another.
+ */
+function mayLook(metrics: Metrics, { address = "" }: ReceiveOptions): boolean {
+  const now = performance.now();
+  let current = looks.get(metrics);
+  if (!current || now - current.since >= UDP_RATE_LIMIT_WINDOW) {
+    current = { since: now, total: 0, by: new Map() };
+    looks.set(metrics, current);
+  }
+  const count = current.by.get(address) ?? 0;
+  if (current.total >= MAX_LOOKS || count >= MAX_LOOKS_PER_ADDRESS) return false;
+  current.total++;
+  current.by.set(address, count + 1);
+  return true;
 }
 
 /** For an Advanced receiver: `packet` comes from a client with this key in Basic mode. */
-export function isFromBasicPeer(packet: Buffer, secretKey: string, options: KeyOptions): boolean {
+export function isFromBasicPeer(
+  metrics: Metrics,
+  packet: Buffer,
+  secretKey: string,
+  options: ReceiveOptions
+): boolean {
+  if (!mayLook(metrics, options)) return false;
   try {
     decryptBinary(packet, secretKey, options);
     return true;
@@ -32,13 +66,13 @@ export function isFromBasicPeer(packet: Buffer, secretKey: string, options: KeyO
 }
 
 /** `packet` comes from a client with this key in Advanced mode, whatever its security options. */
-function isFromAdvancedPeer(packet: Buffer, secretKey: string, options: KeyOptions): boolean {
+function isFromAdvancedPeer(packet: Buffer, secretKey: string, options: ReceiveOptions): boolean {
   try {
     // Checks the tag of every packet but DATA and METADATA. Theirs can be bound
     // to an epoch that is unknown here; their payload is encrypted with the key.
     const { type, flags, payload } = new PacketParser().parseHeader(packet, {
       secretKey,
-      ...options
+      stretchAsciiKey: options.stretchAsciiKey
     });
     if (type === PacketType.DATA || type === PacketType.METADATA) {
       const tagLength = flags.authenticatedHeader ? CONTROL_AUTH_TAG_LENGTH : 0;
@@ -59,8 +93,9 @@ export function noteOptionMismatch(
   event: "refused-epoch" | "refused-headers",
   packet: Buffer,
   secretKey: string,
-  options: KeyOptions
+  options: ReceiveOptions
 ): void {
+  if (!mayLook(metrics, options)) return;
   noteLinkEvent(metrics, isFromAdvancedPeer(packet, secretKey, options) ? event : "refused-key");
 }
 
@@ -70,9 +105,10 @@ export function refuseAdvancedPacket(
   metrics: Metrics,
   packet: Buffer,
   secretKey: string,
-  options: KeyOptions
+  options: ReceiveOptions
 ): void {
   metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+  if (!mayLook(metrics, options)) return;
   if (isFromAdvancedPeer(packet, secretKey, options)) {
     noteLinkEvent(metrics, "refused-mode");
     app.error("Refused a packet: the client uses Advanced mode and this connection Basic mode");

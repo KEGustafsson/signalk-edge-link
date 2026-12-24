@@ -10,8 +10,8 @@
  * @module transport/pipeline/reliable-server/receive
  */
 
-import { isFromBasicPeer } from "../peer-mode";
-import { keyOptions, noteRefusedOption, reportReceiveError } from "./receive-errors";
+import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
+import { keyOptions, reportReceiveError } from "./receive-errors";
 import { helloOrder } from "./fleet-replay";
 import { identifySender } from "./senders";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
@@ -104,7 +104,7 @@ function isPacketAccepted(
     (parsed.type === PacketType.DATA || parsed.type === PacketType.METADATA)
   ) {
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    noteRefusedOption(ctx, "refused-headers", packet, secretKey, rinfo);
+    noteOptionMismatch(metrics, "refused-headers", packet, secretKey, keyOptions(ctx, rinfo));
     const now = Date.now();
     if (now - mut.lastAuthHeaderMismatchWarnAt >= PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS) {
       mut.lastAuthHeaderMismatchWarnAt = now;
@@ -380,21 +380,6 @@ function noteHeard(ctx: ServerContext, session: ClientSession | null | undefined
   session.lastPacketTime = Date.now();
 }
 
-/**
- * Whether a packet without this protocol's header comes from a client with this
- * key in Basic (v1) mode. Its packets have no header, but they authenticate.
- * The limit is per address, so a flood from another one hides nothing.
- */
-function isBasicPacket(
-  ctx: ServerContext,
-  packet: Buffer,
-  secretKey: string,
-  rinfo?: { address: string; port: number }
-): boolean {
-  if (rinfo && preAuthRateLimited(ctx, rinfo.address)) return false;
-  return isFromBasicPeer(packet, secretKey, keyOptions(ctx));
-}
-
 /** Route an accepted, authenticated packet to its type's handler. */
 async function dispatchByType(
   ctx: ServerContext,
@@ -457,10 +442,9 @@ export async function receivePacket(
     // Check if this is a v2 packet
     if (!packetParser.isV2Packet(packet)) {
       metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-      noteLinkEvent(
-        metrics,
-        isBasicPacket(ctx, packet, secretKey, rinfo) ? "refused-mode" : "refused-format"
-      );
+      // A client in Basic mode sends no header, but its packets authenticate.
+      const isBasic = isFromBasicPeer(metrics, packet, secretKey, keyOptions(ctx, rinfo));
+      noteLinkEvent(metrics, isBasic ? "refused-mode" : "refused-format");
       app.debug("Received non-v2 packet, ignoring");
       return;
     }
