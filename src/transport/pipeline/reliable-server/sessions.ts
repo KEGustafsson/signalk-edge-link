@@ -35,8 +35,9 @@ import {
 /** A client that gets no ACK for 30 s says hello again, so it needs its session no more. */
 const SILENT_MS = 60_000;
 
-const isSilent = ({ lastPacketTime }: ClientSession): boolean =>
-  lastPacketTime < Date.now() - SILENT_MS;
+/** When the client of a session said hello: 0 if it has not, and -1 if it is silent. */
+const helloOf = (ctx: ServerContext, { key, lastPacketTime }: ClientSession): number =>
+  lastPacketTime < Date.now() - SILENT_MS ? -1 : (ctx.runs.get(key)?.lastHello?.ts ?? 0);
 
 /**
  * The session that makes room for another one: one that is silent, else that of the
@@ -44,10 +45,8 @@ const isSilent = ({ lastPacketTime }: ClientSession): boolean =>
  * before the client that is there.
  */
 function leastNeeded(ctx: ServerContext, sessions: ClientSession[]): ClientSession {
-  const helloOf = (session: ClientSession) =>
-    isSilent(session) ? -1 : (ctx.runs.get(session.key)?.lastHello?.ts ?? 0);
   return sessions.reduce((a, b) =>
-    (helloOf(b) - helloOf(a) || b.lastPacketTime - a.lastPacketTime) < 0 ? b : a
+    (helloOf(ctx, b) - helloOf(ctx, a) || b.lastPacketTime - a.lastPacketTime) < 0 ? b : a
   );
 }
 
@@ -77,8 +76,8 @@ const MAX_SESSIONS_AT_PLACE = 2;
  * up to five minutes later.
  *
  * @param moving - the session that is to come there, if it exists already. It gives way to
- *   those of clients that are there, since its client may not be. If it is, its next
- *   packet starts a session like any other.
+ *   those of clients that have said hello, since its own may not be there. If it is, its
+ *   next packet starts a session like any other.
  */
 function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): void {
   const { app, clientSessions, MAX_SESSIONS_PER_IP } = ctx;
@@ -90,7 +89,7 @@ function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): v
   const isPlaceFull = there.length >= MAX_SESSIONS_AT_PLACE;
   if (!isPlaceFull && sessions.length < MAX_SESSIONS_PER_IP) return;
   const least = leastNeeded(ctx, isPlaceFull ? there : sessions);
-  const { key } = moving && !isSilent(least) ? moving : least;
+  const { key } = moving && helloOf(ctx, least) > 0 ? moving : least;
   removeSession(ctx, key);
   if (!isPlaceFull) {
     app.debug(

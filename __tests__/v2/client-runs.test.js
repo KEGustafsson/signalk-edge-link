@@ -500,6 +500,22 @@ describe("when the network gives an address to another boat", () => {
     expect(addresses()).toEqual([1000, 1001, 1002, 1003, 2000].map((port) => `10.0.0.1:${port}`));
   });
 
+  test("a boat keeps its session among them when its metadata comes from there first", async () => {
+    for (let run = 0; run < 5; run++) {
+      boats.borealis?.pipeline.stop();
+      await start("borealis", 1000 + run, { ...SPOT, port: 1000 + run });
+    }
+    await start("aurora", 2000, ELSEWHERE);
+    await sail("aurora", 2);
+    boats.aurora.at = { ...SPOT, port: 2000 };
+    await describePaths("aurora", ["depth"]);
+    await sail("aurora", 4);
+    expect(addresses()).toContain("10.0.0.1:2000");
+    const texts = server.app.debug.mock.calls.map(([text]) => text);
+    const isNew = (text) => /new client session: 10.0.0.2:2000/.test(text);
+    expect(texts.filter(isNew)).toHaveLength(1);
+  });
+
   test("it does not get the fleet data meant for the last boat", async () => {
     const fleet = { fleetSharing: { enabled: true } };
     server.pipeline.stop();
