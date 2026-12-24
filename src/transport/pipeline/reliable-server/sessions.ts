@@ -35,15 +35,17 @@ import {
 /** A client that gets no ACK for 30 s says hello again, so it needs its session no more. */
 const SILENT_MS = 60_000;
 
+const isSilent = ({ lastPacketTime }: ClientSession): boolean =>
+  lastPacketTime < Date.now() - SILENT_MS;
+
 /**
  * The session that makes room for another one: one that is silent, else that of the
  * client that said hello the longest ago. Recorded packets are of runs that did so
  * before the client that is there.
  */
 function leastNeeded(ctx: ServerContext, sessions: ClientSession[]): ClientSession {
-  const silentSince = Date.now() - SILENT_MS;
-  const helloOf = ({ key, lastPacketTime }: ClientSession) =>
-    lastPacketTime < silentSince ? -1 : (ctx.runs.get(key)?.lastHello?.ts ?? 0);
+  const helloOf = (session: ClientSession) =>
+    isSilent(session) ? -1 : (ctx.runs.get(session.key)?.lastHello?.ts ?? 0);
   return sessions.reduce((a, b) =>
     (helloOf(b) - helloOf(a) || b.lastPacketTime - a.lastPacketTime) < 0 ? b : a
   );
@@ -74,7 +76,9 @@ const MAX_SESSIONS_AT_PLACE = 2;
  * inside SESSION_IDLE_TTL_MS would be rejected, silently, until an old session aged out
  * up to five minutes later.
  *
- * @param moving - the session that is to come there, if it exists already
+ * @param moving - the session that is to come there, if it exists already. It gives way to
+ *   those of clients that are there, since its client may not be. If it is, its next
+ *   packet starts a session like any other.
  */
 function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): void {
   const { app, clientSessions, MAX_SESSIONS_PER_IP } = ctx;
@@ -83,11 +87,12 @@ function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): v
   );
   const there = sessions.filter((s) => isSamePlace(s, place));
   there.forEach((session) => forgetTelemetry(ctx, session));
-  if (there.length >= MAX_SESSIONS_AT_PLACE) {
-    removeSession(ctx, leastNeeded(ctx, there).key);
-  } else if (sessions.length >= MAX_SESSIONS_PER_IP) {
-    const { key } = leastNeeded(ctx, sessions);
-    removeSession(ctx, key);
+  const isPlaceFull = there.length >= MAX_SESSIONS_AT_PLACE;
+  if (!isPlaceFull && sessions.length < MAX_SESSIONS_PER_IP) return;
+  const least = leastNeeded(ctx, isPlaceFull ? there : sessions);
+  const { key } = moving && !isSilent(least) ? moving : least;
+  removeSession(ctx, key);
+  if (!isPlaceFull) {
     app.debug(
       `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${place.address}: evicted session ${key}`
     );
@@ -190,7 +195,12 @@ export function moveSession(
   // Somebody else can have sent a packet of the client from there.
   const { fleet } = session;
   if (fleet) {
-    Object.assign(fleet, { confirmed: false, confirmFrom: fleet.nextSeq, awaiting: undefined });
+    Object.assign(fleet, {
+      confirmed: false,
+      confirmFrom: fleet.nextSeq,
+      unconfirmedSentAt: 0,
+      awaiting: undefined
+    });
   }
 }
 

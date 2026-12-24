@@ -637,13 +637,22 @@ describe("H3 anti-replay", () => {
 
     test("have no more sessions at an address that they move to than others", async () => {
       const ctx = makeCtx(makeApp());
-      for (let run = 1; run <= 4; run++) {
+      /** Let a run move to there. Returns those that have a session then. */
+      const move = async (run) => {
         await receivePacket(ctx, hello(run), SECRET, place(run));
         runsAt(ctx, place(run))[0].visit = { ...client, since: performance.now() - 2000 };
         followClients(ctx);
-      }
-      const epochs = [...ctx.clientSessions.keys()].map((key) => ctx.runs.get(key).epoch);
-      expect(epochs).toEqual([1003, 1004]);
+        return [...ctx.clientSessions.keys()].map((key) => ctx.runs.get(key).epoch);
+      };
+      await move(1);
+      expect(await move(2)).toEqual([1001, 1002]);
+      // They can be there, and the client that moves can be elsewhere.
+      expect(await move(3)).toEqual([1001, 1002]);
+      expect(epochAt(ctx, client)).toBe(1003);
+      ctx.clientSessions.forEach((session) => {
+        session.lastPacketTime -= 61_000;
+      });
+      expect(await move(4)).toEqual([1002, 1004]);
     });
 
     test("are tried for a bound packet, but only a few", async () => {
@@ -759,14 +768,29 @@ describe("H3 anti-replay", () => {
       await receivePacket(ctx, await dataPacket(seq, seq), SECRET, client);
     }
     const [{ sequenceTracker }] = ctx.clientSessions.values();
-    while (sequenceTracker.expectedSeq !== 102) {
-      await new Promise((resolve) => setTimeout(resolve, 1));
+    // It gives up the lost one.
+    for (let ms = 0; ms < 1000 && sequenceTracker.expectedSeq !== 102; ms += 5) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
     }
+    expect(sequenceTracker.expectedSeq).toBe(102);
     // From before the lost one.
     await receivePacket(ctx, helloPacket(1000, 100, { at: 6000 }), SECRET, client);
     expect(sequenceTracker.expectedSeq).toBe(100);
     await receivePacket(ctx, await dataPacket(102, 102), SECRET, client);
     expect(sequenceTracker.getMissingSequences()).toEqual([100]);
+  });
+
+  test("a HELLO that its data has overtaken takes nothing from what the data refers to", async () => {
+    const ctx = makeCtx(makeApp());
+    await receivePacket(ctx, helloPacket(1000, 99, { at: 5000 }), SECRET, client);
+    for (const seq of [99, 100]) {
+      await receivePacket(ctx, await dataPacket(seq, seq), SECRET, client);
+    }
+    const [session] = ctx.clientSessions.values();
+    const known = { cache: new Map() };
+    session.valueDedupState = known;
+    await receivePacket(ctx, helloPacket(1000, 100, { at: 6000 }), SECRET, client);
+    expect(session.valueDedupState).toBe(known);
   });
 
   test("rejects a replay from a rotated source port while the session is live", async () => {

@@ -55,8 +55,9 @@ export async function retransmit(
     refillTokens(fleetSession, Date.now());
     const entry = fleetSession.retransmitQueue.get(sequence);
     // An ACK handled while an earlier send of this batch was awaited may
-    // report this packet received since the batch was chosen.
-    if (!entry || selectivelyAcked(fleetSession, sequence)) {
+    // report this packet received since the batch was chosen, or the client's
+    // address have changed.
+    if (!entry || !canRepeat(fleetSession, sequence)) {
       continue;
     }
     if (!budgetCovers(fleetSession, entry.packet.length)) {
@@ -114,6 +115,16 @@ function selectivelyAcked(fleetSession: FleetSessionState, seq: number): boolean
   return offset < 32 && ((sack.bits >>> offset) & 1) === 1;
 }
 
+/**
+ * Whether a packet can go to the client again. If the client has not confirmed its
+ * address, only what was sent there can.
+ */
+function canRepeat(fleetSession: FleetSessionState, seq: number): boolean {
+  const { confirmed, confirmFrom } = fleetSession;
+  const isForHere = confirmed || confirmFrom === null || serialAtOrAfter(seq, confirmFrom);
+  return isForHere && !selectivelyAcked(fleetSession, seq);
+}
+
 /** Timed-out packets retransmitted per session per tick, oldest first. */
 const STALE_RETRANSMITS_PER_TICK = 16;
 
@@ -128,8 +139,9 @@ export async function retransmitStale(
     return;
   }
   const queue = fleetSession.retransmitQueue;
-  // Filter before taking the 16 oldest: packets the client reported received
-  // would otherwise fill the window and hide a later gap behind them.
+  // Filter before taking the 16 oldest: packets the client reported received,
+  // or that wait for it to confirm its address, would otherwise fill the window
+  // and hide a later gap behind them.
   const stale = queue
     .getOldestSequences(queue.getSize())
     .filter((seq) => {
@@ -137,7 +149,7 @@ export async function retransmitStale(
       return (
         !!entry &&
         now - entry.timestamp >= FLEET_RETRANSMIT_AFTER_MS &&
-        !selectivelyAcked(fleetSession, seq)
+        canRepeat(fleetSession, seq)
       );
     })
     .slice(0, STALE_RETRANSMITS_PER_TICK);

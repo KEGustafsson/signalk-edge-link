@@ -418,6 +418,119 @@ describe("fleet return routability", () => {
     expect(session.fleet.confirmed).toBe(isProof);
   });
 
+  test("a late report from the old address keeps the client there", () => {
+    const { ctx, session } = makeServer();
+    const run = ctx.runs.get(session.key);
+    session.fleet.nextSeq = 5;
+    session.fleet.awaiting = { sequence: 4, since: performance.now() - 2500 };
+    run.visit = { address: "10.0.0.2", port: 2, since: performance.now() - 1900 };
+    const ack = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, 4);
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { epoch: 0 }), { ...session });
+    expect(run.visit).toBe(undefined);
+  });
+
+  describe("after a change of address, what was in flight before", () => {
+    const to = { address: "10.0.0.2", port: 2 };
+    let ctx;
+    let session;
+    let packets;
+    const move = () => {
+      ctx.runs.get(session.key).visit = { ...to, since: performance.now() - 2000 };
+      followClients(ctx);
+    };
+    /** The sequences of the FLEET_DATA that was sent since the last call. */
+    const sent = () =>
+      packets
+        .splice(0)
+        .map((packet) => ctx.packetParser.parseHeader(packet, { epoch: 0 }))
+        .filter(({ type }) => type === PacketType.FLEET_DATA)
+        .map(({ sequence }) => sequence);
+    /** What goes out in a second in which so many values change. */
+    const tick = async (values = 0) => {
+      enqueueValues(ctx, values, now);
+      session.lastPacketTime = now;
+      await fleetTick(ctx);
+      now += 1000;
+      return sent();
+    };
+    const nak = (...sequences) => {
+      const packet = ctx.packetBuilder.buildFleetNakPacket(session.fleet.stream, sequences);
+      return handleFleetNak(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), to);
+    };
+
+    beforeEach(async () => {
+      ({ ctx, session, packets } = makeServer({ scope: "all" }));
+      for (let i = 0; i < 4; i++) {
+        await tick(1);
+      }
+      now += 5000;
+    });
+
+    test("is sent again without anything else while the address stays the same", async () => {
+      expect(await tick()).toEqual([0, 1, 2, 3]);
+      expect(session.fleet.nextSeq).toBe(4);
+    });
+
+    test("waits until the client has got a new packet there", async () => {
+      // Not after the time since the one that confirmed the last address.
+      session.fleet.unconfirmedSentAt = now;
+      move();
+      expect(await tick(1)).toEqual([4]);
+      expect(await tick(1)).toEqual([]);
+      expect(await tick(1)).toEqual([4]);
+      await nak(0, 1, 2, 3);
+      expect(sent()).toEqual([0, 1, 2, 3]);
+    });
+
+    test("does not keep the new packet from being sent again, however many wait", async () => {
+      session.fleet.bytesPerSec = 1_000_000;
+      now += 1000;
+      expect((await tick(1000)).length).toBeGreaterThan(20);
+      now += 5000;
+      move();
+      const first = session.fleet.nextSeq;
+      expect(await tick(1)).toEqual([first]);
+      now += 1000;
+      expect(await tick()).toEqual([first]);
+    });
+
+    test("waits as well when there is nothing new: then an empty one goes there", async () => {
+      move();
+      const { socketUdp } = ctx.state;
+      const send = jest.spyOn(socketUdp, "send");
+      const each = [];
+      for (let i = 0; i < 6; i++) {
+        each.push(await tick());
+      }
+      expect(each).toEqual([[4], [], [4], [], [4], []]);
+      expect(await decodeAll([send.mock.calls[0][0]])).toEqual([]);
+      await nak(2, 3);
+      expect(sent()).toEqual([2, 3]);
+      expect(await tick()).toEqual([0, 1, 4]);
+    });
+
+    test("is not drawn there by a copy of an earlier FLEET_NAK", async () => {
+      move();
+      await nak(0, 1, 2);
+      expect(sent()).toEqual([]);
+    });
+
+    test("waits also when it is just being sent again", async () => {
+      const { socketUdp } = ctx.state;
+      const { send } = socketUdp;
+      const targets = [];
+      socketUdp.send = (packet, port, address, done) => {
+        targets.push(address);
+        if (targets.length === 2) {
+          move();
+        }
+        send(packet, port, address, done);
+      };
+      expect(await tick()).toEqual([0, 1, 4]);
+      expect(targets).toEqual(["10.0.0.1", "10.0.0.1", "10.0.0.2"]);
+    });
+  });
+
   test("the server waits for a report of what it has sent, first or again", async () => {
     const { ctx, session } = makeServer({ scope: "all" });
     const mono = jest.spyOn(performance, "now").mockReturnValue(5000);
@@ -445,6 +558,12 @@ describe("fleet return routability", () => {
     report((first - 2) >>> 0, { received: 1 << 1 });
     expect(session.fleet.awaiting).toBe(undefined);
     mono.mockRestore();
+  });
+
+  test("a session that is not confirmed gets nothing when there is nothing for it", async () => {
+    const { ctx, packets } = makeServer({ scope: "all" }, { confirmed: false });
+    await fleetTick(ctx);
+    expect(fleetDataSent(packets).sends).toBe(0);
   });
 
   test("an ACK for another stream does not confirm the session", () => {

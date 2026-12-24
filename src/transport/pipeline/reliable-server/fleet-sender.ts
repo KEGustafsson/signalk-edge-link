@@ -228,12 +228,20 @@ async function sendChunk(
   return true;
 }
 
-/** An unconfirmed stream waits while a packet is in flight or one went out recently. */
-function unconfirmedHeld(fleetSession: FleetSessionState): boolean {
+/** An unconfirmed stream waits after each packet, longer than that is sent again. */
+function unconfirmedHeld({ unconfirmedSentAt }: FleetSessionState): boolean {
+  return Date.now() - unconfirmedSentAt < FLEET_KEEPALIVE_MS;
+}
+
+/**
+ * Whether there is anything to send: values, or else a packet without any if there are
+ * some that wait for the client to report one from its new address.
+ */
+function isFlushDue(fleetSession: FleetSessionState): boolean {
+  const { confirmed, pending, retransmitQueue } = fleetSession;
   return (
-    fleetSession.retransmitQueue.getSize() > 0 ||
-    (fleetSession.unconfirmedSentAt !== 0 &&
-      Date.now() - fleetSession.unconfirmedSentAt < FLEET_KEEPALIVE_MS)
+    pending.size > 0 ||
+    (!confirmed && retransmitQueue.getSize() > 0 && !unconfirmedHeld(fleetSession))
   );
 }
 
@@ -265,15 +273,18 @@ async function transmitFleetData(
 /** Send as much of one session's pending values as its byte budget allows. */
 async function flushSession(ctx: ServerContext, session: ClientSession): Promise<void> {
   const fleetSession = session.fleet;
-  if (!fleetSession || fleetSession.flushing || fleetSession.pending.size === 0) {
+  if (!fleetSession || fleetSession.flushing || !ctx.state.options) {
     return;
   }
-  if (!ctx.state.options) {
+  if (!isFlushDue(fleetSession)) {
     return;
   }
   fleetSession.flushing = true;
   try {
     refillTokens(fleetSession, Date.now());
+    if (fleetSession.pending.size === 0) {
+      await sendChunk(ctx, session, fleetSession, []);
+    }
     while (fleetSession.pending.size > 0) {
       if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
         // Nothing can go out yet; do not encode values only to put them back.

@@ -112,9 +112,9 @@ export function runOfData(ctx: ServerContext, place: Place, sequence: number): C
       );
     // The contents of the last packets are known: this is not the one that had it.
     const taken = runs.find((run) => ctx.recent.data.hasLabel(labelOf(run, sequence)));
-    // Another client can have these sequences too, and a new address.
-    const other = taken && !here.includes(taken) ? goesOn(runs) : undefined;
-    return goesOn(here) ?? other ?? taken ?? null;
+    if (!taken || here.includes(taken)) return goesOn(here) ?? taken ?? null;
+    // From elsewhere, it is of another client that has these sequences too.
+    return goesOn(here) ?? goesOn(runs) ?? unnamedRunAt(ctx, place);
   }
   const distanceOf = (run: ClientRun) => fromRun(run, sequence);
   const named = runs.filter(isNamed);

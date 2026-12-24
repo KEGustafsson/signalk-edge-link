@@ -287,11 +287,13 @@ export const isCurrent = (ctx: ServerContext, session: ClientSession): boolean =
 export const currentSessions = (ctx: ServerContext): ClientSession[] =>
   [...ctx.clientSessions.values()].filter((session) => isCurrent(ctx, session));
 
-/** Whether the client of one run said hello later than that of another one. */
+/**
+ * The times of the HELLOs tell, also for different clients. But the clock of a client can
+ * be set back when it restarts. Its epoch only goes up.
+ */
 function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
   const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
   const [vessel, otherVessel] = [run, other].map(({ identity }) => identity?.sender?.vessel);
-  // A client's clock can be set back when it restarts, but its epoch only goes up.
   return vessel && vessel.context === otherVessel?.context ? helloNewer(a, b) : a.ts > b.ts;
 }
 

@@ -951,6 +951,16 @@ describe("the fleet", () => {
     expect(dataTo(boats.aurora.at).length).toBeGreaterThan(0);
   });
 
+  test("brings what got lost while the port changed, also if nothing new follows", async () => {
+    boats.aurora.at = null;
+    await sail("borealis", 3);
+    boats.aurora.at = { ...SPOT, port: 1001 };
+    await sail("aurora", 1);
+    await pass(5);
+    expect(received("borealis", boats.aurora).pop()).toBe("borealis-4");
+    afterOneHello();
+  });
+
   test("goes on at a boat's new port while copies come from the old one", async () => {
     boats.aurora.at = { ...SPOT, port: 1001 };
     const isThere = [];
@@ -1260,8 +1270,12 @@ describe("a boat", () => {
     await sail("aurora", 30);
     leave("aurora");
     await start("aurora", 2000, SPOT, { initialSequence: 1010 });
+    // The first one gets lost, so the next one is not the one that is expected.
+    boats.aurora.at = null;
+    await sendValue("aurora");
+    boats.aurora.at = SPOT;
     await sail("aurora", 30);
-    expect(received("aurora")).toHaveLength(60);
+    expect(received("aurora")).toHaveLength(61);
   });
 
   test.each([
@@ -1318,6 +1332,19 @@ describe("a boat", () => {
       await sail("aurora", 3);
       expect(received("aurora")).toHaveLength(9);
       expect(addresses()).toEqual(["10.0.0.2:2000"]);
+    });
+
+    test("counts for no other boat that had these numbers", async () => {
+      startServer();
+      await start("borealis", 5000, ELSEWHERE, { initialSequence: 6000 });
+      await sail("borealis", 3);
+      await start("aurora", 2000, SPOT, { initialSequence: 1000 });
+      const place = { ...SPOT, port: 1001 };
+      await beAway(20, 5000, place);
+      await sail("aurora", 3);
+      expect(received("aurora")).toHaveLength(3);
+      expect(expectedFrom(place)).toBe(nextOf("aurora"));
+      expect(expectedFrom(ELSEWHERE)).toBe(nextOf("borealis"));
     });
 
     test("goes on after its HELLO if another boat had these numbers", async () => {
