@@ -13,12 +13,16 @@
 import { BondingManager } from "../../bonding";
 import {
   HELLO_REFRESH_INTERVAL_MS,
+  HELLO_AFTER_SILENCE_MS,
+  HELLO_REPEAT_MS,
   HELLO_REHANDSHAKE_ACK_IDLE_MS,
   HELLO_RETRY_BASE_MS,
   HELLO_RETRY_MAX_MS
 } from "../../../foundation/constants";
 import { udpSendAsync as _udpSendAsyncShared } from "../../udp-socket-manager";
 import type * as dgram from "dgram";
+import { resolveSelfContext } from "../../../codec/metadata/collect";
+import { encodeSenderIdentity } from "../../../codec/sender-identity";
 import type { ClientContext } from "./context";
 import { handleControlPacket } from "./control-packets";
 import { fleetHelloFields } from "./fleet";
@@ -137,6 +141,19 @@ function pathDictionaryHelloField(ctx: ClientContext): { pathDictionary?: string
   return ctx.state.options?.usePathDictionary ? { pathDictionary: PATH_DICTIONARY_ID } : {};
 }
 
+/** HELLO `vessel` field: which boat this is, once Signal K knows. */
+function vesselHelloField({ app, state }: ClientContext): { vessel?: string } {
+  const { secretKey, stretchAsciiKey } = state.options ?? {};
+  if (!secretKey) return {};
+  const vessel = encodeSenderIdentity(
+    resolveSelfContext(app),
+    app.getSelfPath?.("name"),
+    secretKey,
+    { stretchAsciiKey: !!stretchAsciiKey }
+  );
+  return vessel === null ? {} : { vessel };
+}
+
 /**
  * Send a HELLO packet to identify this client to the server. Callers MUST
  * invoke this once after socket creation and again after every socket
@@ -169,6 +186,7 @@ export async function sendHello(
       instanceId: state.instanceId || "",
       epoch: connectionEpoch,
       ...pathDictionaryHelloField(ctx),
+      ...vesselHelloField(ctx),
       ...fleetHelloFields(ctx),
       ...resyncHelloField(ctx)
     });
@@ -246,6 +264,40 @@ export function maybeRehandshake(ctx: ClientContext): void {
   void sendHello(ctx, options.udpAddress, options.udpPort);
 }
 
+/**
+ * Introduce this client once more when the server answers after a silence.
+ *
+ * An outage or a change of network can leave the server with a new session that
+ * DATA created. It acknowledges that DATA, which ends the HELLO retries, while
+ * no HELLO got through: the server would not know who sends, and drop the
+ * telemetry, until the next periodic HELLO.
+ *
+ * @param waitedMs - ackWaitMs before the ACK that just arrived
+ */
+export function greetAfterSilence(ctx: ClientContext, waitedMs: number): void {
+  const { state, mut } = ctx;
+  if (state.stopped || mut.pipelineStopped || ctx.protocolVersion < 3) return;
+  if (waitedMs < HELLO_AFTER_SILENCE_MS) return;
+  // An ACK that was not accepted did not end the wait.
+  if (ackWaitMs(ctx) >= waitedMs || !state.options?.udpAddress) return;
+  ctx.app.debug(`v3 server answers after ${Math.round(waitedMs)}ms — sending HELLO again`);
+  void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
+  // The next ACK ends its retries as well, whether it arrived or not.
+  stopHelloRepeat(ctx);
+  mut.helloRepeatTimer = setTimeout(() => {
+    mut.helloRepeatTimer = null;
+    if (state.stopped || mut.pipelineStopped || !state.options?.udpAddress) return;
+    void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
+  }, HELLO_REPEAT_MS);
+  mut.helloRepeatTimer.unref?.();
+}
+
+/** Cancel the repeat of a HELLO sent after a silence. */
+export function stopHelloRepeat({ mut }: ClientContext): void {
+  if (mut.helloRepeatTimer) clearTimeout(mut.helloRepeatTimer);
+  mut.helloRepeatTimer = null;
+}
+
 function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: number): void {
   const { app, state, packetBuilder, protocolVersion, connectionEpoch, mut } = ctx;
   // This pipeline's own flag as well as `state.stopped`: a HELLO still in
@@ -271,6 +323,7 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
           instanceId: state.instanceId || "",
           epoch: connectionEpoch,
           ...pathDictionaryHelloField(ctx),
+          ...vesselHelloField(ctx),
           ...fleetHelloFields(ctx),
           ...resyncHelloField(ctx)
         });

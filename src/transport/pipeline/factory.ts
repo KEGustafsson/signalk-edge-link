@@ -38,7 +38,7 @@ export function createPipeline(
   | ServerPipelineApi
   | {
       packCrypt(delta: unknown, secretKey: string, address: string, port: number): Promise<void>;
-      unpackDecrypt(msg: Buffer, secretKey: string): Promise<void>;
+      unpackDecrypt(msg: Buffer, secretKey: string, from?: { address: string }): void;
     } {
   if (version === 2 || version === 3) {
     if (mode === "client") {

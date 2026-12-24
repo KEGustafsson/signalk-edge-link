@@ -14,6 +14,9 @@ jest.mock("../../../../src/webapp/utils/apiFetch", () => ({
 
 const { apiFetch } = require("../../../../src/webapp/utils/apiFetch");
 
+const answer = { success: true, applied: true };
+const SAVED = { status: 200, ok: true, clone: () => ({ json: () => Promise.resolve(answer) }) };
+
 const baseConfig: SubscriptionConfig = {
   context: "vessels.self",
   subscribe: [{ path: "navigation.position" }]
@@ -41,7 +44,7 @@ describe("SubscriptionCard", () => {
   });
 
   test("save posts config and notifies success", async () => {
-    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+    (apiFetch as jest.Mock).mockResolvedValue(SAVED);
     const onSaved = jest.fn();
     const onNotify = jest.fn();
     render(
@@ -76,7 +79,7 @@ describe("SubscriptionCard", () => {
   });
 
   test("Save inside the JSON debounce window posts the edited JSON", async () => {
-    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+    (apiFetch as jest.Mock).mockResolvedValue(SAVED);
     const onSaved = jest.fn();
     render(
       <SubscriptionCard
@@ -170,7 +173,7 @@ describe("SubscriptionCard", () => {
   });
 
   test('an explicit "meta.enabled": false still saves without metadata', async () => {
-    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+    (apiFetch as jest.Mock).mockResolvedValue(SAVED);
     const onSaved = jest.fn();
     render(
       <SubscriptionCard connId="c1" config={baseConfig} onNotify={() => {}} onSaved={onSaved} />
@@ -185,7 +188,7 @@ describe("SubscriptionCard", () => {
   });
 
   test("omitted metadata fields still take their defaults", async () => {
-    (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+    (apiFetch as jest.Mock).mockResolvedValue(SAVED);
     const onSaved = jest.fn();
     render(
       <SubscriptionCard connId="c1" config={baseConfig} onNotify={() => {}} onSaved={onSaved} />
@@ -210,7 +213,7 @@ describe("SubscriptionCard", () => {
   test("JSON that changes no field does not swallow the next form edit", async () => {
     jest.useFakeTimers();
     try {
-      (apiFetch as jest.Mock).mockResolvedValue({ status: 200, ok: true });
+      (apiFetch as jest.Mock).mockResolvedValue(SAVED);
       const onSaved = jest.fn();
       render(
         <SubscriptionCard connId="c1" config={baseConfig} onNotify={() => {}} onSaved={onSaved} />

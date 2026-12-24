@@ -6,8 +6,15 @@
  * @module routes/handler-utils
  */
 
-import { loadConfigFileSafe } from "../foundation/config-io";
-import type { RouteHandler, RouteRequest, RouteResponse } from "./types";
+import { createHash } from "crypto";
+import { loadConfigFileSafe, type ConfigFileResult } from "../foundation/config-io";
+import type {
+  InstanceBundle,
+  RouteContext,
+  RouteHandler,
+  RouteRequest,
+  RouteResponse
+} from "./types";
 
 /**
  * Read a runtime config file for a GET route: `{}` when it does not exist yet,
@@ -15,7 +22,10 @@ import type { RouteHandler, RouteRequest, RouteResponse } from "./types";
  * reported instead of being served as an empty config.
  */
 export async function readRuntimeConfigFile(filePath: string): Promise<unknown> {
-  const result = await loadConfigFileSafe(filePath);
+  return contentOf(await loadConfigFileSafe(filePath));
+}
+
+function contentOf(result: ConfigFileResult): unknown {
   if (result.status === "ok") {
     return result.data ?? {};
   }
@@ -26,21 +36,110 @@ export async function readRuntimeConfigFile(filePath: string): Promise<unknown> 
 }
 
 /**
+ * The version of a runtime file, as an HTTP entity tag. It covers the path: the
+ * file of another connection can hold the same.
+ */
+export function fileTag(filePath: string, content: unknown): string {
+  const hash = createHash("sha256")
+    .update(JSON.stringify([filePath, content]))
+    .digest("base64url");
+  return `"${hash.slice(0, 22)}"`;
+}
+
+/**
+ * The last write of each file, so that a write checks what the one before it
+ * stored, and does not replace it before the connection has loaded it.
+ */
+const pendingWrites = new Map<string, Promise<unknown>>();
+
+type WriteProblem = "failed" | "changed" | "gone";
+
+interface RuntimeFile {
+  name: string;
+  path: string;
+  bundle: InstanceBundle;
+  /** Get the connection that has its place now. */
+  lookUp: () => InstanceBundle | null;
+}
+
+/** The version that a runtime file holds, or null if it is no JSON. */
+async function storedTag(filePath: string): Promise<string | null> {
+  const result = await loadConfigFileSafe(filePath);
+  return result.status === "parse_error" ? null : fileTag(filePath, contentOf(result));
+}
+
+/**
+ * Store a runtime file for a POST route and apply it to the running connection.
+ *
+ * With an `If-Match` header the file must still hold the version the caller
+ * read, unless it is broken. Without it the caller replaces whatever is there.
+ */
+export async function writeRuntimeConfigFile(
+  { saveConfigFile }: RouteContext,
+  { name, path: filePath, bundle, lookUp }: RuntimeFile,
+  req: RouteRequest
+): Promise<{ applied: boolean } | { problem: WriteProblem }> {
+  const write = async (): Promise<{ applied: boolean } | { problem: WriteProblem }> => {
+    const expected = req.headers?.["if-match"];
+    if (typeof expected === "string") {
+      const current = await storedTag(filePath);
+      // A compressing proxy marks the tag as weak.
+      if (current !== null && expected.replace(/^W\//, "") !== current) {
+        return { problem: "changed" };
+      }
+    }
+    // While this waited for the write before it, the connection can have been restarted,
+    // also with other settings. Then it has another state. The bundle is new each time.
+    if (lookUp()?.state !== bundle.state) return { problem: "gone" };
+    if (!(await saveConfigFile(filePath, req.body))) return { problem: "failed" };
+    return { applied: await applySavedRuntimeFile(bundle, name, req.body) };
+  };
+  const previous = pendingWrites.get(filePath) ?? Promise.resolve();
+  const current = previous.then(write, write);
+  pendingWrites.set(filePath, current);
+  try {
+    return await current;
+  } finally {
+    if (pendingWrites.get(filePath) === current) pendingWrites.delete(filePath);
+  }
+}
+
+/** Answer a runtime file write that did not happen. */
+export function sendWriteProblem(res: RouteResponse, problem: WriteProblem): void {
+  if (problem === "changed") {
+    res.status(412).json({
+      error:
+        "This file was changed after you opened it. Reload the page to see what it holds now, then make your change again."
+    });
+    return;
+  }
+  if (problem === "gone") {
+    res.status(409).json({
+      error:
+        "The connection was stopped or restarted before this could be saved. Reload the page, then make your change again."
+    });
+    return;
+  }
+  res.status(500).json({ error: "Failed to save configuration file" });
+}
+
+/**
  * Apply a just-saved runtime file to the running connection instead of waiting
  * for the file watcher, which can lag after an atomic rename. Returns false
- * when the connection did not confirm the file was applied (load failed,
- * subscription waiting for a retry, connection not running); the file stays
- * saved either way.
+ * when the connection did not confirm that it uses this content (load failed,
+ * subscription waiting for a retry, connection not running, or it has read what
+ * somebody else wrote meanwhile); the file stays saved either way.
  */
-export async function applySavedRuntimeFile(
-  bundle: { reloadRuntimeFile?: (filename: string) => Promise<boolean> },
-  filename: string
+async function applySavedRuntimeFile(
+  bundle: InstanceBundle,
+  filename: string,
+  content: unknown
 ): Promise<boolean> {
   if (typeof bundle.reloadRuntimeFile !== "function") {
     return false;
   }
   try {
-    return await bundle.reloadRuntimeFile(filename);
+    return await bundle.reloadRuntimeFile(filename, content);
   } catch {
     return false;
   }

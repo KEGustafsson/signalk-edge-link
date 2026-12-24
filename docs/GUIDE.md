@@ -127,7 +127,7 @@ Sending server (vessel):
 
 The default `protocolVersion` is `1` (Basic). Set `3` (Advanced) explicitly.
 
-3. **Check:** open `http://<signalk-host>:3000/plugins/signalk-edge-link/` on both servers. The client's **Deltas Sent** and the server's **Deltas Received** should rise, and encryption errors should stay at `0`. From the command line:
+3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**, or **Waiting** while the boat has no data to send. Otherwise the page says why and what to do. From the command line:
 
 ```bash
 curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://vessel:3000/plugins/signalk-edge-link/metrics \
@@ -276,7 +276,7 @@ One Signal K server runs a server connection for the incoming hop and a client c
 - A relay may run more than one client connection, for example to a primary and a backup shore server.
 - When a connection has an instance ID, its Signal K paths are `networking.edgeLink.<instanceId>.*`, which keeps the two connections apart.
 
-**Check:** the relay's dashboard has two tabs. The server tab describes hop 1, with RTT and jitter reported by the vessel's client; the client tab describes hop 2, measured locally. `N/A` on one tab points at that hop. Both ends of a hop must run 4.0.0 or later before it reports RTT and jitter. Symptom table: [troubleshooting.md](troubleshooting.md); dashboard reading: [web-ui.md](web-ui.md).
+**Check:** the relay's dashboard lists two connections. The server describes hop 1, with RTT and jitter reported by the vessel's client; the client describes hop 2, measured locally. A connection that is not working points at its hop. Both ends of a hop must run 4.0.0 or later before it reports RTT and jitter. Symptom table: [troubleshooting.md](troubleshooting.md); dashboard reading: [web-ui.md](web-ui.md).
 
 ## 13. Topology: Fleet Sharing
 
@@ -336,10 +336,10 @@ Security model, limits and hardening: [security.md](security.md).
 
 ## 15. Dashboard and Status
 
-- **Dashboard:** `http://<signalk-host>:3000/plugins/signalk-edge-link/` has one tab per connection with traffic, network quality, monitoring and alerts, and runtime controls (delta timer, subscriptions, manual failover). Card-by-card description: [web-ui.md](web-ui.md).
+- **Dashboard:** `http://<signalk-host>:3000/signalk-edge-link/` says for each connection whether it works and what to do if it does not, and holds what a client sends, manual failover and every counter. Description: [web-ui.md](web-ui.md).
 - **`N/A`** on RTT, jitter or link quality means the link has not been measured yet, not a zero. A client measures from its first timed ACK; a server shows what its clients report.
 - **`GET /status`** summarizes all instances: `healthy`, `status`, `lastError`, `errorCounts`, `recentErrors`.
-- **`GET /connections`** lists connections with their `id`; `GET /connections/:id/metrics` returns one connection's metrics.
+- **`GET /connections`** lists connections with their `id` and diagnosis; `GET /connections/:id/metrics` returns one connection's metrics.
 
 All endpoints: [api-reference.md](api-reference.md). The rate limit is 120 requests per minute per IP.
 

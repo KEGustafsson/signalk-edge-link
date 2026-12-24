@@ -24,7 +24,7 @@ const FIRST_SEQ = 100;
 const PRIMARY = { address: "10.0.0.5", port: 33100 };
 const BACKUP = { address: "10.0.0.6", port: 33200 };
 
-function makePair(options = {}) {
+function makePair(options = {}, overrides = {}) {
   const wire = [];
   const shared = {
     secretKey,
@@ -48,7 +48,8 @@ function makePair(options = {}) {
     deltaTimerTime: 1000,
     avgBytesPerDelta: 100,
     maxDeltasPerBatch: 10,
-    stopped: false
+    stopped: false,
+    ...overrides
   };
   const clientApp = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
   const client = createPipelineV2Client(clientApp, clientState, createMetrics());
@@ -129,8 +130,15 @@ describe("HELLO resync after a bonding link switch", () => {
     jest.useRealTimers();
   });
 
-  test("the primary session does not NAK packets delivered on the backup", async () => {
-    pair = makePair();
+  test.each([
+    ["", 0],
+    [", also after a restart with the clock set back", 60 * 60 * 1000]
+  ])("the primary session does not NAK packets delivered on the backup%s", async (_, back) => {
+    pair = makePair({}, { connectionEpoch: 2 });
+    const earlier = new PacketBuilder({ protocolVersion: 3, secretKey, initialSequence: 1 });
+    const packet = earlier.buildHelloPacket({ instanceId: "client-resync", epoch: 1 });
+    await pair.server.receivePacket(packet, secretKey, PRIMARY);
+    jest.setSystemTime(Date.now() - back);
     await pair.client.sendHello(SERVER.address, SERVER.port);
     await deliverAll(pair, PRIMARY);
     await send(pair, 1);
@@ -313,7 +321,10 @@ describe("HELLO resync after a bonding link switch", () => {
     expect(sentTo(pair, PRIMARY, PacketType.FULL_STATUS_REQUEST)).toHaveLength(2);
   });
 
-  test("a copied resync HELLO does not reset the session again", async () => {
+  test.each([
+    ["", 0],
+    [", also after many other clients at its address", 20]
+  ])("a copied resync HELLO does not reset the session again%s", async (_, others) => {
     pair = makePair();
     await pair.client.sendHello(SERVER.address, SERVER.port);
     await deliverAll(pair, PRIMARY);
@@ -329,6 +340,12 @@ describe("HELLO resync after a bonding link switch", () => {
     pair.wire.shift();
     await deliverAll(pair, PRIMARY);
 
+    for (let i = 0; i < others; i++) {
+      const name = `other-${i}`;
+      const other = new PacketBuilder({ protocolVersion: 3, secretKey });
+      const packet = other.buildHelloPacket({ clientId: name, instanceId: name, epoch: 1 });
+      await pair.server.receivePacket(packet, secretKey, PRIMARY);
+    }
     // A copy of the earlier resync HELLO must not wipe that gap.
     await pair.server.receivePacket(resyncHello, secretKey, PRIMARY);
     for (let round = 0; round < 10; round++) {

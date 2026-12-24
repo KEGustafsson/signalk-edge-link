@@ -2,7 +2,14 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { ConfigLoadState, SubscriptionConfig } from "../../types";
 import { configPath } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked } from "./shared";
+import {
+  Card,
+  ConfigLoadNotice,
+  saveBlocked,
+  isApplied,
+  useUnconfirmedSave,
+  versionHeader
+} from "./shared";
 
 const DEBOUNCE_MS = 300;
 
@@ -10,7 +17,9 @@ interface Props {
   connId: string;
   config: SubscriptionConfig | null;
   onNotify: (msg: string, type: string) => void;
-  onSaved: (cfg: SubscriptionConfig) => void;
+  onSaved: (cfg: SubscriptionConfig, version: string | null) => void;
+  /** Entity tag of `config`; see {@link versionHeader}. */
+  version?: string | null;
   /** Omitted when the caller does not track loading (Save is then always enabled). */
   loadState?: ConfigLoadState;
   onRetryLoad?: () => void;
@@ -152,6 +161,7 @@ export function SubscriptionCard({
   config,
   onNotify,
   onSaved,
+  version,
   loadState,
   onRetryLoad
 }: Props) {
@@ -171,6 +181,7 @@ export function SubscriptionCard({
   const editingJsonRef = useRef(false);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const { request, authMessage } = useApi();
+  const [unconfirmedNotice, setUnconfirmed] = useUnconfirmedSave();
 
   useEffect(() => {
     return () => {
@@ -338,13 +349,15 @@ export function SubscriptionCard({
 
       const res = await request(configPath(connId, "subscription.json"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...versionHeader(version) },
         body: JSON.stringify(cfg)
       });
 
       if (res.ok) {
-        onSaved(cfg);
-        onNotify("Subscription configuration saved successfully!", "success");
+        const applied = await isApplied(res);
+        onSaved(cfg, res.headers?.get("ETag") ?? null);
+        setUnconfirmed(!applied);
+        if (applied) onNotify("Subscription configuration saved successfully!", "success");
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit
         // and a validation rejection are different problems with different
@@ -498,6 +511,7 @@ export function SubscriptionCard({
         <small className="help-text">Advanced: Edit the raw JSON configuration</small>
       </div>
 
+      {unconfirmedNotice}
       <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Subscription
       </button>

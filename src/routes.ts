@@ -8,7 +8,8 @@ import { parseFlag } from "./shared/flag";
 import {
   RATE_LIMIT_WINDOW,
   RATE_LIMIT_MAX_REQUESTS,
-  RATE_LIMIT_MAX_KEYS
+  RATE_LIMIT_MAX_KEYS,
+  REMOTE_TELEMETRY_TTL_MS
 } from "./foundation/constants";
 import {
   loadConfigFile as loadConfigFileShared,
@@ -32,6 +33,7 @@ import type {
   Router,
   ManagementAuthSnapshot
 } from "./routes/types";
+import { buildLinkHealth, listLinkPeers } from "./routes/link-health";
 
 type ManagementAuthDecision = "allowed" | "denied";
 type ManagementAuthReason =
@@ -167,7 +169,6 @@ const ALLOWED_MANAGEMENT_ACTIONS = new Set([
 ]);
 
 function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, pluginRef: PluginRef) {
-  const REMOTE_TELEMETRY_TTL_MS = 15000;
   const managementAuthTelemetry = {
     total: 0,
     allowed: 0,
@@ -1012,7 +1013,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     const { metrics, updateBandwidthRates, formatBytes, getTopNPaths } = bundle.metricsApi;
     updateBandwidthRates(state.isServerMode);
 
-    const uptime = Date.now() - metrics.startTime;
+    const uptime = Math.floor(performance.now() - metrics.startedAt);
     const uptimeSeconds = Math.floor(uptime / 1000);
     const uptimeMinutes = Math.floor(uptimeSeconds / 60);
     const uptimeHours = Math.floor(uptimeMinutes / 60);
@@ -1028,6 +1029,8 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     }));
 
     const metricsData: Record<string, unknown> = {
+      health: buildLinkHealth(bundle, getEffectiveNetworkQuality(state, metrics)),
+      peers: listLinkPeers(state),
       uptime: {
         milliseconds: uptime,
         seconds: uptimeSeconds,

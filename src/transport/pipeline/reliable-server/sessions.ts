@@ -10,6 +10,7 @@
 
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientSession } from "./context";
+import { rememberDeparted } from "./senders";
 import { bindBuilderEpochForPeer, preAuthRateLimited } from "./context";
 import { serialAhead } from "../../../foundation/serial";
 
@@ -38,11 +39,7 @@ function evictOldestSessionIfFull(ctx: ServerContext): void {
     }
   }
   if (oldestKey) {
-    const evicted = clientSessions.get(oldestKey);
-    if (evicted) {
-      evicted.sequenceTracker.reset();
-    }
-    clientSessions.delete(oldestKey);
+    removeSession(ctx, oldestKey);
     app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${oldestKey}`);
   }
 }
@@ -93,11 +90,7 @@ function makeRoomForAddress(ctx: ServerContext, address: string): boolean {
     return false;
   }
 
-  const evicted = clientSessions.get(staleKey);
-  if (evicted) {
-    evicted.sequenceTracker.reset();
-  }
-  clientSessions.delete(staleKey);
+  removeSession(ctx, staleKey);
   app.debug(
     `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${address}: evicted LRU session ${staleKey}`
   );
@@ -172,6 +165,8 @@ export function getOrCreateSession(
     lastAckSentAt: 0,
     hasReceivedData: false,
     lastPacketTime: Date.now(),
+    heardAt: null,
+    sender: null,
     // per-session loss window counters
     lossBaseSeq: null,
     lossHighestSeq: null,
@@ -202,6 +197,15 @@ export function getOrCreateSession(
   return session;
 }
 
+/** Remove a session. */
+function removeSession(ctx: ServerContext, key: string): void {
+  const session = ctx.clientSessions.get(key);
+  if (!session) return;
+  session.sequenceTracker.reset();
+  ctx.clientSessions.delete(key);
+  rememberDeparted(ctx, session);
+}
+
 /**
  * Remove sessions that have been idle longer than SESSION_IDLE_TTL_MS.
  */
@@ -217,12 +221,8 @@ export function expireIdleSessions(ctx: ServerContext): void {
     }
   }
   for (const key of toEvict) {
-    const session = clientSessions.get(key);
-    if (session) {
-      session.sequenceTracker.reset();
-      clientSessions.delete(key);
-      app.debug(`[v2-server] session expired (idle): ${key}`);
-    }
+    removeSession(ctx, key);
+    app.debug(`[v2-server] session expired (idle): ${key}`);
   }
 }
 

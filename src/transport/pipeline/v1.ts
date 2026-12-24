@@ -26,7 +26,7 @@ function createPipeline(
     udpAddress: string,
     udpPort: number
   ): Promise<void>;
-  unpackDecrypt(msg: Buffer, secretKey: string): Promise<void>;
+  unpackDecrypt(msg: Buffer, secretKey: string, from?: { address: string }): void;
 } {
   const setStatus = app.setPluginStatus || app.setProviderStatus || (() => {});
   const ctx: V1PipelineContext = {
@@ -41,8 +41,8 @@ function createPipeline(
     packCrypt(delta, secretKey, udpAddress, udpPort) {
       return packCryptOp(ctx, delta, secretKey, udpAddress, udpPort);
     },
-    unpackDecrypt(packet, secretKey) {
-      return unpackDecryptOp(ctx, packet, secretKey);
+    unpackDecrypt(packet, secretKey, from) {
+      unpackDecryptOp(ctx, packet, secretKey, from);
     }
   };
 }

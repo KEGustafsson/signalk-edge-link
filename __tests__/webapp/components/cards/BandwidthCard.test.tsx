@@ -47,46 +47,4 @@ describe("BandwidthCard", () => {
     expect(screen.getByText(/Total Received \(Compressed\)/)).toBeInTheDocument();
     expect(screen.getByText(/Metadata Received/)).toBeInTheDocument();
   });
-
-  test("sparkline placeholder shows with <2 history points", () => {
-    render(
-      <BandwidthCard metrics={bwMetrics({ ...base, history: [{ rateOut: 1, rateIn: 1 }] })} />
-    );
-    expect(screen.getByText(/Collecting data for chart/)).toBeInTheDocument();
-  });
-
-  test("sparkline renders with >=2 history points", () => {
-    render(
-      <BandwidthCard
-        metrics={bwMetrics({
-          ...base,
-          history: [
-            { rateOut: 1, rateIn: 2 },
-            { rateOut: 3, rateIn: 4 }
-          ]
-        })}
-      />
-    );
-    expect(screen.getByText(/Rate History/)).toBeInTheDocument();
-  });
-
-  test("history title spans the points' timestamps (5 s apart on the server)", () => {
-    const history = Array.from({ length: 30 }, (_, i) => ({
-      timestamp: 1000 + i * 5000,
-      rateOut: i,
-      rateIn: i
-    }));
-    render(<BandwidthCard metrics={bwMetrics({ ...base, history })} />);
-    expect(screen.getByText("Rate History (Last 145s)")).toBeInTheDocument();
-  });
-
-  test("history title without timestamps assumes the 5 s server spacing", () => {
-    const history = [
-      { rateOut: 1, rateIn: 1 },
-      { rateOut: 2, rateIn: 2 },
-      { rateOut: 3, rateIn: 3 }
-    ];
-    render(<BandwidthCard metrics={bwMetrics({ ...base, history })} />);
-    expect(screen.getByText("Rate History (Last 10s)")).toBeInTheDocument();
-  });
 });

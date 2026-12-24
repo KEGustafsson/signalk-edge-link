@@ -12,6 +12,8 @@
  * @module app/connection
  */
 
+import { configText } from "../foundation/config-io";
+import type { DebouncedConfigHandler } from "../foundation/config-reload";
 import type { SignalKApp, ConnectionConfig, InstanceState, MetricsApi } from "../foundation/types";
 import { buildConnectionContext } from "./connection/build-context";
 import { buildOutboundDedupeKey } from "./connection/process-delta";
@@ -62,9 +64,10 @@ export interface ConnectionApi {
    * Apply a runtime file (`delta_timer.json`, `subscription.json`,
    * `sentence_filter.json`) now instead of waiting for its file watcher.
    * Resolves false for an unknown name, a server or not-started instance, or
-   * a failed load (already logged).
+   * a failed load (already logged), and if it does not use `content` now, since
+   * somebody else has written to the file meanwhile.
    */
-  reloadRuntimeFile(filename: string): Promise<boolean>;
+  reloadRuntimeFile(filename: string, content?: unknown): Promise<boolean>;
   /** Mark a connection whose config failed validation: unhealthy status and
    *  lastError, kept across stop(). The manager never starts it. */
   setConfigError(message: string): void;
@@ -109,19 +112,23 @@ export function createConnection(
       ctx.setStatus(message, false);
       ctx.recordError("general", message);
     },
-    reloadRuntimeFile(filename: string) {
-      const handlers: Record<string, { flush(): Promise<boolean> }> = {
-        "delta_timer.json": ctx.configHandlers.handleDeltaTimerChange,
-        "subscription.json": { flush: ctx.services.applySubscription },
-        "sentence_filter.json": ctx.configHandlers.handleSentenceFilterChange
+    async reloadRuntimeFile(filename: string, content?: unknown) {
+      const { handleDeltaTimerChange, handleSentenceFilterChange } = ctx.configHandlers;
+      const { handleSubscriptionChange, applySubscription } = ctx.services;
+      const handlers: Record<string, Pick<DebouncedConfigHandler, "flush" | "uses">> = {
+        "delta_timer.json": handleDeltaTimerChange,
+        "subscription.json": { flush: applySubscription, uses: handleSubscriptionChange.uses },
+        "sentence_filter.json": handleSentenceFilterChange
       };
       const handler = Object.prototype.hasOwnProperty.call(handlers, filename)
         ? handlers[filename]
         : null;
       if (!handler || state.isServerMode || state.stopped || !state.subscriptionFile) {
-        return Promise.resolve(false);
+        return false;
       }
-      return handler.flush();
+      // A stop while the file is read ends that without an error.
+      if (!(await handler.flush()) || state.stopped) return false;
+      return content === undefined || handler.uses(configText(content));
     }
   };
 }

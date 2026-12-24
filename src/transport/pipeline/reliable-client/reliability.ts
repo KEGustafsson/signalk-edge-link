@@ -350,6 +350,7 @@ function recordAck(
     ctx.mut.unansweredSince = null;
   }
   if (fromActiveLink && (advanced || coversAllSent)) {
+    ctx.metricsApi.metrics.lastAckedAt = now;
     ctx.mut.lastAckAt = now;
   }
 }

@@ -218,10 +218,10 @@ function sendWithRetry(
 /**
  * Manages a single UDP socket's create/bind/send/close lifecycle.
  *
- * Every socket is created with the same options the plugin has always used
- * (`{ type: "udp4", reuseAddr: true }`), centralising what were three separate
- * inline `dgram.createSocket` calls (server start, client start, client
- * recovery) into one place.
+ * A server shares its port (`reuseAddr`), so that it can listen again right
+ * after a restart. A client must not: the system picks its port, and among
+ * shared ones it can pick one that another client already has. The replies of
+ * both servers then reach only one of the two.
  */
 export class UdpSocketManager {
   socket: dgram.Socket | null = null;
@@ -231,8 +231,8 @@ export class UdpSocketManager {
    * previously managed socket reference is replaced (callers close the old
    * one explicitly via {@link close} as part of their recovery flow).
    */
-  create(): dgram.Socket {
-    this.socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+  create({ reuseAddr = false } = {}): dgram.Socket {
+    this.socket = dgram.createSocket({ type: "udp4", reuseAddr });
     return this.socket;
   }
 

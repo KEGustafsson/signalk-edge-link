@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { ConfigLoadState } from "../../types";
 
 export function Card({
@@ -51,7 +51,7 @@ export function StatItem({
 }) {
   return (
     <div className={`stat-item${hasError ? " error" : ""}`}>
-      <span className="stat-label">{label}:</span>
+      <span className="stat-label">{label}</span>
       <span className="stat-value">{value}</span>
     </div>
   );
@@ -70,7 +70,7 @@ export function BwStat({
 }) {
   return (
     <div className={`bw-stat${isHighlight ? " highlight" : ""}`}>
-      <span className="bw-label">{label}:</span>
+      <span className="bw-label">{label}</span>
       <span className={`bw-value${isSuccess ? " success-text" : ""}`}>{value}</span>
     </div>
   );
@@ -117,3 +117,33 @@ export function ConfigLoadNotice({
   }
   return null;
 }
+
+/** Whether the connection uses what was just saved. Only a clear yes counts. */
+export async function isApplied(res: Response): Promise<boolean> {
+  try {
+    return (await res.clone().json()).applied === true;
+  } catch {
+    return false;
+  }
+}
+
+/** For a save that is not confirmed. It stays in its card until the next one, or until dismissed. */
+export function useUnconfirmedSave(): [
+  notice: React.ReactNode,
+  setUnconfirmed: (unconfirmed: boolean) => void
+] {
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const notice = unconfirmed && (
+    <div className="card-load-notice error" role="alert">
+      Saved, but the connection has not confirmed that it uses it. Overview shows its state.{" "}
+      <button type="button" className="btn btn-secondary" onClick={() => setUnconfirmed(false)}>
+        Dismiss
+      </button>
+    </div>
+  );
+  return [notice, setUnconfirmed];
+}
+
+/** Makes the server refuse a save when the file is no longer the version that was loaded. */
+export const versionHeader = (version: string | null | undefined): Record<string, string> =>
+  version ? { "If-Match": version } : {};

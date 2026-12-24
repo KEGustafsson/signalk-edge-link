@@ -20,6 +20,7 @@
  * @module transport/pipeline/reliable-server
  */
 
+import { listSenders } from "./reliable-server/senders";
 import { METRICS_PUBLISH_INTERVAL } from "../../foundation/constants";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../foundation/types";
 import { createServerContext, type ServerContext } from "./reliable-server/context";
@@ -99,6 +100,7 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
   return {
     sessions,
     totalSessions: clientSessions.size,
+    senders: listSenders(ctx),
     // Session whose telemetry the single-slot fields (remoteNetworkQuality,
     // rtt, jitter, ...) currently describe; null when none is fresh.
     telemetryOwner:

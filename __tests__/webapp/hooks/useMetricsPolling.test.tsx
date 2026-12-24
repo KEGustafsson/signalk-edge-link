@@ -129,4 +129,26 @@ describe("useMetricsPolling", () => {
       hidden.mockRestore();
     }
   });
+
+  test("a poll without an answer fails after the timeout, and polling goes on", async () => {
+    const signals: AbortSignal[] = [];
+    (apiFetch as jest.Mock).mockImplementation((_url: string, init: RequestInit) => {
+      signals.push(init.signal as AbortSignal);
+      return new Promise(() => {});
+    });
+    const onError = jest.fn();
+    const { result } = renderHook(() => useMetricsPolling("conn-1", jest.fn(), onError));
+    await act(() => jest.advanceTimersByTimeAsync(8000));
+    expect(signals[0].aborted).toBe(true);
+    expect(result.current.lastError?.message).toMatch(/does not answer/);
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    (apiFetch as jest.Mock).mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve(fakeMetrics)
+    });
+    await act(() => jest.advanceTimersByTimeAsync(10000));
+    expect(result.current.lastError).toBeNull();
+  });
 });

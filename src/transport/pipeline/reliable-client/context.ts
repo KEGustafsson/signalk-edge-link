@@ -93,6 +93,8 @@ export interface ClientMutableState {
   heartbeatTimer: ReturnType<typeof setInterval> | null;
   /** When the last HELLO (initial, retry, or refresh) was sent. */
   lastHelloSentAt: number;
+  /** Repeats a HELLO sent after a silence (lifecycle.ts greetAfterSilence). */
+  helloRepeatTimer: ReturnType<typeof setTimeout> | null;
   /** Pending HELLO retry timer; cleared once the handshake is confirmed. */
   helloRetryTimer: ReturnType<typeof setTimeout> | null;
   /** Current HELLO retry backoff in ms. */
@@ -212,6 +214,7 @@ export function createMutableState(): ClientMutableState {
     pipelineStopped: false,
     heartbeatTimer: null,
     lastHelloSentAt: 0,
+    helloRepeatTimer: null,
     helloRetryTimer: null,
     helloRetryDelay: HELLO_RETRY_BASE_MS,
     helloAcknowledged: false,

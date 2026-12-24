@@ -111,20 +111,20 @@ describe("F1: a gap given up on is delivered when it arrives late", () => {
 });
 
 describe("F2: HELLO seeds the window and tracker", () => {
-  test("pre-restart DATA still decompressing does not lock out the new epoch", async () => {
+  test("DATA just before a restart does not lock out the new epoch", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
     await receivePacket(ctx, helloPacket(3_000_000_000, { epoch: 1000 }), SECRET, client);
     await receivePacket(ctx, await dataPacket(3_000_000_000, 1), SECRET, client);
 
-    // Old-epoch DATA starts decompressing, then the restarted client's HELLO.
+    // Right after each other: DATA of the old epoch, the restarted client's HELLO.
     const old = receivePacket(ctx, await dataPacket(3_000_000_001, 99), SECRET, client);
     await receivePacket(ctx, helloPacket(50, { epoch: 2000 }), SECRET, client);
     await old;
 
     await receivePacket(ctx, await dataPacket(50, 2), SECRET, client);
     await receivePacket(ctx, await dataPacket(51, 3), SECRET, client);
-    expect(dispatchedValues(app)).toEqual([1, 2, 3]);
+    expect(dispatchedValues(app)).toEqual([1, 99, 2, 3]);
     const session = ctx.clientSessions.get(`${client.address}:${client.port}`);
     expect(session.sequenceTracker.expectedSeq).toBe(52);
   });

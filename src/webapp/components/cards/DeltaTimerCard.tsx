@@ -2,13 +2,22 @@ import React, { useState, useEffect } from "react";
 import { ConfigLoadState, DeltaTimerConfig } from "../../types";
 import { configPath, DELTA_TIMER_MIN, DELTA_TIMER_MAX } from "../../utils";
 import { useApi, ApiError, readErrorMessage } from "../../hooks/useApi";
-import { Card, ConfigLoadNotice, saveBlocked } from "./shared";
+import {
+  Card,
+  ConfigLoadNotice,
+  saveBlocked,
+  isApplied,
+  useUnconfirmedSave,
+  versionHeader
+} from "./shared";
 
 interface Props {
   connId: string;
   config: DeltaTimerConfig | null;
   onNotify: (msg: string, type: string) => void;
-  onSaved: (cfg: DeltaTimerConfig) => void;
+  onSaved: (cfg: DeltaTimerConfig, version: string | null) => void;
+  /** Entity tag of `config`; see {@link versionHeader}. */
+  version?: string | null;
   /** Omitted when the caller does not track loading (Save is then always enabled). */
   loadState?: ConfigLoadState;
   onRetryLoad?: () => void;
@@ -19,6 +28,7 @@ export function DeltaTimerCard({
   config,
   onNotify,
   onSaved,
+  version,
   loadState,
   onRetryLoad
 }: Props) {
@@ -26,6 +36,7 @@ export function DeltaTimerCard({
     typeof config?.deltaTimer === "number" ? config.deltaTimer : 1000
   );
   const { request, authMessage } = useApi();
+  const [unconfirmedNotice, setUnconfirmed] = useUnconfirmedSave();
 
   useEffect(() => {
     // Reset on a null config too. Retaining the previous value would show one
@@ -44,12 +55,14 @@ export function DeltaTimerCard({
     try {
       const res = await request(configPath(connId, "delta_timer.json"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...versionHeader(version) },
         body: JSON.stringify({ deltaTimer: value })
       });
       if (res.ok) {
-        onSaved({ deltaTimer: value });
-        onNotify("Delta timer configuration saved successfully!", "success");
+        const applied = await isApplied(res);
+        onSaved({ deltaTimer: value }, res.headers?.get("ETag") ?? null);
+        setUnconfirmed(!applied);
+        if (applied) onNotify("Delta timer configuration saved successfully!", "success");
       } else {
         // Surface the server's own message: a 403 lockout, a 429 rate limit
         // and a validation rejection are different problems with different
@@ -90,6 +103,7 @@ export function DeltaTimerCard({
           Higher values = better compression ratio, lower bandwidth usage
         </small>
       </div>
+      {unconfirmedNotice}
       <button className="btn btn-primary" onClick={handleSave} disabled={saveBlocked(loadState)}>
         Save Delta Timer
       </button>

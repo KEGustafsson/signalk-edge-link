@@ -29,7 +29,7 @@ function makeBundle() {
     state: { isServerMode: false, options: {}, deltas: [], readyToSend: false },
     metricsApi: {
       metrics: {
-        startTime: Date.now(),
+        startedAt: performance.now(),
         deltasSent: 0,
         deltasReceived: 0,
         udpSendErrors: 0,
@@ -40,6 +40,7 @@ function makeBundle() {
         duplicatePackets: 0,
         errorCounts: { general: 0, subscription: 0, udpSend: 0 },
         recentErrors: [],
+        pathStats: new Map(),
         bandwidth: {
           packetsOut: 0,
           packetsIn: 0,

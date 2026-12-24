@@ -80,7 +80,7 @@ function scheduleServerRecovery(ctx: ConnectionContext): void {
 
     try {
       app.debug(`[${instanceId}] Attempting server UDP socket recovery`);
-      const socket = ctx.socketManager.create();
+      const socket = ctx.socketManager.create({ reuseAddr: true });
       state.socketUdp = socket;
       attachServerPipeline(ctx);
 
@@ -186,8 +186,8 @@ function attachServerPipeline(ctx: ConnectionContext): void {
       app.debug(`[${instanceId}] [v3] Server pipeline with ACK/NAK initialized`);
     });
   } else {
-    state.socketUdp?.on("message", (delta: Buffer) => {
-      ctx.getV1Pipeline().unpackDecrypt(delta, options.secretKey);
+    state.socketUdp?.on("message", (delta: Buffer, rinfo: { address: string }) => {
+      ctx.getV1Pipeline().unpackDecrypt(delta, options.secretKey, rinfo);
     });
     app.debug(`[${instanceId}] [v1] Server pipeline initialized`);
   }
@@ -241,7 +241,7 @@ function bindAndAwaitListening(ctx: ConnectionContext): Promise<void> {
 export async function startServer(ctx: ConnectionContext): Promise<void> {
   const { state, app, instanceId, options, socketManager } = ctx;
   app.debug(`[${instanceId}] Starting server on port ${options.udpPort}`);
-  state.socketUdp = socketManager.create();
+  state.socketUdp = socketManager.create({ reuseAddr: true });
 
   attachServerErrorHandler(ctx);
 

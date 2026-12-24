@@ -1009,7 +1009,7 @@ describe("fleet sharing end-to-end", () => {
     expect(anon.metricsApi.metrics.fleet.state).toBe("offered");
   });
 
-  test("FLEET_DATA still decoding when the client stops is not applied", async () => {
+  test("FLEET_DATA that arrives after the client stopped is not applied", async () => {
     await connectAll();
     const a = clients[0];
     await clients[1].client.sendDelta([sog(clients[1].self, 3)], secretKey, HUB_ADDR, HUB_PORT);
@@ -1023,11 +1023,10 @@ describe("fleet sharing end-to-end", () => {
     const toA = hub.toClients.filter((x) => x.port === a.port).map((x) => x.pkt);
     expect(toA.length).toBeGreaterThan(0);
     const before = a.bus.received.length;
-    const pending = toA.map((pkt) =>
-      a.client.handleControlPacket(pkt, { address: HUB_ADDR, port: HUB_PORT })
-    );
     a.client.stop();
-    await Promise.all(pending);
+    for (const pkt of toA) {
+      await a.client.handleControlPacket(pkt, { address: HUB_ADDR, port: HUB_PORT });
+    }
     expect(a.bus.received.length).toBe(before);
   });
 

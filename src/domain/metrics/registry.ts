@@ -9,6 +9,7 @@ import {
   SMART_BATCH_INITIAL_ESTIMATE,
   calculateMaxDeltasPerBatch
 } from "../../foundation/constants";
+import { NO_LINK_EVIDENCE, noteLinkEvent } from "../../foundation/link-events";
 import type { Metrics, MetricsApi, Delta, PathStat } from "../../foundation/types";
 
 interface PathStatEntry {
@@ -46,7 +47,7 @@ const DEFAULT_ERROR_COUNTS = {
 /** Initial values for the core scalar counters/gauges on the metrics root. */
 function buildCoreMetrics() {
   return {
-    startTime: Date.now(),
+    startedAt: performance.now(),
     deltasSent: 0,
     deltasReceived: 0,
     udpSendErrors: 0,
@@ -204,6 +205,9 @@ function recordError(metrics: Metrics, category: string, message: string): void 
     (metrics[counter] as number)++;
   }
 
+  if (category === "udpSend") noteLinkEvent(metrics, "send-failed", message);
+  else if (category === "encryption") noteLinkEvent(metrics, "refused-key");
+
   const normalizedCategory = normalizeErrorCategory(category);
   // Use ?? 0 to handle unknown categories that weren't seeded in DEFAULT_ERROR_COUNTS.
   metrics.errorCounts[normalizedCategory] = (metrics.errorCounts[normalizedCategory] ?? 0) + 1;
@@ -225,7 +229,8 @@ function resetMetrics(metrics: Metrics): void {
   Object.assign(metrics, {
     ...buildCoreMetrics(),
     ...buildReliabilityMetrics(),
-    remoteNetworkQuality: buildRemoteNetworkQuality()
+    remoteNetworkQuality: buildRemoteNetworkQuality(),
+    ...NO_LINK_EVIDENCE
   });
   Object.assign(metrics.bandwidth, {
     ...buildBandwidthMetrics(),
@@ -371,6 +376,17 @@ function trackPathValue(
   // stalest path.
 }
 
+/**
+ * What this plugin publishes about its own links. It keeps flowing when the
+ * instruments are off, so it does not count as vessel data.
+ */
+function isOwnTelemetryPath(path: string): boolean {
+  return (
+    path.startsWith("networking.") &&
+    /^networking\.(?:edgeLink\.|modem\.(?:[^.]+\.)?rtt$)/.test(path)
+  );
+}
+
 function trackPathStats(metrics: Metrics, delta: Delta, deltaSize: number | null = null): void {
   if (!delta || !delta.updates) {
     return;
@@ -394,6 +410,7 @@ function trackPathStats(metrics: Metrics, delta: Delta, deltaSize: number | null
         continue;
       }
       trackPathValue(metrics, pathStats, path, bytesPerPath, now);
+      if (!isOwnTelemetryPath(path)) metrics.lastVesselDataAt = performance.now();
     }
   }
 }

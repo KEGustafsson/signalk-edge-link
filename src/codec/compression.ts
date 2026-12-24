@@ -16,7 +16,6 @@ import * as msgpack from "@msgpack/msgpack";
 import { BROTLI_QUALITY_HIGH } from "../foundation/constants";
 
 export const brotliCompressAsync = promisify(zlib.brotliCompress);
-export const brotliDecompressAsync = promisify(zlib.brotliDecompress);
 
 /**
  * One process-wide MessagePack encoder, created on first use. `msgpack.encode()`

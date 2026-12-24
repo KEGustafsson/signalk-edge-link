@@ -99,12 +99,12 @@ function windowEnforced(guard: ReplayGuard): boolean {
  *
  * @returns true when the packet was a replay and must be dropped.
  */
-export async function rejectReplayedDataPacket(
+export function rejectReplayedDataPacket(
   ctx: ServerContext,
   session: ClientSession | null,
   parsed: ParsedPacket,
   rinfo?: { address: string; port: number }
-): Promise<boolean> {
+): boolean {
   if (!rinfo) {
     return false;
   }
@@ -136,7 +136,7 @@ export async function rejectReplayedDataPacket(
     ctx.metrics.replayedPackets = (ctx.metrics.replayedPackets ?? 0) + 1;
   }
   if (session && session.sequenceTracker.expectedSeq !== null) {
-    await ackDuplicate(ctx, session, rinfo);
+    void ackDuplicate(ctx, session, rinfo);
   }
   return true;
 }
@@ -153,13 +153,13 @@ export async function rejectReplayedDataPacket(
  *
  * @returns true when the packet was handled here and must not be processed.
  */
-export async function rejectAlreadySeenPacket(
+export function rejectAlreadySeenPacket(
   ctx: ServerContext,
   session: ClientSession | null,
   parsed: ParsedPacket,
   seqResult: { duplicate: boolean; lateArrival?: boolean },
   rinfo?: { address: string; port: number }
-): Promise<boolean> {
+): boolean {
   if (!seqResult.duplicate && !seqResult.lateArrival) {
     return false;
   }
@@ -167,7 +167,7 @@ export async function rejectAlreadySeenPacket(
   app.debug(`v2 ${seqResult.lateArrival ? "late" : "duplicate"} packet: seq=${parsed.sequence}`);
   metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
   if (session && session.sequenceTracker.expectedSeq !== null && rinfo) {
-    await ackDuplicate(ctx, session, rinfo);
+    void ackDuplicate(ctx, session, rinfo);
   }
   return true;
 }

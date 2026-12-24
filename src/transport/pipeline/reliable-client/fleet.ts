@@ -344,12 +344,12 @@ function inboundRateLimited(fleet: FleetClientRuntime, now: number): boolean {
  * duplicate packet is recognised before it is counted toward the inbound cap
  * or costs a decryption. Null when the packet is rejected.
  */
-async function admitFleetPacket(
+function admitFleetPacket(
   ctx: ClientContext,
   fleet: FleetClientRuntime,
   parsed: ParsedPacket,
   now: number
-): Promise<{ stream: number; deltas: Delta[] } | "duplicate" | null> {
+): Delta[] | "duplicate" | null {
   const metrics = ensureFleetMetrics(ctx.metricsApi.metrics);
   const secretKey = ctx.state.options?.secretKey;
   if (!secretKey || fleet.stream === null) {
@@ -369,11 +369,10 @@ async function admitFleetPacket(
     return null;
   }
   try {
-    const deltas = await decodeFleetPayload(encrypted, parsed.flags, {
+    return decodeFleetPayload(encrypted, parsed.flags, {
       secretKey,
       stretchAsciiKey: ctx.stretchAsciiKey
     });
-    return { stream, deltas };
   } catch (err: unknown) {
     metrics.rejectedPackets++;
     ctx.app.debug(
@@ -384,7 +383,7 @@ async function admitFleetPacket(
 }
 
 /** FLEET_DATA (0x0A): verify, decode and write other vessels into the tree. */
-export async function handleFleetData(ctx: ClientContext, parsed: ParsedPacket): Promise<void> {
+export function handleFleetData(ctx: ClientContext, parsed: ParsedPacket): void {
   const fleet = ctx.fleet;
   const metrics = ensureFleetMetrics(ctx.metricsApi.metrics);
   if (!fleet) {
@@ -392,8 +391,8 @@ export async function handleFleetData(ctx: ClientContext, parsed: ParsedPacket):
     return;
   }
   const now = Date.now();
-  const admitted = await admitFleetPacket(ctx, fleet, parsed, now);
-  if (admitted === null || (admitted !== "duplicate" && fleet.stream !== admitted.stream)) {
+  const admitted = admitFleetPacket(ctx, fleet, parsed, now);
+  if (admitted === null) {
     return;
   }
   const seq = parsed.sequence >>> 0;
@@ -414,7 +413,7 @@ export async function handleFleetData(ctx: ClientContext, parsed: ParsedPacket):
   if (metrics.state !== "active") {
     setState(ctx, "active");
   }
-  dispatchFleetDeltas(ctx, fleet, admitted.deltas);
+  dispatchFleetDeltas(ctx, fleet, admitted);
   scheduleAck(ctx);
 }
 
@@ -477,8 +476,7 @@ export function stopFleetClient(ctx: ClientContext): void {
     clearTimeout(fleet.ackTimer);
     fleet.ackTimer = null;
   }
-  // Clearing the stream makes a FLEET_DATA still decoding when stop() runs
-  // fail the stream check instead of being dispatched and ACKed after stop.
+  // A FLEET_DATA that arrives after stop() fails the stream check.
   fleet.stream = null;
   fleet.tracker.reset();
   void fleet.learnedContexts.save(Date.now(), true);

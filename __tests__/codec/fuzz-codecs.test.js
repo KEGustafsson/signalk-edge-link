@@ -23,11 +23,8 @@ beforeAll(() => logSeed("fuzz-codecs", rng.seed));
 const nodeCrypto = { randomBytes: (n) => rng.bytes(n) };
 
 const { encryptBinary, decryptBinary } = require("../../lib/codec/crypto");
-const {
-  deltaBuffer,
-  compressPayload,
-  brotliDecompressAsync
-} = require("../../lib/codec/compression");
+const { deltaBuffer, compressPayload } = require("../../lib/codec/compression");
+const { decompressForParse } = require("../../lib/codec/safe-decode");
 const {
   createValueDedupState,
   dedupDeltaArray,
@@ -125,8 +122,8 @@ describe("codec fuzz — compression", () => {
     for (let i = 0; i < iters(120); i++) {
       const buf = nodeCrypto.randomBytes(rand(4096));
       const useMsgpack = rand(2) === 0;
-      const restored = await brotliDecompressAsync(await compressPayload(buf, useMsgpack));
-      expect(Buffer.from(restored).equals(buf)).toBe(true);
+      const restored = decompressForParse(await compressPayload(buf, useMsgpack));
+      expect(restored.equals(buf)).toBe(true);
     }
   });
 

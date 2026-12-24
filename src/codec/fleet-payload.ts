@@ -44,17 +44,17 @@ export async function encodeFleetPayload(
  * header, so a receiver decodes whatever encoding the sender chose. Throws on
  * authentication failure, oversize or a non-array payload.
  */
-export async function decodeFleetPayload(
+export function decodeFleetPayload(
   encrypted: Buffer,
   flags: { messagepack: boolean; pathDictionary: boolean },
   options: { secretKey: string; stretchAsciiKey?: boolean }
-): Promise<Delta[]> {
+): Delta[] {
   const decrypted = decryptBinary(encrypted, options.secretKey, {
     stretchAsciiKey: options.stretchAsciiKey
   });
   let decompressed: Buffer;
   try {
-    decompressed = await decompressForParse(decrypted);
+    decompressed = decompressForParse(decrypted);
   } catch (err: unknown) {
     if (err instanceof PayloadTooLargeError) {
       throw new Error(`FLEET_DATA payload too large to parse (limit ${MAX_PARSE_PAYLOAD_SIZE})`);

@@ -18,6 +18,7 @@ import { PacketBuilder, PacketParser } from "../../../codec/packet-codec";
 import { SequenceTracker } from "../../reliability/sequence";
 import { ReplayWindow } from "../../reliability/replay-window";
 import { MetricsPublisher } from "../../metrics/publisher";
+import type { SenderIdentity } from "../../../codec/sender-identity";
 import type { ValueDedupState } from "../../../codec/value-dedup";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/types";
 import { createFleetServerState } from "./fleet";
@@ -26,9 +27,31 @@ import type { FleetServerState, FleetSessionState } from "./fleet";
 import {
   MAX_CLIENT_SESSIONS,
   MAX_REPLAY_GUARDS,
+  REMOTE_TELEMETRY_TTL_MS,
   UDP_RATE_LIMIT_WINDOW,
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
+
+/** A reading of its link that a client reported, and the performance.now() of that. */
+export interface Reading {
+  value: number;
+  at: number;
+}
+
+export interface LinkReadings {
+  rtt?: Reading;
+  packetLoss?: Reading;
+}
+
+/** Who a client is, as its HELLO said. */
+export interface SenderId {
+  /** Its connection id; null when it has none. */
+  name: string | null;
+  /** The boat it is on; null when it did not say. */
+  vessel: SenderIdentity | null;
+  /** Raised at every start of the client; 0 for one before 3.0, which sends none. */
+  epoch: number;
+}
 
 export interface ClientSession {
   key: string;
@@ -41,6 +64,13 @@ export interface ClientSession {
   lastAckSentAt: number;
   hasReceivedData: boolean;
   lastPacketTime: number;
+  /**
+   * performance.now() of the last packet that shows its sender is there: a
+   * HELLO, a heartbeat or new data. Null before the first one.
+   */
+  heardAt: number | null;
+  /** Who sends here, for the dashboard. Null until a HELLO says so. */
+  sender: SenderId | null;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -93,6 +123,8 @@ export interface ClientSession {
   dataRefusedAt?: number;
   /** Telemetry this session's client reported (rtt, jitter, loss, ...). */
   remoteTelemetry?: NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]> | null;
+  /** The newest of each reading in those reports, for the list of senders (senders.ts). */
+  readings?: LinkReadings;
   /** A path dictionary mismatch was already logged for this session. */
   pathDictionaryWarned?: boolean;
   /** Last FULL_STATUS_REQUEST sent because a dedup sentinel had no usable
@@ -210,6 +242,8 @@ export interface ServerContext {
    * {@link handshakedPeerAddress}. LRU-bounded like {@link replayGuards}.
    */
   handshakedAddresses: Map<string, number>;
+  /** Vessels whose session was removed, by context (see senders.ts). Some may be back by now. */
+  departedVessels: Map<string, { name: string | null; heardAt: number }>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
   sourceRefs: SourceRefCache;
@@ -482,7 +516,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
       "networking.edgeLink.retransmitRate",
       "networking.edgeLink.activeLink"
     ]),
-    REMOTE_TELEMETRY_TTL_MS: 15000,
+    REMOTE_TELEMETRY_TTL_MS,
     ackInterval,
     ackResendInterval,
     nakTimeout,
@@ -498,6 +532,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
     replayGuards: new Map<string, ReplayGuard>(),
     handshakedAddresses: new Map<string, number>(),
+    departedVessels: new Map(),
     sourceRefs: createSourceRefCache(),
     fleet: createFleetServerState({ state }),
     mut: createMutableState()

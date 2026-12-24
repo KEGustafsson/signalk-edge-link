@@ -216,32 +216,29 @@ describe("safeMsgpackDecode", () => {
 });
 
 describe("decompressForParse", () => {
-  test("stops at the parse limit instead of the 10 MB decompression cap", async () => {
+  test("stops at the parse limit instead of the 10 MB decompression cap", () => {
     const big = zlib.brotliCompressSync(Buffer.alloc(512 * 1024 + 1, 0x20));
-    await expect(decompressForParse(big)).rejects.toBeInstanceOf(PayloadTooLargeError);
+    expect(() => decompressForParse(big)).toThrow(PayloadTooLargeError);
     const small = zlib.brotliCompressSync(Buffer.from("[]"));
-    await expect(decompressForParse(small)).resolves.toEqual(Buffer.from("[]"));
+    expect(decompressForParse(small)).toEqual(Buffer.from("[]"));
   });
 });
 
 describe("receive sites", () => {
-  test("FLEET_DATA decode uses the bounded msgpack decoder", async () => {
+  test("FLEET_DATA decode uses the bounded msgpack decoder", () => {
     const encrypted = encryptBinary(zlib.brotliCompressSync(ARRAY_BOMB), SECRET);
-    await expect(
-      decodeFleetPayload(
-        encrypted,
-        { messagepack: true, pathDictionary: false },
-        { secretKey: SECRET }
-      )
-    ).rejects.toThrow(/declares 268435456 elements/);
+    const flags = { messagepack: true, pathDictionary: false };
+    expect(() => decodeFleetPayload(encrypted, flags, { secretKey: SECRET })).toThrow(
+      /declares 268435456 elements/
+    );
   });
 
-  test("v1 receive decompresses with the parse limit as the output cap", async () => {
-    const spy = jest.spyOn(compression, "brotliDecompressAsync");
+  test("v1 receive decompresses with the parse limit as the output cap", () => {
+    const spy = jest.spyOn(zlib, "brotliDecompressSync");
     const app = { error: jest.fn(), debug: jest.fn() };
     const recordError = jest.fn();
     const big = zlib.brotliCompressSync(Buffer.alloc(600 * 1024, 0x20));
-    const result = await decompressAndParse(app, recordError, big, false);
+    const result = decompressAndParse(app, recordError, big, false);
     expect(result).toBeNull();
     expect(spy).toHaveBeenCalledWith(big, { maxOutputLength: 512 * 1024 });
     expect(app.error).toHaveBeenCalledWith(

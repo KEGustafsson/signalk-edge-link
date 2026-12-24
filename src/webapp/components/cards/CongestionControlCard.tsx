@@ -26,7 +26,8 @@ export function CongestionControlCard({ data }: Props) {
       : "N/A";
 
   const stateLabel = data.enabled ? (data.manualMode ? "manual" : "active") : "disabled";
-  const stateClass = data.enabled ? (data.manualMode ? "warning" : "success") : "error";
+  // Off is the default, not a fault.
+  const stateClass = data.enabled ? (data.manualMode ? "warning" : "success") : "";
 
   return (
     <Card

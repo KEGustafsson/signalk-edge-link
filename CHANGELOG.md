@@ -2,6 +2,55 @@
 
 All notable changes to signalk-edge-link are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **The dashboard says whether each connection works.** The server diagnoses
+  every connection and explains a problem with its likely cause and the steps to
+  fix it: a key, mode or security option that differs, a server address that
+  cannot be found, a server that never answered, stopped answering or replies
+  from an unexpected address, or a bonding link that is down. The result is
+  `health` in `GET /connections` and the metrics responses.
+- An Advanced (v3) server lists its clients by vessel name with their last
+  contact, delay and loss (`peers` in the metrics responses), including vessels
+  that went quiet.
+- Day and night colours, following the device unless set.
+- `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
+  `If-Match`. The dashboard uses it, so a save cannot undo a change that was made
+  after the page was opened.
+- **Copy report for support** collects a connection's state and counters.
+
+### Changed
+
+- **New dashboard.** Several connections start as a list with problems first.
+  A connection opens on an overview with its status, data rate and estimated
+  data use per day, in Advanced mode also delay and loss; what a client sends
+  and the full counters have their own pages. It works on a phone, and each page
+  has its own address.
+
+### Fixed
+
+- A client could get the same local port as another client on the same server,
+  about once in 28,000 starts with two clients and more often with many. Its
+  server's replies then went to the other one, and it reported no response until
+  it was restarted.
+- A client whose server never answered had a green dot on the dashboard.
+- With `reliability.forceDrainAfterAckIdle`, a client reported "Connected" while
+  its server was down, because the emptied queue read as nothing left to wait
+  for.
+- An Advanced (v3) server dropped the session of an idle client after 5 minutes
+  while its heartbeats still arrived.
+- After an outage, or when a client got a new address, an Advanced (v3) server
+  could take up to 5 minutes to learn who it was, and dropped its link telemetry
+  until then. The client now introduces itself again when the server
+  acknowledges data after 5 seconds or more without an answer.
+- An older value could replace a newer one when a small packet arrived right after
+  a large one and was unpacked first. Each packet is now handled as it arrives,
+  which also takes less computing time.
+- The documentation gave a dashboard address that returns JSON. The dashboard is
+  at `/signalk-edge-link/`.
+
 ## [4.5.0] - 2026-12-09
 
 Fixes from a full code review of 4.4.0. The wire format stays compatible with

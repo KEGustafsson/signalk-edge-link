@@ -15,6 +15,8 @@ T="X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN"
 
 ## Quick Diagnostic Checklist
 
+Start with the [dashboard](web-ui.md#2-dashboard): it names the usual causes, such as a wrong key, security options that differ, an address that cannot be found or a server that stopped answering, and says what to do. The list below is for checking by hand.
+
 1. Compatible plugin versions on both ends (`npm list signalk-edge-link`): the same protocol version (Basic v1 or Advanced v3) on both ends, one end a client and the other a server, and 4.0.0+ if `epochBoundAuth` is on, 4.4.0+ for fleet sharing.
 2. Same encryption key on both ends: 32 ASCII, 64 hex, or 43 or 44 base64 characters.
 3. UDP port open in the firewall: `ufw status` or `iptables -L`.
@@ -25,21 +27,22 @@ T="X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN"
 
 ## Connection Errors
 
-| Symptom                                       | Cause                                   | Fix                                                                              |
-| --------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------- |
-| `ECONNREFUSED`                                | Server not listening, or wrong port     | Check the server is running and `udpPort` matches on both ends                   |
-| `ENETUNREACH`                                 | No route to host                        | Check network connectivity                                                       |
-| `testAddress is only supported on v1 clients` | v1-only fields in a v3 config           | Remove `testAddress`, `testPort` and `pingIntervalTime`                          |
-| `Invalid magic bytes`                         | Basic client sending to Advanced server | Set the same protocol on both ends                                               |
-| `protocol version mismatch` in the log        | Different `protocolVersion` on the ends | Set the same version on both ends and restart                                    |
-| Plugin status `N/M active — <name>: <error>`  | Only the named connection failed        | Fix the reported cause (see below); the retry brings it up without a restart     |
-| Plugin status `Startup failed: <error>`       | Every connection failed                 | Fix the reported cause                                                           |
-| No data flowing                               | See the commands below                  | `deltasSent` rising and `deltasReceived` at 0: firewall, routing or key mismatch |
+| Symptom                                                                   | Cause                                   | Fix                                                                              |
+| ------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------- |
+| `ECONNREFUSED`                                                            | Server not listening, or wrong port     | Check the server is running and `udpPort` matches on both ends                   |
+| `ENETUNREACH`                                                             | No route to host                        | Check network connectivity                                                       |
+| `testAddress is only supported on v1 clients`                             | v1-only fields in a v3 config           | Remove `testAddress`, `testPort` and `pingIntervalTime`                          |
+| `Invalid magic bytes`                                                     | Basic client sending to Advanced server | Set the same protocol on both ends                                               |
+| `the client uses Advanced mode and this connection Basic mode` in the log | Advanced client sending to Basic server | Set the same protocol on both ends                                               |
+| `protocol version mismatch` in the log                                    | Different `protocolVersion` on the ends | Set the same version on both ends and restart                                    |
+| Plugin status `N/M active — <name>: <error>`                              | Only the named connection failed        | Fix the reported cause (see below); the retry brings it up without a restart     |
+| Plugin status `Startup failed: <error>`                                   | Every connection failed                 | Fix the reported cause                                                           |
+| No data flowing                                                           | See the commands below                  | `deltasSent` rising and `deltasReceived` at 0: firewall, routing or key mismatch |
 
 A v3 client connection reports its link in the connection status:
 
 - `Waiting for server`: no control packet from the server yet. Check that the server is running, `udpPort`, firewalls and `secretKey` on both ends.
-- `No response from server for <N>s` (unhealthy): packets are waiting for an ACK and the server has gone silent on the active link for longer than the client tolerates (how that silence is measured: [configuration-reference.md](configuration-reference.md#reliability--client-mode-advancedv3-only)). Same checks. The status shows only while packets are waiting for an ACK, so it clears once none are left, whichever link's ACK removed them. Active-link liveness, which the client's ACK-silence handling uses, is separate: an ACK on the standby link removes the packets it covers but does not refresh it. Once the status clears it shows the connection's current state, which with bonding can be the line below rather than `Connected`.
+- `No response from server for <N>s` (unhealthy): data waits for an ACK and the server has gone silent on the active link for longer than the client tolerates (how that silence is measured: [configuration-reference.md](configuration-reference.md#reliability--client-mode-advancedv3-only)). Same checks. The status clears once everything sent has been acknowledged, whichever link's ACK did it; packets that expire or are drained from the queue do not clear it. Active-link liveness, which the client's ACK-silence handling uses, is separate: an ACK on the standby link removes the packets it covers but does not refresh it. Once the status clears it shows the connection's current state, which with bonding can be the line below rather than `Connected`.
 - `Connected on one link; bonding unavailable (retrying): <error>` (unhealthy): see [bonding.md](bonding.md#configuration).
 
 A failed connection is retried on its own, with backoff from 30 s to 300 s, while the other connections keep running. The usual causes are a `udpPort` already in use or a network interface that is not up yet.
@@ -192,13 +195,13 @@ See [bonding.md](bonding.md).
 
 A relay is two independent connections in one instance. `vessel → relay → shore` is two links that share only the Signal K tree: separate keys, handshakes and epochs, reliability settings and `epochBoundAuth` values. Diagnose one hop at a time.
 
-| Symptom                                                    | Hop                | Fix                                                                                                                                                                           |
-| ---------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Relay's **server** tab all `N/A`, **client** tab populated | Hop 1 (upstream)   | The vessel is not reporting: check the vessel's client, not the relay                                                                                                         |
-| Relay's **client** tab all `N/A`, **server** tab populated | Hop 2 (downstream) | The relay's own link to shore has not measured yet: check that hop                                                                                                            |
-| Shore receives nothing, relay's server tab looks healthy   | Hop 2              | Data arrives at the relay but does not leave it: check the relay client                                                                                                       |
-| Data arrives at the relay but never reaches shore          | Hop 2              | Check the relay client's key, address and port against the shore server                                                                                                       |
-| A hop's server side `N/A`, its client side populated       | That hop           | The client measures RTT locally from timed ACKs; the server shows only what the client reports. Check that both ends run 4.0.0+ and the client's telemetry reaches the server |
+| Symptom                                                       | Hop                | Fix                                                                                                                                                                           |
+| ------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Relay's **server** figures all `N/A`, its **client** has them | Hop 1 (upstream)   | The vessel is not reporting: check the vessel's client, not the relay                                                                                                         |
+| Relay's **client** figures all `N/A`, its **server** has them | Hop 2 (downstream) | The relay's own link to shore has not measured yet: check that hop                                                                                                            |
+| Shore receives nothing, relay's server is working             | Hop 2              | Data arrives at the relay but does not leave it: check the relay client                                                                                                       |
+| Data arrives at the relay but never reaches shore             | Hop 2              | Check the relay client's key, address and port against the shore server                                                                                                       |
+| A hop's server side `N/A`, its client side populated          | That hop           | The client measures RTT locally from timed ACKs; the server shows only what the client reports. Check that both ends run 4.0.0+ and the client's telemetry reaches the server |
 
 ```bash
 # Each connection on the relay has its own metrics.
@@ -208,7 +211,7 @@ curl -s -H "$T" "http://relay:3000/plugins/signalk-edge-link/connections/$id/met
   | jq '{rtt:.networkQuality.rtt, src:.networkQuality.dataSource, rcvd:.stats.deltasReceived, sent:.stats.deltasSent}'
 ```
 
-`dataSource` says where a figure came from: `remote-client` means peer telemetry (the relay's server tab), `local` means measured by this node (the relay's client tab).
+`dataSource` says where a figure came from: `remote-client` means peer telemetry (the relay's server), `local` means measured by this node (the relay's client).
 
 ---
 

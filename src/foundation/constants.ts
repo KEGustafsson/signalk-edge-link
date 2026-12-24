@@ -87,6 +87,8 @@ export const BONDING_RTT_EMA_ALPHA = 0.2; // Exponential moving average alpha fo
 
 // Server session limits
 export const MAX_CLIENT_SESSIONS = 100; // Max concurrent client sessions per server instance
+/** A client's reported link quality counts as current for this long (ms). */
+export const REMOTE_TELEMETRY_TTL_MS = 15_000;
 export const UDP_RATE_LIMIT_WINDOW = 1000; // Per-client UDP rate limit window (ms)
 export const UDP_RATE_LIMIT_MAX_PACKETS = 200; // Max DATA packets per client per window
 
@@ -217,6 +219,12 @@ export const HELLO_RETRY_MAX_MS = 30000;
  * quiet link is never mistaken for a lost session.
  */
 export const HELLO_REHANDSHAKE_ACK_IDLE_MS = 30000;
+
+/** A server that answers after this long a silence gets one more HELLO: it may see a new client. */
+export const HELLO_AFTER_SILENCE_MS = 5000;
+
+/** It is repeated once after this long, as links are often lossy after an outage. */
+export const HELLO_REPEAT_MS = 30000;
 
 /**
  * Cadence for re-sending HELLO on a live link.

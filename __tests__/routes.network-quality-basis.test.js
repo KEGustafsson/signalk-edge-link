@@ -81,7 +81,7 @@ function makeBundle({ isServerMode, metrics: overrides = {} }) {
       isServerMode,
       options: { protocolVersion: 3 },
       deltas: [],
-      startTime: Date.now(),
+      startedAt: performance.now(),
       pipeline: isServerMode ? null : pipeline,
       pipelineServer: isServerMode ? pipeline : null,
       monitoring: null

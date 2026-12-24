@@ -7,7 +7,14 @@ import {
   findConnectionIndexByInstanceId
 } from "../connection-config";
 import { validateRuntimeConfigBody, findDuplicateConnectionIds } from "./config-validation";
-import { wrap, readRuntimeConfigFile, applySavedRuntimeFile } from "./handler-utils";
+import { buildLinkHealth } from "./link-health";
+import {
+  fileTag,
+  readRuntimeConfigFile,
+  sendWriteProblem,
+  wrap,
+  writeRuntimeConfigFile
+} from "./handler-utils";
 import {
   sendAlertsState,
   sendPacketLossView,
@@ -45,7 +52,6 @@ function register(router: Router, ctx: RouteContext): void {
     getBundleById,
     getEffectiveNetworkQuality,
     getConfigFilePath,
-    saveConfigFile,
     buildFullMetricsResponse,
     pluginRef,
     authorizeManagement,
@@ -134,7 +140,9 @@ function register(router: Router, ctx: RouteContext): void {
             protocolVersion: b.state.options && b.state.options.protocolVersion,
             status: b.state.instanceStatus,
             healthy: b.state.isHealthy,
-            readyToSend: b.state.readyToSend
+            readyToSend: b.state.readyToSend,
+            ...(b.state.isServerMode ? {} : { address: b.state.options?.udpAddress }),
+            health: buildLinkHealth(b, getEffectiveNetworkQuality(b.state, b.metricsApi.metrics))
           }))
         );
       } catch (err: unknown) {
@@ -516,6 +524,7 @@ function register(router: Router, ctx: RouteContext): void {
           return res.status(400).json({ error: "Invalid filename" });
         }
         const config = await readRuntimeConfigFile(filePath);
+        res.set("ETag", fileTag(filePath, config));
         res.contentType("application/json").send(JSON.stringify(config));
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
@@ -549,12 +558,12 @@ function register(router: Router, ctx: RouteContext): void {
         if (validationError) {
           return res.status(400).json({ error: validationError });
         }
-        const success = await saveConfigFile(filePath, req.body);
-        if (!success) {
-          return res.status(500).json({ error: "Failed to save configuration file" });
-        }
-        const applied = await applySavedRuntimeFile(bundle, req.params.filename);
-        return res.status(200).json({ success: true, applied });
+        const lookUp = () => getBundleById(req.params.id);
+        const file = { name: req.params.filename, path: filePath, bundle, lookUp };
+        const result = await writeRuntimeConfigFile(ctx, file, req);
+        if ("problem" in result) return sendWriteProblem(res, result.problem);
+        res.set("ETag", fileTag(filePath, req.body));
+        return res.status(200).json({ success: true, applied: result.applied });
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
         if (app?.error)

@@ -10,15 +10,16 @@
  */
 
 import { isIP } from "net";
-import { PacketType } from "../../../codec/packet-codec";
+import { PacketType, type ParsedPacket } from "../../../codec/packet-codec";
 import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
-import { receiveACK, receiveNAK } from "./reliability";
-import { confirmHelloAcknowledged } from "./lifecycle";
+import { ackWaitMs, receiveACK, receiveNAK } from "./reliability";
+import { confirmHelloAcknowledged, greetAfterSilence } from "./lifecycle";
 import { handleHelloAck, handleFleetData } from "./fleet";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { resetSourceElision } from "../../../codec/source-elision";
+import { noteLinkEvent } from "../../../foundation/link-events";
 import {
   normalizeAddress,
   refreshHostResolution,
@@ -53,6 +54,17 @@ function ensureHostResolved(ctx: ClientContext, host: string): void {
   refreshHostResolution(host, (message) => {
     ctx.app.debug(`Could not resolve configured peer ${host}: ${message}`);
   });
+}
+
+function handleACK(
+  ctx: ClientContext,
+  parsed: ParsedPacket,
+  rinfo: dgram.RemoteInfo,
+  onActiveLink: boolean
+): void {
+  const waitedMs = ackWaitMs(ctx);
+  receiveACK(ctx, parsed, rinfo, onActiveLink);
+  greetAfterSilence(ctx, waitedMs);
 }
 
 /**
@@ -212,6 +224,7 @@ export async function handleControlPacket(
 
     if (!isExpectedPeer(ctx, rinfo)) {
       metrics.rejectedControlPackets = (metrics.rejectedControlPackets || 0) + 1;
+      noteLinkEvent(metrics, "reply-foreign");
       app.debug(`Dropped control packet from unexpected source ${rinfo.address}:${rinfo.port}`);
       return;
     }
@@ -233,7 +246,7 @@ export async function handleControlPacket(
     const { address: peerAddress, port: peerPort } = configuredPeer(ctx, rinfo);
 
     if (parsed.type === PacketType.ACK) {
-      receiveACK(
+      handleACK(
         ctx,
         parsed,
         { address: peerAddress, port: peerPort } as dgram.RemoteInfo,
@@ -265,12 +278,13 @@ export async function handleControlPacket(
     } else if (parsed.type === PacketType.HELLO_ACK) {
       handleHelloAck(ctx, parsed);
     } else if (parsed.type === PacketType.FLEET_DATA) {
-      await handleFleetData(ctx, parsed);
+      handleFleetData(ctx, parsed);
     }
     // Ignore other packet types on client side
   } catch (err: unknown) {
     // Ignore parse errors (might be corrupted packet)
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+    noteLinkEvent(metrics, "reply-unreadable");
     app.debug(
       `Failed to parse control packet: ${err instanceof Error ? err.message : String(err)}`
     );

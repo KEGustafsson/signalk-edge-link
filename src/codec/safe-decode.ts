@@ -20,8 +20,8 @@
  * @module codec/safe-decode
  */
 
+import * as zlib from "zlib";
 import * as msgpack from "@msgpack/msgpack";
-import { brotliDecompressAsync } from "./compression";
 import { MAX_PARSE_PAYLOAD_SIZE } from "../foundation/constants";
 
 /** Deepest container nesting accepted in a decoded payload. Compact deltas
@@ -245,12 +245,16 @@ export function safeMsgpackDecode(buffer: Uint8Array): unknown {
  * reports an over-cap output as a RangeError (ERR_BUFFER_TOO_LARGE); it is
  * rethrown as {@link PayloadTooLargeError} so callers keep their
  * "too large to parse" handling. Other errors propagate unchanged.
+ *
+ * Synchronous, so that packets are handled in the order they arrive. In the
+ * background a small packet overtakes a large one that came before it, and a
+ * HELLO the DATA before it. It blocks for less time as well: a packet of usual
+ * size takes about 20 µs, starting the background work 40-60 µs. At the cap it is
+ * about 1 ms, less than parsing the result.
  */
-export async function decompressForParse(compressed: Buffer): Promise<Buffer> {
+export function decompressForParse(compressed: Buffer): Buffer {
   try {
-    return (await brotliDecompressAsync(compressed, {
-      maxOutputLength: MAX_PARSE_PAYLOAD_SIZE
-    })) as Buffer;
+    return zlib.brotliDecompressSync(compressed, { maxOutputLength: MAX_PARSE_PAYLOAD_SIZE });
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE") {
       throw new PayloadTooLargeError(MAX_PARSE_PAYLOAD_SIZE);

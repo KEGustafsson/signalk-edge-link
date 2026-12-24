@@ -11,14 +11,11 @@
  * - Instance ID collision disambiguation works
  */
 
-jest.mock(
-  "ping-monitor",
-  () =>
-    jest.fn().mockImplementation(() => ({
-      on: jest.fn(),
-      stop: jest.fn()
-    })),
-  { virtual: true }
+jest.mock("ping-monitor", () =>
+  jest.fn().mockImplementation(() => ({
+    on: jest.fn(),
+    stop: jest.fn()
+  }))
 );
 
 const { slugify } = require("../lib/app/connection");

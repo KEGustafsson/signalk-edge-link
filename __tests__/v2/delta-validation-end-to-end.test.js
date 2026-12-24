@@ -16,7 +16,7 @@ const rinfo = { address: "10.0.0.5", port: 33100 };
 
 function makeMetricsApi() {
   const metrics = {
-    startTime: Date.now(),
+    startedAt: performance.now(),
     deltasSent: 0,
     deltasReceived: 0,
     smartBatching: {

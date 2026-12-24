@@ -10,6 +10,7 @@
  */
 
 import { METRICS_PUBLISH_INTERVAL } from "../../../foundation/constants";
+import type { ClientLinkStatus } from "../../../foundation/types";
 import type { ClientContext } from "./context";
 import { ackWaitMs, calculatePacketLoss, pruneRetransmitQueue } from "./reliability";
 import { maybeRehandshake, sendHello } from "./lifecycle";
@@ -194,25 +195,40 @@ function feedCongestionWithoutAck(ctx: ClientContext, ackWait: number): void {
   ctx.congestionControl.updateMetrics({ rtt: -1, packetLoss: 1 });
 }
 
-/** Client link status from the handshake, ACK wait and bonding state. */
-function linkStatus(ctx: ClientContext, ackWait: number): { message: string; healthy: boolean } {
-  const { mut, retransmitQueue } = ctx;
-  if (retransmitQueue.getSize() > 0 && ackWait >= NO_RESPONSE_STATUS_MS) {
+/**
+ * Client link status from the handshake, ACK wait and bonding state.
+ *
+ * Silence is judged by the wait alone, not by packets left in the queue: an
+ * outage can empty the queue (expiry, forced drain) without any ACK.
+ */
+function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { healthy: boolean } {
+  const { mut } = ctx;
+  const everAcked = ctx.metricsApi.metrics.lastAckedAt !== undefined;
+  if (ackWait >= NO_RESPONSE_STATUS_MS) {
     return {
+      // Each needs something else checked: the address, port and key; the
+      // security options; the connection.
+      state: !mut.serverConfirmed ? "unanswered" : everAcked ? "silent" : "unacknowledged",
       message: `No response from server for ${Math.round(ackWait / 1000)}s`,
       healthy: false
     };
   }
   if (!mut.serverConfirmed) {
-    return { message: "Waiting for server", healthy: true };
+    return { state: "unanswered", message: "Waiting for server", healthy: true };
   }
   if (mut.bondingError !== null) {
     return {
+      state: "partial",
       message: `Connected on one link; bonding unavailable (retrying): ${mut.bondingError}`,
+      cause: mut.bondingError,
       healthy: false
     };
   }
-  return { message: "Connected", healthy: true };
+  return {
+    state: everAcked || ackWait === 0 ? "connected" : "connecting",
+    message: "Connected",
+    healthy: true
+  };
 }
 
 /**
@@ -225,6 +241,9 @@ function linkStatus(ctx: ClientContext, ackWait: number): { message: string; hea
  */
 function publishLinkStatus(ctx: ClientContext, ackWait: number): void {
   const { state, mut } = ctx;
+  const { healthy, ...status } = linkStatus(ctx, ackWait);
+  const { message } = status;
+  ctx.metricsApi.metrics.linkStatus = status;
   if (state.stopped || state.socketRecoveryInProgress) {
     return;
   }
@@ -232,7 +251,6 @@ function publishLinkStatus(ctx: ClientContext, ackWait: number): void {
   if (state.isHealthy === false && shown !== mut.lastStatus) {
     return;
   }
-  const { message, healthy } = linkStatus(ctx, ackWait);
   if (shown === message) {
     return;
   }

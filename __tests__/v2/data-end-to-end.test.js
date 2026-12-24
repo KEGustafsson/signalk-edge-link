@@ -24,7 +24,7 @@ const secretKey = "12345678901234567890123456789012";
 
 function makeMetricsApi() {
   const metrics = {
-    startTime: Date.now(),
+    startedAt: performance.now(),
     deltasSent: 0,
     deltasReceived: 0,
     udpRetries: 0,

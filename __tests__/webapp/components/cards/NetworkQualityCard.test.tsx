@@ -87,7 +87,7 @@ describe("NetworkQualityCard", () => {
   describe("fields the API reported as absent", () => {
     function statValue(label: string): string | null {
       const item = screen
-        .getAllByText(`${label}:`)
+        .getAllByText(label)
         .map((el) => el.parentElement)
         .find(Boolean);
       return item?.querySelector(".stat-value")?.textContent ?? null;
