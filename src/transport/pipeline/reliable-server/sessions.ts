@@ -16,6 +16,7 @@ import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
   isCurrent,
+  isReplaced,
   isSamePlace,
   peerKeyOf,
   preAuthRateLimited,
@@ -85,10 +86,8 @@ function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): v
     (s) => s.address === place.address && s !== moving
   );
   const there = sessions.filter((s) => isSamePlace(s, place));
-  // Not for one that moves, which may not be there.
-  if (!moving) {
-    there.forEach((session) => forgetTelemetry(ctx, session));
-  }
+  // Not of a client that is still there: a recorded packet can be why we make room.
+  there.filter((s) => isReplaced(ctx, s)).forEach((s) => forgetTelemetry(ctx, s));
   const isPlaceFull = there.length >= MAX_SESSIONS_AT_PLACE;
   if (!isPlaceFull && sessions.length < MAX_SESSIONS_PER_IP) return;
   const least = leastNeeded(ctx, isPlaceFull ? there : sessions);

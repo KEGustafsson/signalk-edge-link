@@ -163,7 +163,7 @@ describe("when another client gets the address", () => {
       SECRET_KEY,
       from
     );
-  const telemetryPacket = (values) => {
+  const telemetryPacket = (values, from = client) => {
     const update = {
       source: { label: "signalk-edge-link-client-telemetry", type: "plugin" },
       timestamp: new Date().toISOString(),
@@ -174,7 +174,7 @@ describe("when another client gets the address", () => {
     };
     const delta = [{ context: "vessels.self", updates: [update] }];
     const compressed = zlib.brotliCompressSync(Buffer.from(JSON.stringify(delta)));
-    return client.buildDataPacket(encryptBinary(compressed, SECRET_KEY), {
+    return from.buildDataPacket(encryptBinary(compressed, SECRET_KEY), {
       compressed: true,
       encrypted: true
     });
@@ -299,6 +299,23 @@ describe("when another client gets the address", () => {
     expect(metrics.dataPacketsReceived).toBe(received + 2);
     expect(pipeline.getSequenceTracker()).toBe(tracker);
     expect(sent.filter((sentPacket) => sentPacket[3] === PacketType.NAK)).toEqual([]);
+  });
+
+  test("a recorded packet of somebody else does not take the readings of the client", async () => {
+    await hello("alpha", 1);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    const other = new PacketBuilder({
+      protocolVersion: 3,
+      secretKey: SECRET_KEY,
+      initialSequence: 1_000_000
+    });
+    await pipeline.receivePacket(telemetryPacket({ rtt: 900 }, other), SECRET_KEY, rinfo);
+    // It has a session of its own.
+    expect(pipeline.getMetrics().sessions).toMatchObject([{ clientId: null }]);
+    expect(metrics.remoteNetworkQuality).toMatchObject({ rtt: 42 });
+    await pipeline.receivePacket(telemetryPacket({ jitter: 7 }), SECRET_KEY, rinfo);
+    expect(reported()).toMatchObject([{ name: "alpha", rtt: 42 }]);
+    expect(metrics.remoteNetworkQuality).toMatchObject({ rtt: 42, jitter: 7 });
   });
 
   test.each([
