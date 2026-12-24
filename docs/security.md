@@ -196,7 +196,7 @@ If the vessel IP is dynamic (cellular), restrict by the operator's APN subnet, o
 
 - **No forward secrecy:** a compromised key decrypts all captured past traffic.
 - **Compression side-channel:** CRIME/BREACH class; low risk for structured, predictable telemetry.
-- **No client identity:** any party with the shared key can send and receive.
+- **No client identity:** any party with the shared key can send and receive, also under the name of another vessel.
 
 The planned key-rotation and key-agreement work is in [future-security-and-protocol-roadmap.md](future-security-and-protocol-roadmap.md).
 

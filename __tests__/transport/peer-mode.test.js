@@ -78,31 +78,46 @@ test("a Basic packet with another key is still a key that differs", async () => 
 
 describe("a flood of packets that are refused", () => {
   const [here, elsewhere] = [{ address: "10.0.0.1" }, { address: "10.0.0.2" }];
+  let now;
 
-  test("is not looked at packet by packet, and hides nothing from elsewhere", () => {
-    const { receive, noted, metrics } = receiver();
-    for (let i = 0; i < 100; i++) {
-      receive(data(OTHER), here);
-    }
-    receive(data(KEY), here);
-    expect(noted("refused-mode")).toBe(false);
-    receive(data(KEY), elsewhere);
-    expect(noted("refused-mode")).toBe(true);
-    expect(metrics.malformedPackets).toBe(102);
+  beforeEach(() => {
+    now = jest.spyOn(performance, "now").mockReturnValue(5000);
   });
 
-  test("is not looked at without end from many addresses either, for a second", () => {
-    const now = jest.spyOn(performance, "now").mockReturnValue(5000);
-    const { receive, noted } = receiver();
-    for (let i = 0; i < 300; i++) {
-      receive(data(OTHER), { address: `10.0.1.${i}` });
+  afterEach(() => now.mockRestore());
+
+  /** One with another key that is looked at leaves a debug message. */
+  const lookedAt = ({ app }) => app.debug.mock.calls.length;
+
+  test("is looked at 20 times for each address, and hides nothing from elsewhere", () => {
+    const own = receiver();
+    for (let i = 0; i < 20; i++) {
+      own.receive(data(OTHER), here);
     }
-    receive(data(KEY), here);
-    expect(noted("refused-mode")).toBe(false);
+    expect(lookedAt(own)).toBe(20);
+    own.receive(data(OTHER), here);
+    expect(lookedAt(own)).toBe(20);
+    own.receive(data(KEY), here);
+    expect(own.noted("refused-mode")).toBe(false);
+    own.receive(data(KEY), elsewhere);
+    expect(own.noted("refused-mode")).toBe(true);
+    expect(own.metrics.malformedPackets).toBe(23);
+  });
+
+  test("is looked at 200 times in all, and again after a second", () => {
+    const own = receiver();
+    for (let i = 0; i < 200; i++) {
+      own.receive(data(OTHER), { address: `10.0.1.${i}` });
+    }
+    expect(lookedAt(own)).toBe(200);
+    own.receive(data(OTHER), elsewhere);
+    expect(lookedAt(own)).toBe(200);
+    now.mockReturnValue(5999);
+    own.receive(data(KEY), here);
+    expect(own.noted("refused-mode")).toBe(false);
     now.mockReturnValue(6000);
-    receive(data(KEY), here);
-    expect(noted("refused-mode")).toBe(true);
-    now.mockRestore();
+    own.receive(data(KEY), here);
+    expect(own.noted("refused-mode")).toBe(true);
   });
 });
 
@@ -179,12 +194,13 @@ describe("an Advanced receiver and a security option that differs", () => {
     const [serverOptions, clientOptions, event] = rest;
     const { receive, noted, sent } = start(serverOptions);
     const foreign = data(OTHER, clientOptions);
+    // More than the packets that check a link for bonding have, which is an allowance of its own.
     for (let i = 0; i <= UDP_RATE_LIMIT_MAX_PACKETS; i++) {
       await receive(foreign);
     }
     await receive(data(KEY, clientOptions));
     expect(noted(event)).toBe(false);
-    // Nor does it use up what a link that is checked for bonding needs.
+    // So a link is still checked.
     const probe = Buffer.from("HBPROBE\0\0\0\x01\0");
     const tag = createHmac("sha256", KEY).update(probe).digest().subarray(0, 8);
     await receive(Buffer.concat([probe, tag]));
