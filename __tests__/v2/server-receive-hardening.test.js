@@ -441,6 +441,51 @@ describe("an ACK goes to its own client only", () => {
     expect(await askedAt()).toEqual([elsewhere, elsewhere, elsewhere]);
   });
 
+  describe("and if it is asked at two addresses", () => {
+    let session;
+    const askAt = async (...unreachable) => {
+      ctx.state.socketUdp.send = jest.fn((data, port, address, done) =>
+        done(unreachable.some((place) => place.port === port) ? new Error("no route") : null)
+      );
+      const { naksSent } = ctx.metrics;
+      await sendNAK(ctx, [1002], session);
+      const requests = [sendMetaRequest, sendFullStatusRequest].map((send) =>
+        send(ctx, session, SECRET)
+      );
+      const results = await Promise.allSettled(requests);
+      expect(ctx.state.socketUdp.send).toHaveBeenCalledTimes(6);
+      return { naks: ctx.metrics.naksSent - naksSent, results };
+    };
+
+    beforeEach(async () => {
+      await receivePacket(ctx, await dataPacket(1005, 6), SECRET, elsewhere);
+      session = sessionAt(ctx, other);
+      ctx.app.debug.mockClear();
+    });
+
+    test.each([
+      ["first", other, "10.0.0.6:6001"],
+      ["second", elsewhere, "10.0.0.7:6002"]
+    ])("one is enough, if the %s cannot be reached", async (_, place, name) => {
+      const { naks, results } = await askAt(place);
+      expect(naks).toBe(1);
+      expect(results.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
+      expect(ctx.app.error).not.toHaveBeenCalled();
+      const said = ctx.app.debug.mock.calls.flat();
+      const failure = `[v2-server] cannot send to ${name}: no route`;
+      expect(said.filter((text) => /cannot send/.test(text))).toEqual([failure, failure, failure]);
+    });
+
+    test("it fails if none can be reached", async () => {
+      const { naks, results } = await askAt(other, elsewhere);
+      const failure = "10.0.0.6:6001: no route, 10.0.0.7:6002: no route";
+      expect(naks).toBe(0);
+      expect(results.map(({ reason }) => reason?.message)).toEqual([failure, failure]);
+      expect(ctx.app.error.mock.calls).toEqual([[`Failed to send NAK chunk: ${failure}`]]);
+      expect(ctx.app.debug).not.toHaveBeenCalled();
+    });
+  });
+
   test("and the rest of a long NAK does not go to another run that has got its key", async () => {
     const session = sessionAt(ctx, other);
     const { key } = session;

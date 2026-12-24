@@ -258,14 +258,24 @@ function placesOf(ctx: ServerContext, { key, address, port }: Place & { key: str
   return free.length > 0 ? free : [from];
 }
 
-/** Send to a client, wherever it can be. */
+/** Send to a client, wherever it can be. It fails only if that fails at each of these places. */
 async function sendToClient(
   ctx: ServerContext,
   packet: Buffer,
   client: Place & { key: string }
 ): Promise<void> {
+  const places = placesOf(ctx, client);
   // All at once: one that cannot be reached does not keep it from the other.
-  await Promise.all(placesOf(ctx, client).map((place) => sendUDP(ctx, packet, place)));
+  const results = await Promise.allSettled(places.map((place) => sendUDP(ctx, packet, place)));
+  const failures = results.flatMap((result, i) => {
+    if (result.status === "fulfilled") return [];
+    const reason: unknown = result.reason;
+    return [
+      `${peerKeyOf(places[i])}: ${reason instanceof Error ? reason.message : String(reason)}`
+    ];
+  });
+  if (failures.length === places.length) throw new Error(failures.join(", "));
+  for (const failure of failures) ctx.app.debug(`[v2-server] cannot send to ${failure}`);
 }
 
 /**
@@ -304,11 +314,7 @@ export async function sendNAK(
         `Sent NAK to ${destination.address}:${destination.port}: missing=${chunk.join(", ")}`
       );
     } catch (err: unknown) {
-      app.error(
-        `Failed to send NAK chunk to ${destination.address}:${destination.port}: ${
-          err instanceof Error ? err.message : String(err)
-        }`
-      );
+      app.error(`Failed to send NAK chunk: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 }

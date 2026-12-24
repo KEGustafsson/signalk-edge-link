@@ -227,7 +227,7 @@ What has not arrived stays open, however many sequences came after it. For each 
 
 Once new FLEET_DATA has not been reported for 2 s, only that report keeps the run at the old address, and the server goes to where the packets of the run come from, also repeated ones.
 
-Until it goes on, the server answers DATA and a newer HELLO from the new address with an ACK to that address, and sends its NAKs and requests to both, but not to one where another run was heard later that has also said HELLO later: by `(epoch, timestamp)` if it is on the same vessel, else by `timestamp`. If that is so at both, they go to where the last new packet of the run came from. Repeated DATA of a run without an `epoch` gets no ACK there: the sequences of clients before 3.0 all start at 0, so another one that is there by now could take it for its own.
+Until it goes on, the server answers DATA and a newer HELLO from the new address with an ACK to that address, and sends its NAKs and requests to both, but not to one where another run was heard later that has also said HELLO later: by `(epoch, timestamp)` if it is on the same vessel, else by `timestamp`. If that leaves none, also for a run with only one address, they go to where its last new packet came from. Repeated DATA of a run without an `epoch` gets no ACK there: the sequences of clients before 3.0 all start at 0, so another one that is there by now could take it for its own.
 
 **Header sequence.** The client's packet builder writes its next DATA sequence into the HELLO header:
 

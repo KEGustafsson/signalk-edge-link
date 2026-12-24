@@ -1448,8 +1448,10 @@ describe("a boat", () => {
     await pass(1);
     expect(received("aurora")).toHaveLength(5);
     expect(addresses()).toEqual(["10.0.0.1:1000"]);
-    const errors = server.app.error.mock.calls.flat().join();
-    expect(errors.includes("NAK chunk to 10.0.0.1:1000: EHOSTUNREACH")).toBe(place !== null);
+    const said = server.app.debug.mock.calls.flat();
+    const failure = "[v2-server] cannot send to 10.0.0.1:1000: EHOSTUNREACH";
+    expect(said.includes(failure)).toBe(place !== null);
+    expect(server.app.error.mock.calls.flat().filter((text) => /NAK/.test(text))).toEqual([]);
   });
 
   describe("after an outage of many packets", () => {
