@@ -32,6 +32,7 @@ import {
   type ServerContext
 } from "./context";
 import { sendHelloAck } from "./fleet";
+import { confirmAnew } from "./fleet-confirm";
 import { helloNewer, type HelloOrder } from "./fleet-replay";
 import { moveSession, removeSession } from "./sessions";
 
@@ -369,6 +370,10 @@ export function followClients(ctx: ServerContext): void {
 function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
   ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
   const session = ctx.clientSessions.get(run.key);
-  if (session) moveSession(ctx, session, { address, port });
+  if (session) {
+    moveSession(ctx, session, { address, port });
+    // Somebody else can have sent a packet of the client from there.
+    if (session.fleet) confirmAnew(session.fleet);
+  }
   Object.assign(run, { address, port, visit: undefined });
 }

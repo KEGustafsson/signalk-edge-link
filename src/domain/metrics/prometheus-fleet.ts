@@ -52,7 +52,7 @@ function fleetCounters(fleet: NonNullable<Metrics["fleet"]>): Array<[string, str
     ["fleet_snapshots_sent_total", "Fleet join snapshots queued", fleet.snapshotsSent],
     [
       "fleet_packets_abandoned_total",
-      "FLEET_DATA given up: retransmits exhausted, evicted from a full queue, or too large to send",
+      "FLEET_DATA given up: retransmits exhausted, client address changed, evicted from a full queue, or too large to send",
       fleet.packetsAbandoned
     ],
     ["fleet_packets_received_total", "FLEET_DATA packets accepted", fleet.packetsReceived],

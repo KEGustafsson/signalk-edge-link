@@ -645,14 +645,21 @@ describe("H3 anti-replay", () => {
         return [...ctx.clientSessions.keys()].map((key) => ctx.runs.get(key).epoch);
       };
       await move(1);
+      const [first] = ctx.clientSessions.values();
+      const readings = { rtt: { value: 40, at: 1 } };
+      first.readings = readings;
       expect(await move(2)).toEqual([1001, 1002]);
+      // Somebody else can have sent what looks like the move.
+      expect(first.readings).toBe(readings);
       // They can be there, and the client that moves can be elsewhere.
       expect(await move(3)).toEqual([1001, 1002]);
       expect(epochAt(ctx, client)).toBe(1003);
       ctx.clientSessions.forEach((session) => {
         session.lastPacketTime -= 61_000;
       });
+      ctx.mut.telemetryOwnerSessionKey = first.key;
       expect(await move(4)).toEqual([1002, 1004]);
+      expect(ctx.mut.telemetryOwnerSessionKey).toBe(null);
     });
 
     test("are tried for a bound packet, but only a few", async () => {

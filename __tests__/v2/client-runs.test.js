@@ -977,6 +977,15 @@ describe("the fleet", () => {
     afterOneHello();
   });
 
+  test("goes on at once at a new port also after an outage of many packets", async () => {
+    boats.aurora.at = null;
+    await sail("borealis", 100);
+    boats.aurora.at = { ...SPOT, port: 1001 };
+    await sail("aurora", 1);
+    await sail("borealis", 4);
+    expect(received("borealis", boats.aurora)).toContain("borealis-103");
+  });
+
   test("goes on at a boat's new port while copies come from the old one", async () => {
     boats.aurora.at = { ...SPOT, port: 1001 };
     const isThere = [];

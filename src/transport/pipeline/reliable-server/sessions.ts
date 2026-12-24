@@ -85,15 +85,19 @@ function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): v
     (s) => s.address === place.address && s !== moving
   );
   const there = sessions.filter((s) => isSamePlace(s, place));
-  there.forEach((session) => forgetTelemetry(ctx, session));
+  // Not for one that moves, which may not be there.
+  if (!moving) {
+    there.forEach((session) => forgetTelemetry(ctx, session));
+  }
   const isPlaceFull = there.length >= MAX_SESSIONS_AT_PLACE;
   if (!isPlaceFull && sessions.length < MAX_SESSIONS_PER_IP) return;
   const least = leastNeeded(ctx, isPlaceFull ? there : sessions);
-  const { key } = moving && helloOf(ctx, least) > 0 ? moving : least;
-  removeSession(ctx, key);
+  const removed = moving && helloOf(ctx, least) > 0 ? moving : least;
+  forgetTelemetry(ctx, removed);
+  removeSession(ctx, removed.key);
   if (!isPlaceFull) {
     app.debug(
-      `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${place.address}: evicted session ${key}`
+      `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${place.address}: evicted session ${removed.key}`
     );
   }
 }
@@ -190,16 +194,8 @@ export function moveSession(
   { address, port }: Place
 ): void {
   makeRoomAt(ctx, { address, port }, session);
-  Object.assign(session, { address, port });
-  // Somebody else can have sent a packet of the client from there.
-  const { fleet } = session;
-  if (fleet) {
-    Object.assign(fleet, {
-      confirmed: false,
-      confirmFrom: fleet.nextSeq,
-      unconfirmedSentAt: 0,
-      awaiting: undefined
-    });
+  if (ctx.clientSessions.has(session.key)) {
+    Object.assign(session, { address, port });
   }
 }
 
@@ -208,6 +204,8 @@ export function removeSession(ctx: ServerContext, key: string): void {
   const session = ctx.clientSessions.get(key);
   if (!session) return;
   session.sequenceTracker.reset();
+  // What is being sent to its client stops.
+  session.fleet = null;
   ctx.clientSessions.delete(key);
   rememberDeparted(ctx, session);
 }

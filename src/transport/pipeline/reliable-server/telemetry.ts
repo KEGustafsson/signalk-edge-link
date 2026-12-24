@@ -233,7 +233,7 @@ function adoptOwnerRecord(remote: RemoteQuality, metrics: Metrics, own: RemoteQu
   }
 }
 
-/** Another client sends from this session's address now: drop what the last one reported. */
+/** The client of this session is gone, or another one sends from there: drop what it reported. */
 export function forgetTelemetry({ mut, metrics }: ServerContext, session: ClientSession): void {
   session.remoteTelemetry = null;
   session.readings = undefined;

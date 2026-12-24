@@ -341,6 +341,11 @@ export const FLEET_PATH_FILTER_MAX_PATTERNS = 32;
 export const FLEET_PATH_PATTERN_MAX_LENGTH = 128;
 /** Maximum missing sequences in one FLEET_NAK. */
 export const FLEET_MAX_NAK_SEQUENCES = 64;
+/**
+ * A client takes a FLEET_DATA so far ahead of the one it expects for a new start, and
+ * asks for nothing before it (SequenceTracker: more than 1024).
+ */
+export const FLEET_STREAM_SKIP = 1025;
 /** Default and bounds for the per-session fleet byte rate. */
 export const FLEET_DEFAULT_MAX_BYTES_PER_SEC = 8192;
 export const FLEET_MIN_MAX_BYTES_PER_SEC = 256;

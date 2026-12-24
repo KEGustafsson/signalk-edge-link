@@ -36,6 +36,8 @@ const { PacketParser, PacketType } = require("../../src/codec/packet-codec");
 const { decodeFleetPayload } = require("../../src/codec/fleet-payload");
 const { makeMetricsApi } = require("../helpers/metrics-fixture");
 
+const { randomBytes } = require("node:crypto");
+
 const secretKey = "12345678901234567890123456789012";
 
 /** A server context with one accepted fleet session and a captured socket. */
@@ -457,6 +459,11 @@ describe("fleet return routability", () => {
       const packet = ctx.packetBuilder.buildFleetNakPacket(session.fleet.stream, sequences);
       return handleFleetNak(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), to);
     };
+    /** As clients before 4.5.0 do: without the packets after it. */
+    const ack = (sequence, from = to) => {
+      const packet = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, sequence);
+      handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), from);
+    };
 
     beforeEach(async () => {
       ({ ctx, session, packets } = makeServer({ scope: "all" }));
@@ -509,6 +516,59 @@ describe("fleet return routability", () => {
       expect(await tick()).toEqual([0, 1, 4]);
     });
 
+    test("or nothing: the client gets an empty one there at once, until it has got one", async () => {
+      const wait = async () => {
+        const each = [];
+        for (let i = 0; i < 22; i++) {
+          each.push(...(await tick()));
+        }
+        return each;
+      };
+      ack(3, session);
+      move();
+      // Four times each, one after 20 s.
+      expect(await wait()).toEqual([4, 4, 4, 4, 5]);
+      ack(5);
+      expect(await wait()).toEqual([]);
+    });
+
+    test.each([
+      // A FLEET_ACK reports 32 packets after the one up to which it acknowledges all.
+      [null, 31, 31, 0],
+      [null, 32, 32 + 1025, 4],
+      [1, 33, 33, 0],
+      [1, 34, 34 + 1025, 2]
+    ])(
+      "with %p as the last one acknowledged, packet %i goes out as %i, and %i are given up",
+      async (acknowledged, next, first, givenUp) => {
+        if (acknowledged !== null) {
+          ack(acknowledged, session);
+        }
+        session.fleet.nextSeq = next;
+        move();
+        expect(session.fleet).toMatchObject({ confirmFrom: first, snapshotDue: givenUp > 0 });
+        expect(ctx.metrics.fleet.packetsAbandoned).toBe(givenUp);
+        expect(await tick()).toEqual([first]);
+      }
+    );
+
+    test("goes nowhere when the client's session ends because others are at its address", async () => {
+      for (const ts of [1000, 2000]) {
+        const run = unnamedRunAt(ctx, to);
+        run.lastHello = { epoch: ts, ts };
+        sessionOf(ctx, run);
+      }
+      enqueueValues(ctx, 1, now);
+      packets.length = 0;
+      const ticking = fleetTick(ctx);
+      // While the first packet of the batch is being sent.
+      move();
+      await ticking;
+      expect(ctx.clientSessions.has(session.key)).toBe(false);
+      expect(sent()).toEqual([0]);
+      expect(session).toMatchObject({ address: "10.0.0.1", port: 1 });
+    });
+
     test("is not drawn there by a copy of an earlier FLEET_NAK", async () => {
       move();
       await nak(0, 1, 2);
@@ -552,12 +612,33 @@ describe("fleet return routability", () => {
     session.fleet.awaiting = undefined;
     await tick(9000);
     expect(session.fleet.awaiting).toEqual({ sequence: first, since: 9000 });
-    report((first - 1) >>> 0);
+    report((first - 2) >>> 0);
     expect(session.fleet.awaiting).toBeDefined();
     // Behind one that is missing.
     report((first - 2) >>> 0, { received: 1 << 1 });
     expect(session.fleet.awaiting).toBe(undefined);
     mono.mockRestore();
+  });
+
+  test("a session gets no second packet while the first one waits for the budget", async () => {
+    const { ctx, session, packets } = makeServer({ scope: "all" }, { confirmed: false });
+    const send = async (length) => {
+      onFleetDelta(ctx, {
+        context: "vessels.other",
+        updates: [
+          { $source: "x", values: [{ path: "p", value: randomBytes(length).toString("hex") }] }
+        ]
+      });
+      session.lastPacketTime = now;
+      await fleetTick(ctx);
+    };
+    await send(500);
+    expect(fleetDataSent(packets).distinct).toBe(1);
+    now += 21_000;
+    // Enough for the next one, but not to send this one again.
+    Object.assign(session.fleet, { tokens: packets[0].length - 1, lastRefillAt: now });
+    await send(10);
+    expect(fleetDataSent(packets)).toEqual({ sends: 1, distinct: 1 });
   });
 
   test("a session that is not confirmed gets nothing when there is nothing for it", async () => {

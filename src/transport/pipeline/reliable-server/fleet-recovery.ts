@@ -19,6 +19,7 @@ import {
 import { ensureFleetMetrics } from "../../fleet/common";
 import { runsAt, type ServerContext, type ClientSession, type Place } from "./context";
 import type { FleetSessionState } from "./fleet";
+import { confirm, mayRepeat } from "./fleet-confirm";
 import { noteCopyFrom } from "./runs";
 import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
@@ -52,12 +53,15 @@ export async function retransmit(
   }
   const metrics = ensureFleetMetrics(ctx.metrics);
   for (const sequence of sequences) {
+    if (session.fleet !== fleetSession) {
+      return;
+    }
     refillTokens(fleetSession, Date.now());
     const entry = fleetSession.retransmitQueue.get(sequence);
     // An ACK handled while an earlier send of this batch was awaited may
     // report this packet received since the batch was chosen, or the client's
     // address have changed.
-    if (!entry || !canRepeat(fleetSession, sequence)) {
+    if (!entry || selectivelyAcked(fleetSession, sequence) || !mayRepeat(fleetSession, sequence)) {
       continue;
     }
     if (!budgetCovers(fleetSession, entry.packet.length)) {
@@ -115,16 +119,6 @@ function selectivelyAcked(fleetSession: FleetSessionState, seq: number): boolean
   return offset < 32 && ((sack.bits >>> offset) & 1) === 1;
 }
 
-/**
- * Whether a packet can go to the client again. If the client has not confirmed its
- * address, only what was sent there can.
- */
-function canRepeat(fleetSession: FleetSessionState, seq: number): boolean {
-  const { confirmed, confirmFrom } = fleetSession;
-  const isForHere = confirmed || confirmFrom === null || serialAtOrAfter(seq, confirmFrom);
-  return isForHere && !selectivelyAcked(fleetSession, seq);
-}
-
 /** Timed-out packets retransmitted per session per tick, oldest first. */
 const STALE_RETRANSMITS_PER_TICK = 16;
 
@@ -149,7 +143,8 @@ export async function retransmitStale(
       return (
         !!entry &&
         now - entry.timestamp >= FLEET_RETRANSMIT_AFTER_MS &&
-        canRepeat(fleetSession, seq)
+        !selectivelyAcked(fleetSession, seq) &&
+        mayRepeat(fleetSession, seq)
       );
     })
     .slice(0, STALE_RETRANSMITS_PER_TICK);
@@ -174,14 +169,6 @@ function sessionOfStream(
     ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
   }
   return (session as ClientSession & { fleet: FleetSessionState }) ?? null;
-}
-
-/** The client reports a packet that arrived. If it was sent to its address, it is there. */
-function confirm(fleetSession: FleetSessionState, arrived: number): void {
-  const { confirmFrom } = fleetSession;
-  if (confirmFrom === null || serialAtOrAfter(arrived, confirmFrom)) {
-    fleetSession.confirmed = true;
-  }
 }
 
 /** A packet was sent. */
@@ -213,19 +200,17 @@ export function handleFleetAck(
     return;
   }
   session.fleet.retransmitQueue.acknowledge(sequence);
-  const bits = parsed.payload.length >= 12 ? parsed.payload.readUInt32BE(8) : 0;
-  confirm(session.fleet, sequence + 32 - Math.clz32(bits));
   // Optional bytes 8..11 (§15.5): bitmap of sequences received after the
   // cumulative one. A reordered older ACK does not replace a newer bitmap.
   // Two ACKs with the same cumulative sequence are merged: the client reports
   // only sequences it received, so whichever arrives last, both sets hold.
-  if (parsed.payload.length >= 12) {
-    const sack = session.fleet.sack;
-    if (!sack || serialAhead(sequence, sack.base)) {
-      session.fleet.sack = { base: sequence >>> 0, bits };
-    } else if (sack.base === sequence >>> 0) {
-      sack.bits = (sack.bits | bits) >>> 0;
-    }
+  const bits = parsed.payload.length >= 12 ? parsed.payload.readUInt32BE(8) : 0;
+  confirm(session.fleet, sequence + 32 - Math.clz32(bits));
+  const sack = session.fleet.sack;
+  if (!sack || serialAhead(sequence, sack.base)) {
+    session.fleet.sack = { base: sequence >>> 0, bits };
+  } else if (sack.base === sequence >>> 0) {
+    sack.bits = (sack.bits | bits) >>> 0;
   }
   noteReport(session.fleet, sequence);
   noteCopyFrom(ctx, ctx.runs.get(session.key)!, rinfo!);

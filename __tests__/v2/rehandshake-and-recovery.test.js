@@ -118,6 +118,7 @@ describe("session capacity: per-IP eviction runs before global eviction", () => 
     return {
       app: { debug: jest.fn(), error: jest.fn() },
       metrics: {},
+      mut: {},
       clientSessions: new Map(),
       runs: new Map(),
       nakTimeout: 1000,

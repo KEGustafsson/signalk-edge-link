@@ -25,6 +25,7 @@ import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
+import { isConfirmationDue, unconfirmedHeld } from "./fleet-confirm";
 import { awaitReport, retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
@@ -228,23 +229,6 @@ async function sendChunk(
   return true;
 }
 
-/** An unconfirmed stream waits after each packet, longer than that is sent again. */
-function unconfirmedHeld({ unconfirmedSentAt }: FleetSessionState): boolean {
-  return Date.now() - unconfirmedSentAt < FLEET_KEEPALIVE_MS;
-}
-
-/**
- * Whether there is anything to send: values, or else a packet without any if there are
- * some that wait for the client to report one from its new address.
- */
-function isFlushDue(fleetSession: FleetSessionState): boolean {
-  const { confirmed, pending, retransmitQueue } = fleetSession;
-  return (
-    pending.size > 0 ||
-    (!confirmed && retransmitQueue.getSize() > 0 && !unconfirmedHeld(fleetSession))
-  );
-}
-
 /** Take the next sequence, queue the packet for recovery, charge and send it. */
 async function transmitFleetData(
   ctx: ServerContext,
@@ -269,6 +253,10 @@ async function transmitFleetData(
   metrics.bytesSent += packet.length;
   metrics.valuesSent += valueCount;
 }
+
+/** Whether there are values to send, or a packet without any that confirms an address. */
+const isFlushDue = (fleetSession: FleetSessionState): boolean =>
+  fleetSession.pending.size > 0 || isConfirmationDue(fleetSession);
 
 /** Send as much of one session's pending values as its byte budget allows. */
 async function flushSession(ctx: ServerContext, session: ClientSession): Promise<void> {

@@ -1,0 +1,65 @@
+"use strict";
+
+/**
+ * Signal K Edge Link - Reliable Server Pipeline: whether the client of a fleet stream
+ * receives at its address (protocol-v3-spec §15.1, rule 4).
+ *
+ * Anybody can have sent the packet that the address is from. Until the client reports a
+ * FLEET_DATA that was sent there, only one at a time goes to it.
+ *
+ * @module transport/pipeline/reliable-server/fleet-confirm
+ */
+
+import { FLEET_KEEPALIVE_MS, FLEET_STREAM_SKIP } from "../../../foundation/constants";
+import { serialAtOrAfter, serialDistance } from "../../../foundation/serial";
+import type { FleetSessionState } from "./fleet";
+
+/** A FLEET_ACK reports up to this many packets after its cumulative sequence (§15.5). */
+const REPORTED_AHEAD = 32;
+
+/** The client reports a packet that arrived. If it was sent to its address, it is there. */
+export function confirm(fleetSession: FleetSessionState, arrived: number): void {
+  if (wasSentThere(fleetSession, arrived)) {
+    fleetSession.confirmed = true;
+  }
+}
+
+/** The client has another address, which it has to confirm. */
+export function confirmAnew(fleetSession: FleetSessionState): void {
+  const { sack, nextSeq } = fleetSession;
+  // A stream starts at 0, so without a FLEET_ACK its client waits for that.
+  if (serialDistance(sack?.base ?? 0xffffffff, nextSeq) > REPORTED_AHEAD) {
+    // It could miss so many that it cannot report the next one. One much further ahead is
+    // a new start for it. The queue drops the others, whatever their age. That makes a
+    // snapshot due, as it did for those that it has dropped before.
+    fleetSession.nextSeq = (nextSeq + FLEET_STREAM_SKIP) >>> 0;
+    fleetSession.retransmitQueue.expireOld(-1);
+  }
+  fleetSession.confirmed = false;
+  fleetSession.confirmFrom = fleetSession.nextSeq;
+  fleetSession.unconfirmedSentAt = 0;
+  fleetSession.awaiting = undefined;
+}
+
+/** Whether a packet was sent since the client has its address. */
+function wasSentThere({ confirmFrom }: FleetSessionState, sequence: number): boolean {
+  return confirmFrom === null || serialAtOrAfter(sequence, confirmFrom);
+}
+
+/** Whether a packet may go to the client's address again. */
+export function mayRepeat(fleetSession: FleetSessionState, sequence: number): boolean {
+  return fleetSession.confirmed || wasSentThere(fleetSession, sequence);
+}
+
+/** An unconfirmed stream waits while its last packet is in flight, or was sent recently. */
+export function unconfirmedHeld(fleetSession: FleetSessionState): boolean {
+  const { nextSeq, confirmFrom, retransmitQueue, unconfirmedSentAt } = fleetSession;
+  const isInFlight = nextSeq !== confirmFrom && !!retransmitQueue.get((nextSeq - 1) >>> 0);
+  return isInFlight || Date.now() - unconfirmedSentAt < FLEET_KEEPALIVE_MS;
+}
+
+/** Whether the client is to get a packet, if need be without values, to confirm its address. */
+export function isConfirmationDue(fleetSession: FleetSessionState): boolean {
+  const { confirmed, confirmFrom } = fleetSession;
+  return !confirmed && confirmFrom !== null && !unconfirmedHeld(fleetSession);
+}
