@@ -19,7 +19,8 @@ const {
   sendFullStatusRequest,
   sendMetaRequest,
   sendNAK,
-  sendPeriodicACKs
+  sendPeriodicACKs,
+  sendResyncAfterGap
 } = require("../../lib/transport/pipeline/reliable-server/sessions");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
@@ -436,6 +437,65 @@ describe("an ACK goes to its own client only", () => {
     expect(await askedAt()).toEqual([other, elsewhere, other, elsewhere, other, elsewhere]);
     await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
     expect(await askedAt()).toEqual([elsewhere, elsewhere, elsewhere]);
+    await receivePacket(ctx, helloPacket(9000, { epoch: 4 }), SECRET, elsewhere);
+    const { naksSent } = ctx.metrics;
+    ctx.app.debug.mockClear();
+    expect(await askedAt()).toEqual([]);
+    // Nothing was sent, so nothing says so.
+    expect(ctx.metrics.naksSent).toBe(naksSent);
+    const said = ctx.app.debug.mock.calls.map(([text]) => text);
+    expect(said.filter((text) => /Sent NAK/.test(text) || text.endsWith(session.key))).toEqual([]);
+  });
+
+  test("and it is asked for what is missing once it is heard again", async () => {
+    const missing = [];
+    for (const seq of [1006, 1007]) {
+      missing.push(await dataPacket(seq, seq));
+    }
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "performance"] });
+    await receivePacket(ctx, missing[0], SECRET, other);
+    await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
+    ctx.sent.length = 0;
+    jest.advanceTimersByTime(9000);
+    expect(ctx.sent.filter(({ data }) => data[3] === PacketType.NAK)).toEqual([]);
+    expect(ctx.metrics.abandonedSequences ?? 0).toBe(0);
+    await receivePacket(ctx, missing[1], SECRET, elsewhere);
+    jest.advanceTimersByTime(2000);
+    const naks = ctx.sent.filter(({ data }) => data[3] === PacketType.NAK);
+    expect(naks.length).toBeGreaterThan(0);
+    expect(naks.every(({ port }) => port === elsewhere.port)).toBe(true);
+  });
+
+  test("and for its values after a gap, also once it is heard again", async () => {
+    const session = sessionAt(ctx, other);
+    const asked = () => ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+    session.gapResyncPending = true;
+    await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
+    ctx.sent.length = 0;
+    sendResyncAfterGap(ctx, session);
+    expect(asked()).toEqual([]);
+    for (const seq of [1005, 1006]) {
+      await receivePacket(ctx, await dataPacket(seq, seq), SECRET, elsewhere);
+    }
+    expect(asked().map(({ port }) => port)).toEqual([elsewhere.port]);
+  });
+
+  test("and the rest of a long NAK does not go to another run that has got its key", async () => {
+    const session = sessionAt(ctx, other);
+    const { key } = session;
+    const missing = Array.from({ length: 300 }, (_, i) => 2000 + i);
+    ctx.sent.length = 0;
+    await sendNAK(ctx, missing, session);
+    expect(ctx.sent).toHaveLength(2);
+    ctx.sent.length = 0;
+    const sending = sendNAK(ctx, missing, session);
+    ctx.runs.set(key, { ...ctx.runs.get(key) });
+    await sending;
+    expect(ctx.sent).toHaveLength(1);
+    const again = sendNAK(ctx, missing, session);
+    ctx.clientSessions.delete(key);
+    await again;
+    expect(ctx.sent).toHaveLength(2);
   });
 });
 

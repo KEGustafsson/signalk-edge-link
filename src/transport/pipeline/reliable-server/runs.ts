@@ -35,6 +35,7 @@ import {
 import { confirmAnew } from "./fleet-confirm";
 import { flushSession } from "./fleet-sender";
 import { helloNewer, type HelloOrder } from "./fleet-replay";
+import { resetMetadataOrder } from "./hello-resync";
 import { makeRoomAt, removeSession } from "./sessions";
 
 /** After an outage of more packets than this, only the next HELLO tells whose they are. */
@@ -407,6 +408,8 @@ function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): voi
     Object.assign(session, { address, port });
     // Somebody else can have sent a packet of the client from there.
     if (session.fleet) confirmAnew(session, run);
+    // And METADATA from the last address, which looked like the client's.
+    if (!ctx.epochBoundAuth) resetMetadataOrder(session);
   }
   Object.assign(run, { address, port, visit: undefined, heardHere: run.heard });
   // The sooner it confirms the new address, the sooner it gets the values that wait.

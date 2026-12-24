@@ -284,9 +284,10 @@ application level by:
   client has a session of its own. A receiver MUST also take an envelope with
   `seq == 0` for a restart when the last `seq` was 8 or more, and clear its
   `lastMetaEnvSeq` / chunk state rather than dropping the envelope as stale. If
-  METADATA is not bound to an epoch (§5.1), the server clears that state at every
-  HELLO that it does not ignore as well, so one recorded envelope with a high `seq`
-  does not hide the client's own for good.
+  METADATA is not bound to an epoch (§5.1), the server clears that state as well at
+  every HELLO that it does not ignore and when it goes on at a new address of the
+  client, so one envelope of somebody else with a high `seq` does not hide the
+  client's own for good.
 - Anti-replay: the server refuses a copy of one of the last 10,000 METADATA
   packets, from any address and also after the session has expired. The header
   sequence cannot tell a copy: it starts at 0 in every run.

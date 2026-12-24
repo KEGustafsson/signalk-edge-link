@@ -801,10 +801,31 @@ describe("H3 anti-replay", () => {
         // As long as there is room, it can have more.
         expect(last.slice(99)).toEqual(Array(11).fill(100));
         const epochs = sessionsOf(ctx).map(({ epoch }) => epoch);
-        expect(epochs.slice(0, 41)).toEqual([
-          ...Array.from({ length: 40 }, (_, i) => 1001 + i),
-          1051
-        ]);
+        const theirs = Array.from({ length: 40 }, (_, i) => 1001 + i);
+        expect(epochs.slice(0, 41)).toEqual([...theirs, 1051]);
+        // Not while one is needed less, wherever that is.
+        await receivePacket(ctx, hello(201), SECRET, { ...client, port: 1 });
+        await receivePacket(ctx, hello(202), SECRET, at(202));
+        const now = sessionsOf(ctx).map(({ epoch }) => epoch);
+        expect(now).toEqual([...theirs.slice(1), ...epochs.slice(40), 1202]);
+        ctx.clientSessions.values().next().value.lastPacketTime -= 60_001;
+        await receivePacket(ctx, hello(203), SECRET, at(203));
+        expect(sessionsOf(ctx)[0].epoch).toBe(1003);
+      });
+
+      test.each([
+        ["alone", (run) => receivePacket(ctx, hello(run), SECRET, at(run))],
+        ["with DATA", (run) => start(run, at(run))]
+      ])("which HELLOs %s leave to half of the clients before 3.0", async (_, take) => {
+        const old = (i) => ({ address: `10.0.1.${i}`, port: 1 });
+        for (let i = 1; i <= MAX_CLIENT_SESSIONS; i++) {
+          await receivePacket(ctx, helloPacket(undefined, 0, { at: i }), SECRET, old(i));
+          await receivePacket(ctx, await dataPacket(0, i), SECRET, old(i));
+        }
+        for (let run = 1; run <= MAX_CLIENT_SESSIONS; run++) {
+          await take(run);
+        }
+        expect(sessionsOf(ctx).filter(({ epoch }) => !epoch)).toHaveLength(MAX_CLIENT_SESSIONS / 2);
       });
 
       test("until there are too many: then the one goes that was silent for the longest", async () => {

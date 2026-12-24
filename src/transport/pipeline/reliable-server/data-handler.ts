@@ -26,6 +26,7 @@ import {
   recordDataReceipt,
   sendAck,
   sendFullStatusRequest,
+  sendResyncAfterGap,
   sessionOf,
   udpPacketRateLimited
 } from "./sessions";
@@ -242,6 +243,7 @@ function trackDataSequence(
   if (session) {
     session.hasReceivedData = true;
     session.heardAt = metrics.lastHeardAt;
+    sendResyncAfterGap(ctx, session);
   }
   // On first DATA from a new session, request full-status replay if enabled.
   const isWanted = state.options?.requestFullStatusOnRestart;

@@ -93,11 +93,13 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
 
   makeRoomAt(ctx, address, run);
   if (clientSessions.size >= MAX_CLIENT_SESSIONS) {
-    // Nobody can take the sessions of all others from one address.
     const all = [...clientSessions.values()];
-    const there = all.filter((other) => other.address === address);
-    const isMany = there.length >= MANY_SESSIONS_AT_ADDRESS;
-    const removed = removeLeastNeeded(ctx, isMany ? there : all);
+    const isThere = (other: ClientSession) => other.address === address;
+    const isFree = (other: ClientSession) =>
+      isThere(other) || !other.hasReceivedData || needOf(ctx, other) < 0;
+    // Nobody can take the sessions of all others from one address.
+    const isMany = all.filter(isThere).length >= MANY_SESSIONS_AT_ADDRESS;
+    const removed = removeLeastNeeded(ctx, isMany ? all.filter(isFree) : all);
     app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${removed}`);
   }
 
@@ -116,7 +118,7 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
       // gap is not abandoned while the retransmit is still on its way.
       nakBackoff: true,
       onLossDetected: (missing: number[]) => {
-        if (!mayAnswer(ctx, session)) return false;
+        if (!mayAnswer(ctx, session) || placesOf(ctx, session).length === 0) return false;
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
         void sendNAK(ctx, missing, session);
         return true;
@@ -253,14 +255,16 @@ function placesOf(ctx: ServerContext, { key, address, port }: Place & { key: str
   return places.filter((place) => !isTaken(ctx, run, place));
 }
 
-/** Send to a client, wherever it can be. */
+/** Send to a client, wherever it can be. False if that is nowhere. */
 async function sendToClient(
   ctx: ServerContext,
   packet: Buffer,
   client: Place & { key: string }
-): Promise<void> {
+): Promise<boolean> {
+  const places = placesOf(ctx, client);
   // All at once: one that cannot be reached does not keep it from the other.
-  await Promise.all(placesOf(ctx, client).map((place) => sendUDP(ctx, packet, place)));
+  await Promise.all(places.map((place) => sendUDP(ctx, packet, place)));
+  return places.length > 0;
 }
 
 /**
@@ -278,17 +282,21 @@ export async function sendNAK(
   if (!destination) {
     return;
   }
+  const { key } = destination;
+  const [run, session] = [ctx.runs.get(key), ctx.clientSessions.get(key)];
 
   // Split large (coalesced) loss batches into MTU-safe NAK datagrams so a big
   // burst loss does not build one oversized, fragmenting packet. Each chunk is
   // sent independently: a failure on one chunk must not suppress the rest, since
   // the coalesced batch is cleared after this single callback (no retry path).
   for (let i = 0; i < missingSeqs.length; i += MAX_NAK_SEQUENCES_PER_PACKET) {
+    // While the last one was sent, another client can have got the key.
+    if (ctx.runs.get(key) !== run || ctx.clientSessions.get(key) !== session) return;
     const chunk = missingSeqs.slice(i, i + MAX_NAK_SEQUENCES_PER_PACKET);
     try {
-      bindBuilderEpochForPeer(ctx, destination.key);
+      bindBuilderEpochForPeer(ctx, key);
       const nakPacket = packetBuilder.buildNAKPacket(chunk);
-      await sendToClient(ctx, nakPacket, destination);
+      if (!(await sendToClient(ctx, nakPacket, destination))) continue;
 
       metrics.naksSent = (metrics.naksSent ?? 0) + 1;
       app.debug(
@@ -422,7 +430,7 @@ export async function sendFullStatusRequest(
   if (!mayAnswer(ctx, session)) return;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  await sendToClient(ctx, packet, session);
+  if (!(await sendToClient(ctx, packet, session))) return;
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${session.key}`);
 }
 
@@ -446,17 +454,21 @@ function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void
     return;
   }
   session.gapResyncPending = true;
-  setImmediate(() => {
-    session.gapResyncPending = false;
-    const secretKey = ctx.state.options?.secretKey;
-    if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
-      return;
-    }
-    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-      ctx.app.debug(
-        `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
+  setImmediate(() => sendResyncAfterGap(ctx, session));
+}
+
+/** Send the request that is due after a gap, unless there is nowhere to send it yet. */
+export function sendResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
+  if (!session.gapResyncPending || placesOf(ctx, session).length === 0) return;
+  session.gapResyncPending = false;
+  const secretKey = ctx.state.options?.secretKey;
+  if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
+    return;
+  }
+  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+    ctx.app.debug(
+      `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
+    );
   });
 }
 
@@ -471,7 +483,7 @@ export async function sendMetaRequest(
   // Errors propagate to the caller's .catch() so they are recorded once.
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildMetaRequestPacket({ secretKey });
-  await sendToClient(ctx, packet, session);
+  if (!(await sendToClient(ctx, packet, session))) return;
   ctx.app.debug(`[v2-server] META_REQUEST sent to ${session.key}`);
 }
 

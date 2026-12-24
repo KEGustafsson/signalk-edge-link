@@ -1020,6 +1020,21 @@ test("metadata from where only copies of a member's packets came is not taken fo
   expect(ctx.app.handleMessage).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  ["whatever came from the last one", false, 1],
+  ["in its order if that is bound to the run", true, 0]
+])("after a change of address, metadata counts %s", async (_, epochBoundAuth, count) => {
+  const { ctx, session } = makeServer();
+  ctx.app.handleMessage = jest.fn();
+  session.lastMetaEnvSeq = 100;
+  const run = ctx.runs.get(session.key);
+  noteHeardFrom(ctx, run, THERE, 0);
+  run.visit.since -= 2000;
+  followClients({ ...ctx, epochBoundAuth });
+  await receivePacket(ctx, metadataPacket(ctx, ["vessels.me"]), secretKey, THERE);
+  expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
+});
+
 describe("a client that is heard at the address of a session", () => {
   const place = { address: "10.0.0.1", port: 1 };
   const run = (key, heard, vessel, epoch, ts) => ({

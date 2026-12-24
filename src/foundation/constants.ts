@@ -87,7 +87,7 @@ export const BONDING_RTT_EMA_ALPHA = 0.2; // Exponential moving average alpha fo
 
 // Server session limits
 export const MAX_CLIENT_SESSIONS = 100; // Max concurrent client sessions per server instance
-/** If all are in use, an IP address with so many makes room for a new one from there itself. */
+/** One more from an IP address with so many takes no place of others whose data arrives. */
 export const MANY_SESSIONS_AT_ADDRESS = 50;
 /** A client's reported link quality counts as current for this long (ms). */
 export const REMOTE_TELEMETRY_TTL_MS = 15_000;
