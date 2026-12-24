@@ -12,7 +12,7 @@
  * @module transport/pipeline/reliable-server/hello-resync
  */
 
-import { serialAhead } from "../../../foundation/serial";
+import { serialAhead, serialDistance } from "../../../foundation/serial";
 import type { ClientRun, ClientSession, ServerContext } from "./context";
 import { removeSession } from "./sessions";
 
@@ -45,12 +45,17 @@ export function resetMetadataOrder(session: ClientSession): void {
  */
 export function joinSessions(ctx: ServerContext, run: ClientRun, unnamed: ClientRun): void {
   const session = ctx.clientSessions.get(run.key);
-  const own = session?.sequenceTracker;
+  const next = session?.sequenceTracker.expectedSeq ?? null;
+  if (unnamed.statusWanted) run.statusWanted = true;
   const arrived = ctx.clientSessions.get(unnamed.key)?.sequenceTracker.arrived() ?? [];
-  const next = own?.expectedSeq ?? null;
-  // It can also be from before.
-  if (session && own && next !== null && arrived.some((seq) => !serialAhead(next, seq))) {
-    own.goOnAt(next, [...own.arrived(), ...arrived]);
+  // The others are from before.
+  const later = next === null ? [] : arrived.filter((seq) => !serialAhead(next, seq));
+  if (session && later.length > 0) {
+    // In their order, as if they came now: what is missing between them is asked for.
+    later.sort((a, b) => serialDistance(next!, a) - serialDistance(next!, b));
+    const results = later.map((seq) => session.sequenceTracker.processSequence(seq));
+    // More than the window remembers. Those that it has forgotten did not get lost.
+    if (results.some(({ resynced }) => resynced)) session.lossBaseSeq = null;
     session.hasReceivedData = true;
     resetDedupBaseline(session);
   }

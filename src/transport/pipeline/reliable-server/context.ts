@@ -171,6 +171,8 @@ export interface ClientRun extends Place {
   heardHere: number;
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
+  /** All values of its client are wanted, but it could not be asked yet. */
+  statusWanted?: boolean;
   /** Where its last new DATA or newer HELLO came from. */
   from?: Place;
   /**

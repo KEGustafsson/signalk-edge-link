@@ -22,12 +22,11 @@ import {
   sendAck,
   sendUDP,
   sendMetaRequest,
-  sendFullStatusRequest,
   sessionOf,
   udpPacketRateLimited
 } from "./sessions";
 import { handleMetadataPacket } from "./metadata";
-import { handleDataPacket } from "./data-handler";
+import { handleDataPacket, requestWantedStatus } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { ensureFleetMetrics } from "../../fleet/common";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
@@ -209,32 +208,21 @@ function applyHello(
 
 /**
  * Prime the one-per-session control requests off the back of a HELLO: demand a
- * fresh metadata snapshot, and (when enabled) a full values snapshot.
+ * fresh metadata snapshot, and a full values snapshot if that is wanted.
  */
 function primeSessionRequests(ctx: ServerContext, session: ClientSession, secretKey: string): void {
-  const { app, state } = ctx;
   // HELLO is the earliest reliable indication of a live peer, so use it to
   // demand a fresh metadata snapshot. Capped at one per session.
   if (!session.metaRequested) {
     session.metaRequested = true;
     sendMetaRequest(ctx, session, secretKey).catch((err: unknown) => {
       session.metaRequested = false;
-      app.debug(
+      ctx.app.debug(
         `[v2-server] META_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
       );
     });
   }
-  // If the operator enabled full-status-on-restart, also request a values
-  // snapshot. Capped at one per session.
-  if (!session.statusRequested && state.options?.requestFullStatusOnRestart) {
-    session.statusRequested = true;
-    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-      session.statusRequested = false;
-      app.debug(
-        `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
-  }
+  requestWantedStatus(ctx, session, secretKey);
 }
 
 /** Handle a HELLO (0x04) packet: bind identity and prime meta/status requests. */

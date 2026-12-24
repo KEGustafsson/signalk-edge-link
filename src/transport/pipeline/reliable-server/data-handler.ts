@@ -222,7 +222,7 @@ function trackDataSequence(
   parsed: ParsedPacket,
   secretKey: string
 ): void {
-  const { app, state, metrics } = ctx;
+  const { app, metrics } = ctx;
 
   const seqResult = session
     ? session.sequenceTracker.processSequence(parsed.sequence)
@@ -246,21 +246,32 @@ function trackDataSequence(
   if (session) {
     session.hasReceivedData = true;
     session.heardAt = metrics.lastHeardAt;
-  }
-  // On first DATA from a new session, request full-status replay if enabled.
-  const isWanted = state.options?.requestFullStatusOnRestart;
-  if (session && !session.statusRequested && isWanted && mayAnswer(ctx, session)) {
-    session.statusRequested = true;
-    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-      session.statusRequested = false;
-      app.debug(
-        `[v2-server] FULL_STATUS_REQUEST (data trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
-  }
-  if (session) {
+    requestWantedStatus(ctx, session, secretKey);
     updateLossWindow(ctx, session, parsed.sequence >>> 0, seqResult.resynced);
   }
+}
+
+/**
+ * Ask a client for all its values if they are wanted: once with `requestFullStatusOnRestart`,
+ * and when an upstream server has asked for them. If it cannot be asked yet, its next HELLO
+ * or DATA gets here again.
+ */
+export function requestWantedStatus(
+  ctx: ServerContext,
+  session: ClientSession,
+  secretKey: string
+): void {
+  const run = ctx.runs.get(session.key);
+  const isEager = !session.statusRequested && ctx.state.options?.requestFullStatusOnRestart;
+  if (!run || !(run.statusWanted || isEager) || !mayAnswer(ctx, session)) return;
+  session.statusRequested = true;
+  run.statusWanted = false;
+  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+    run.statusWanted = true;
+    ctx.app.debug(
+      `[v2-server] FULL_STATUS_REQUEST to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  });
 }
 
 /** Log and record a DATA payload refused for exceeding MAX_PARSE_PAYLOAD_SIZE. */
