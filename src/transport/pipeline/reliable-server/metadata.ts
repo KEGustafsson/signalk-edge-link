@@ -499,10 +499,11 @@ export function handleMetadataPacket(
     }
     const run = verified ?? (rinfo && (runHeardAt(ctx, rinfo) ?? unnamedRunAt(ctx, rinfo)));
     // Before it starts a session, because that can end the one of a vessel's owner.
-    if (run && refuseForeign(ctx, byContext, run, rinfo)) {
+    if (run && refuseForeign(ctx, byContext, run, rinfo) && byContext.size === 0) {
       // A copy from elsewhere can be faster than the packet of the vessel's own session.
+      // But one that was used, if only in part, must not count again.
       ctx.recent.metadata.forget(parsed.payload);
-      if (byContext.size === 0) return;
+      return;
     }
     processMetaEnvelope(ctx, env, byContext, run ? sessionOf(ctx, run) : null);
   } catch (err: unknown) {

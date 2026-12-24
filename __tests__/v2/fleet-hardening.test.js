@@ -934,12 +934,15 @@ test.each([
   const { ctx } = makeServer();
   ctx.app.handleMessage = jest.fn();
   const packet = metadataPacket(ctx, contexts);
-  for (const count of counts) {
-    await receivePacket(ctx, packet, secretKey, { address: "10.0.0.2", port: 2 });
+  for (const [i, count] of counts.entries()) {
+    // A copy can come from anywhere.
+    await receivePacket(ctx, packet, secretKey, { address: "10.0.0.2", port: 2 + i });
     expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
     ctx.fleet.members.delete("vessels.me");
   }
   expect(ctx.metrics.fleet.originDrops).toBe(1);
+  // That of the member, and one for the packet that counted.
+  expect(ctx.clientSessions.size).toBe(2);
 });
 
 const HERE = { address: "10.0.0.1", port: 1 };
