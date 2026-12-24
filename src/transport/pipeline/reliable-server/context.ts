@@ -169,8 +169,11 @@ export interface ClientRun extends Place {
   vessel?: string;
   /** Where its last new DATA or newer HELLO came from. */
   from?: Place;
-  /** Another address that its packets come from lately, and the performance.now() of the first. */
-  visit?: Place & { since: number };
+  /**
+   * Another address that its packets come from lately, the performance.now() of the first,
+   * and its fleet stream with the next sequence then.
+   */
+  visit?: Place & { since: number; stream?: number; nextSeq?: number };
   /** Its client is not asked before this performance.now() whether it has left (runs.ts). */
   askAt?: number;
 }

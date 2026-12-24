@@ -348,25 +348,26 @@ function noteVisit(ctx: ServerContext, run: ClientRun, { address, port }: Place)
 /** Send fleet data to the old address, if need be without values. noteArrival gets the answer. */
 function askWhetherThere(ctx: ServerContext, run: ClientRun): void {
   const { key, visit, askAt = 0 } = run;
+  const session = ctx.clientSessions.get(key);
+  if (!visit || !session?.fleet) return;
+  const { stream, nextSeq, confirmed } = session.fleet;
+  // The stream can have started since the client was heard elsewhere.
+  if (visit.stream !== stream) Object.assign(visit, { stream, nextSeq });
   const now = performance.now();
-  if (!visit || !isReporting(ctx, run) || now < askAt) return;
+  if (!confirmed || now < askAt) return;
   run.askAt = now + ASK_MS;
-  void flushSession(ctx, ctx.clientSessions.get(key)!, true);
+  void flushSession(ctx, session, true);
 }
 
 /**
- * Whether a client has gone from the address that the server sends to. If it reports what
- * it gets there, that has not arrived for a while. Else nothing has come from there.
+ * Go on at the new address of each client that has not shown for a while that it is still
+ * at the old one: with packets from there (noteHeardFrom, noteCopyFrom), or with a report of
+ * what was sent there since (noteArrival), which the byte budget may not have allowed.
  */
-function hasLeft(ctx: ServerContext, run: ClientRun): boolean {
-  if (!run.visit || run.visit.since > performance.now() - QUIET_MS) return false;
-  return !isReporting(ctx, run) || isOutOfReach(ctx, run);
-}
-
-/** Go on at the new address of each client that is no more at the old one. */
 export function followClients(ctx: ServerContext): void {
+  const last = performance.now() - QUIET_MS;
   for (const run of ctx.runs.values()) {
-    if (hasLeft(ctx, run)) move(ctx, run, run.visit!);
+    if (run.visit && run.visit.since <= last) move(ctx, run, run.visit);
     else askWhetherThere(ctx, run);
   }
 }

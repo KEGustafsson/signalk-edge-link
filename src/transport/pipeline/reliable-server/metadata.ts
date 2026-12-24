@@ -393,6 +393,20 @@ function dispatchMetaEntries(
   return isComplete;
 }
 
+const hasSourceSnapshot = ({ kind, sources }: MetaEnvelope): boolean =>
+  kind === "sources" && !!sources && typeof sources === "object" && !Array.isArray(sources);
+
+/** Refuse an envelope with nothing in it, before it starts a session. */
+function isEmptyEnvelope({ app, metrics, recordError }: ServerContext, env: MetaEnvelope): boolean {
+  if (hasSourceSnapshot(env) || (Array.isArray(env.entries) && env.entries.length > 0)) {
+    return false;
+  }
+  metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+  app.debug("v2 META envelope has no entries, dropping");
+  recordError("general", "v2 META envelope has no entries");
+  return true;
+}
+
 /** Dispatch a decoded META envelope: dedup, then source-snapshot OR entries. */
 function processMetaEnvelope(
   ctx: ServerContext,
@@ -400,27 +414,14 @@ function processMetaEnvelope(
   env: MetaEnvelope,
   session: ClientSession | null
 ): void {
-  const { app, metrics, recordError } = ctx;
+  const { app } = ctx;
 
-  const hasSourceSnapshot =
-    env.kind === "sources" &&
-    env.sources !== null &&
-    typeof env.sources === "object" &&
-    !Array.isArray(env.sources);
-  const entries = Array.isArray(env.entries) ? env.entries : [];
-  if (!hasSourceSnapshot && entries.length === 0) {
-    metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    app.debug("v2 META envelope has no entries, dropping");
-    recordError("general", "v2 META envelope has no entries");
+  const isSnapshot = hasSourceSnapshot(env);
+  if (shouldDropEnvelopeBySeq(ctx, session, env, isSnapshot ? "source snapshot" : "META")) {
     return;
   }
 
-  const channel = hasSourceSnapshot ? "source snapshot" : "META";
-  if (shouldDropEnvelopeBySeq(ctx, session, env, channel)) {
-    return;
-  }
-
-  if (hasSourceSnapshot) {
+  if (isSnapshot) {
     const added = mergeSourceSnapshot(app, env.sources);
     app.debug(
       `v2 source snapshot received: sources=${Object.keys(env.sources || {}).length}, added=${added}, envSeq=${env.seq ?? "?"}`
@@ -473,7 +474,7 @@ export function handleMetadataPacket(
     // Decode, and therefore authenticate, before any state changes, so that an
     // unauthenticated datagram cannot populate the session table.
     const env = decodeMetaEnvelope(ctx, parsed, secretKey);
-    if (!env) {
+    if (!env || isEmptyEnvelope(ctx, env)) {
       return;
     }
     if (rinfo && !ctx.recent.metadata.add(parsed.payload)) {

@@ -268,6 +268,19 @@ describe("when another client gets the address", () => {
     expect(metrics.remoteNetworkQuality).toEqual({});
   });
 
+  test("others report as soon as the session of the last one has made room", async () => {
+    // Without an epoch, the server keeps five for an IP address.
+    for (let i = 0; i < 6; i++) {
+      await hello(`client-${i}`, undefined, {}, { ...rinfo, port: 1000 + i });
+      if (i === 0) {
+        await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+        expect(metrics.remoteNetworkQuality.rtt).toBe(42);
+      }
+    }
+    expect(pipeline.getMetrics().sessions).toHaveLength(5);
+    expect(metrics.remoteNetworkQuality).toEqual({});
+  });
+
   test("nor one that came before the server knew anybody there", async () => {
     const early = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
     await hello("bravo");

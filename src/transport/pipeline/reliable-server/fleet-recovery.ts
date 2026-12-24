@@ -167,19 +167,20 @@ function sessionOfStream(
   rinfo?: Place,
   verified?: ClientRun
 ): (ClientSession & { fleet: FleetSessionState }) | null {
-  const sessions = (rinfo ? runsAt(ctx, rinfo) : [])
-    .map(({ key }) => ctx.clientSessions.get(key))
-    .filter((session) => session?.fleet);
-  const session = sessions.find(
-    (s) => s!.fleet!.stream === stream && (!verified || verified.key === s!.key)
+  const fleetOf = ({ key }: ClientRun) => ctx.clientSessions.get(key)?.fleet;
+  const runs = (rinfo ? runsAt(ctx, rinfo) : []).filter(fleetOf);
+  // The tag is bound to an epoch, and two clients can have the same.
+  const run = runs.find(
+    (r) => fleetOf(r)!.stream === stream && (!verified || verified.epoch === r.epoch)
   );
-  if (session) {
-    session.lastPacketTime = Date.now();
-    session.heardAt = performance.now();
-  } else if (sessions.length > 0) {
-    ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
+  if (!run) {
+    if (runs.length > 0) ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
+    return null;
   }
-  return (session as ClientSession & { fleet: FleetSessionState }) ?? null;
+  const session = ctx.clientSessions.get(run.key)!;
+  session.lastPacketTime = Date.now();
+  session.heardAt = performance.now();
+  return session as ClientSession & { fleet: FleetSessionState };
 }
 
 /** FLEET_ACK from a client: release acknowledged packets. */

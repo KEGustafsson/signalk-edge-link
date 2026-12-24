@@ -675,6 +675,8 @@ describe("H3 anti-replay", () => {
         ctx = makeCtx(makeApp());
       });
 
+      afterEach(() => jest.restoreAllMocks());
+
       test("also if there are many at one IP address, or at one address and port", async () => {
         for (let run = 1; run <= 20; run++) {
           await receivePacket(ctx, hello(run), SECRET, at(run % 10));
@@ -741,27 +743,31 @@ describe("H3 anti-replay", () => {
 
       test("until there are too many: then the one goes that was silent for the longest", async () => {
         const another = (port) => ({ ...client, port });
-        for (let run = 1; run <= MAX_CLIENT_SESSIONS; run++) {
-          await receivePacket(ctx, hello(run), SECRET, at(run));
+        // Each has a time of its own.
+        const hellos = Array.from({ length: MAX_CLIENT_SESSIONS + 3 }, (_, i) => hello(i + 1));
+        const [ninth, tenth, last] = hellos.splice(MAX_CLIENT_SESSIONS);
+        jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+        for (const [i, packet] of hellos.entries()) {
+          await receivePacket(ctx, packet, SECRET, at(i));
         }
         const [first, second, third, fourth] = ctx.clientSessions.values();
         const isThere = ({ key }) => ctx.clientSessions.has(key);
         third.lastPacketTime -= 1000;
-        await receivePacket(ctx, hello(300), SECRET, client);
+        await receivePacket(ctx, ninth, SECRET, client);
         expect([first, second, third, fourth].map(isThere)).toEqual([true, true, false, true]);
         // Its client is gone after a minute. Else it is needed more than one without a HELLO.
         fourth.lastPacketTime -= 59_000;
         await receivePacket(ctx, await dataPacket(1, 1), SECRET, another(1));
         const [unnamed] = [...ctx.clientSessions.values()].slice(-1);
         expect([first, second, fourth, unnamed].map(isThere)).toEqual([true, true, false, true]);
-        second.lastPacketTime -= 59_000;
-        await receivePacket(ctx, hello(301), SECRET, another(2));
+        second.lastPacketTime -= 60_000;
+        await receivePacket(ctx, tenth, SECRET, another(2));
         expect([first, second, unnamed].map(isThere)).toEqual([true, true, false]);
         await receivePacket(ctx, await dataPacket(1, 2), SECRET, another(1));
         const [next] = [...ctx.clientSessions.values()].slice(-1);
         expect([first, second, next].map(isThere)).toEqual([true, false, true]);
-        first.lastPacketTime -= 61_000;
-        await receivePacket(ctx, hello(302), SECRET, another(3));
+        first.lastPacketTime -= 60_001;
+        await receivePacket(ctx, last, SECRET, another(3));
         expect([first, next].map(isThere)).toEqual([false, true]);
       });
     });

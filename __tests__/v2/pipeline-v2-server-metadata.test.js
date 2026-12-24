@@ -114,6 +114,8 @@ describe("pipeline-v2-server METADATA handling", () => {
     );
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 13001 });
     expect(app.handleMessage).not.toHaveBeenCalled();
+    // It does not take the place of a client either.
+    expect(pipeline.getMetrics().totalSessions).toBe(0);
   });
 
   test("ignores non-object envelopes", async () => {

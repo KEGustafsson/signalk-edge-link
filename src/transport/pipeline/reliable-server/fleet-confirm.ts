@@ -34,11 +34,11 @@ export function noteArrival(ctx: ServerContext, session: ClientSession, arrived:
     fleetSession.confirmed = true;
     fleetSession.unconfirmedSentAt = 0;
   }
-  if (!awaiting || !serialAtOrAfter(arrived, awaiting.sequence)) return;
-  fleetSession.awaiting = undefined;
-  // It got there after the client was heard elsewhere.
+  if (awaiting && serialAtOrAfter(arrived, awaiting.sequence)) fleetSession.awaiting = undefined;
+  // It is still there if it was sent after the client was heard elsewhere.
   const run = ctx.runs.get(session.key);
-  if (run?.visit && run.visit.since <= awaiting.since) run.visit = undefined;
+  const nextSeq = run?.visit?.nextSeq;
+  if (nextSeq !== undefined && serialAtOrAfter(arrived, nextSeq)) run!.visit = undefined;
 }
 
 /**

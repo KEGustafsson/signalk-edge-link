@@ -12,6 +12,7 @@ import { ClientWindow } from "../../reliability/client-window";
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientSession } from "./context";
 import { rememberDeparted } from "./senders";
+import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
   isCurrent,
@@ -43,11 +44,13 @@ function needOf(ctx: ServerContext, session: ClientSession): number {
 
 /** Remove the session that is needed least. Of several, the one silent for the longest. */
 function removeLeastNeeded(ctx: ServerContext, sessions: ClientSession[]): string {
-  const { key } = sessions.reduce((a, b) =>
+  const least = sessions.reduce((a, b) =>
     (needOf(ctx, b) - needOf(ctx, a) || b.lastPacketTime - a.lastPacketTime) < 0 ? b : a
   );
-  removeSession(ctx, key);
-  return key;
+  // Else those of others would not count until its last readings are too old.
+  forgetTelemetry(ctx, least);
+  removeSession(ctx, least.key);
+  return least.key;
 }
 
 /**

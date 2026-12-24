@@ -431,14 +431,16 @@ describe("fleet return routability", () => {
   });
 
   test.each([
-    ["keeps the client there if it was sent since the client is heard elsewhere", 1000, false],
-    ["does not if it was sent before", 2500, true]
-  ])("a report of a packet at the old address %s", (_, age, isVisiting) => {
+    ["keeps the client there if it was sent since the client is heard elsewhere", 4, 4, false],
+    ["does so too if an earlier one has not been reported", 2, 4, false],
+    ["does not if it was sent before", 4, 5, true]
+  ])("a report of a packet at the old address %s", (_, awaited, nextSeq, isVisiting) => {
     const { ctx, session } = makeServer();
     const run = ctx.runs.get(session.key);
     session.fleet.nextSeq = 5;
-    session.fleet.awaiting = { sequence: 4, since: performance.now() - age };
-    run.visit = { address: "10.0.0.2", port: 2, since: performance.now() - 1900 };
+    session.fleet.awaiting = { sequence: awaited, since: performance.now() - 2500 };
+    const { stream } = session.fleet;
+    run.visit = { address: "10.0.0.2", port: 2, since: performance.now() - 1900, stream, nextSeq };
     const ack = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, 4);
     handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { epoch: 0 }), { ...session });
     expect(session.fleet.awaiting).toBe(undefined);
@@ -463,6 +465,12 @@ describe("fleet return routability", () => {
     expect(fleet.awaiting).toBeDefined();
     await receive(build(of(5), fleet.stream));
     expect(fleet.awaiting).toBe(undefined);
+    // Another client has started in the same millisecond.
+    await receive(of(5).buildHelloPacket({ clientId: "d", instanceId: "d", epoch: 5 }));
+    expect(runsAt(ctx, session).map(({ epoch }) => epoch)).toEqual([5, 6, 5]);
+    fleet.awaiting = { sequence: 4, since: performance.now() };
+    await receive(build(of(5), fleet.stream));
+    expect(fleet.awaiting).toBe(undefined);
   });
 
   describe("after a change of address, what was in flight before", () => {
@@ -478,7 +486,7 @@ describe("fleet return routability", () => {
       followClients(ctx);
     };
     const flushed = async () => {
-      while (session.fleet.flushing) {
+      while (session.fleet?.flushing) {
         await new Promise(setImmediate);
       }
     };
@@ -665,18 +673,65 @@ describe("fleet return routability", () => {
       expect(asked).toEqual([0, 500, 1000, 1500]);
     });
 
-    test("is not given up before the client could be asked", async () => {
+    test.each([
+      ["without values if there are none", 0],
+      ["with the values that wait", 3]
+    ])("is asked for %s", async (_, waiting) => {
+      ack(3, session);
+      enqueueValues(ctx, waiting, now);
+      noteHeardFrom(ctx, ctx.runs.get(session.key), to);
+      await flushed();
+      const { packet } = session.fleet.retransmitQueue.get(4);
+      expect(sent()).toEqual([4]);
+      expect(await decodeAll([packet])).toHaveLength(waiting);
+      expect(session.fleet.pending.size).toBe(0);
+    });
+
+    test.each([
+      ["none", null],
+      ["another one", { stream: 1, nextSeq: 500 }]
+    ])("is asked for also if there was %s when the doubt began", async (_, before) => {
       const run = ctx.runs.get(session.key);
-      session.fleet.flushing = true;
+      const { fleet } = session;
+      session.fleet = before && { ...fleet, ...before };
       noteHeardFrom(ctx, run, to);
-      session.fleet.flushing = false;
-      run.visit.since -= 2000;
-      run.askAt -= 500;
+      await flushed();
+      sent();
+      session.fleet = fleet;
+      run.askAt = 0;
       followClients(ctx);
       await flushed();
       expect(sent()).toEqual([4]);
+      expect(run.visit).toMatchObject(to);
+      ack(4, session);
+      expect(run.visit).toBe(undefined);
+    });
+
+    test("shows that the client is there also if another one has been sent since", async () => {
+      const run = ctx.runs.get(session.key);
+      ack(3, session);
+      noteHeardFrom(ctx, run, to);
+      await flushed();
+      run.askAt = 0;
+      followClients(ctx);
+      await flushed();
+      expect(sent()).toEqual([4, 5]);
+      ack(4, session);
+      expect(run.visit).toBe(undefined);
+    });
+
+    test("is not waited for if the byte budget allows none", async () => {
+      ack(3, session);
+      enqueueValues(ctx, 3, now);
+      Object.assign(session.fleet, { tokens: -3000, lastRefillAt: now });
+      const run = ctx.runs.get(session.key);
+      noteHeardFrom(ctx, run, to);
+      await flushed();
+      expect(sent()).toEqual([]);
+      run.visit.since -= 1900;
+      followClients(ctx);
       expect(session.port).toBe(1);
-      session.fleet.awaiting.since -= 2000;
+      run.visit.since -= 100;
       followClients(ctx);
       expect(session.port).toBe(2);
     });
