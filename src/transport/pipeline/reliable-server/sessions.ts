@@ -118,7 +118,7 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
       // gap is not abandoned while the retransmit is still on its way.
       nakBackoff: true,
       onLossDetected: (missing: number[]) => {
-        if (!mayAnswer(ctx, session) || placesOf(ctx, session).length === 0) return false;
+        if (!mayAnswer(ctx, session)) return false;
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
         void sendNAK(ctx, missing, session);
         return true;
@@ -245,26 +245,27 @@ export function sendUDP(
 
 /**
  * Where a client can be: at its address, and where its last packet came from. Not where
- * another one is by now, which would take a request to this one for its own.
+ * another one is by now, which would take a request to this one for its own. If others are
+ * at both, it is asked where it was heard last.
  */
 function placesOf(ctx: ServerContext, { key, address, port }: Place & { key: string }): Place[] {
   const run = ctx.runs.get(key);
-  const places: Place[] = [{ address, port }];
-  if (!run) return places;
-  if (run.from && !isSamePlace(run.from, places[0])) places.push(run.from);
-  return places.filter((place) => !isTaken(ctx, run, place));
+  const place = { address, port };
+  if (!run) return [place];
+  const { from = place } = run;
+  const places = isSamePlace(from, place) ? [place] : [place, from];
+  const free = places.filter((other) => !isTaken(ctx, run, other));
+  return free.length > 0 ? free : [from];
 }
 
-/** Send to a client, wherever it can be. False if that is nowhere. */
+/** Send to a client, wherever it can be. */
 async function sendToClient(
   ctx: ServerContext,
   packet: Buffer,
   client: Place & { key: string }
-): Promise<boolean> {
-  const places = placesOf(ctx, client);
+): Promise<void> {
   // All at once: one that cannot be reached does not keep it from the other.
-  await Promise.all(places.map((place) => sendUDP(ctx, packet, place)));
-  return places.length > 0;
+  await Promise.all(placesOf(ctx, client).map((place) => sendUDP(ctx, packet, place)));
 }
 
 /**
@@ -296,7 +297,7 @@ export async function sendNAK(
     try {
       bindBuilderEpochForPeer(ctx, key);
       const nakPacket = packetBuilder.buildNAKPacket(chunk);
-      if (!(await sendToClient(ctx, nakPacket, destination))) continue;
+      await sendToClient(ctx, nakPacket, destination);
 
       metrics.naksSent = (metrics.naksSent ?? 0) + 1;
       app.debug(
@@ -430,7 +431,7 @@ export async function sendFullStatusRequest(
   if (!mayAnswer(ctx, session)) return;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  if (!(await sendToClient(ctx, packet, session))) return;
+  await sendToClient(ctx, packet, session);
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${session.key}`);
 }
 
@@ -454,21 +455,17 @@ function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void
     return;
   }
   session.gapResyncPending = true;
-  setImmediate(() => sendResyncAfterGap(ctx, session));
-}
-
-/** Send the request that is due after a gap, unless there is nowhere to send it yet. */
-export function sendResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
-  if (!session.gapResyncPending || placesOf(ctx, session).length === 0) return;
-  session.gapResyncPending = false;
-  const secretKey = ctx.state.options?.secretKey;
-  if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
-    return;
-  }
-  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-    ctx.app.debug(
-      `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+  setImmediate(() => {
+    session.gapResyncPending = false;
+    const secretKey = ctx.state.options?.secretKey;
+    if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
+      return;
+    }
+    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+      ctx.app.debug(
+        `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
   });
 }
 
@@ -483,7 +480,7 @@ export async function sendMetaRequest(
   // Errors propagate to the caller's .catch() so they are recorded once.
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildMetaRequestPacket({ secretKey });
-  if (!(await sendToClient(ctx, packet, session))) return;
+  await sendToClient(ctx, packet, session);
   ctx.app.debug(`[v2-server] META_REQUEST sent to ${session.key}`);
 }
 

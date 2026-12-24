@@ -110,8 +110,7 @@ export interface ClientSession {
    *  source reference it sent was unknown (0: never). */
   lastSourceRefRequestAt: number;
   /** A FULL_STATUS_REQUEST for abandoned gaps is queued for this turn of the
-   *  event loop, so one loss burst sends one request. Or until the client is
-   *  heard again, if another one is wherever it can be. */
+   *  event loop, so one loss burst sends one request. */
   gapResyncPending: boolean;
   /** Fleet sharing state while this session is accepted (protocol-v3-spec
    *  §15); null or absent otherwise. */
