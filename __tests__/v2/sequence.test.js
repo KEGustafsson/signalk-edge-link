@@ -644,6 +644,36 @@ describe("SequenceTracker", () => {
     });
   });
 
+  describe("sequences that cannot be asked for yet", () => {
+    test.each([
+      ["the next packet", (tracker) => tracker.processSequence(103)],
+      ["it is told to ask", (tracker) => tracker.askForMissing()]
+    ])("leave no timers running, and are asked for as often after %s", (_, goOn) => {
+      jest.useFakeTimers();
+      try {
+        const asked = [];
+        let isPossible = false;
+        const t = new SequenceTracker({
+          nakTimeout: 50,
+          maxNakRounds: 3,
+          onLossDetected: (seqs) => isPossible && asked.push(seqs) > 0
+        });
+        t.processSequence(100);
+        t.processSequence(102);
+        jest.advanceTimersByTime(60);
+        expect(jest.getTimerCount()).toBe(0);
+        isPossible = true;
+        goOn(t);
+        jest.advanceTimersByTime(50 * 5);
+        expect(asked).toEqual([[101], [101], [101]]);
+        expect(t.abandonedCount).toBe(1);
+      } finally {
+        jest.clearAllTimers();
+        jest.useRealTimers();
+      }
+    });
+  });
+
   describe("permanently lost sequences", () => {
     test("advances past a gap the sender never fills, instead of stalling", () => {
       jest.useFakeTimers();

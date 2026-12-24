@@ -203,6 +203,8 @@ function applyHello(
     // After a `resync` the client resends what is unacknowledged, from before this sequence.
     placeWindow(session, run, helloSequence);
   }
+  // Until now, there may have been nowhere to ask for what is missing.
+  session.sequenceTracker.askForMissing();
   checkPathDictionary(ctx, session, info);
 }
 

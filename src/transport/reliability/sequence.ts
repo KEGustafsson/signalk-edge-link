@@ -16,7 +16,10 @@ interface SequenceTrackerConfig {
   nakTimeout?: number;
   maxGapTracking?: number;
   behindResyncThreshold?: number;
-  /** Asks for them. False if that is not possible yet: then the round does not count. */
+  /**
+   * Asks for them. False if that is not possible yet: then the round does not count, and
+   * they are due again after the next packet or {@link askForMissing}.
+   */
   onLossDetected?: (sequences: number[]) => boolean | void;
   /** NAK rounds per missing sequence before it is declared permanently lost. */
   maxNakRounds?: number;
@@ -396,6 +399,11 @@ export class SequenceTracker {
     return missing;
   }
 
+  /** Ask for what is missing, also if that was not possible the last time. */
+  askForMissing(): void {
+    this.getMissingSequences().forEach((seq) => this._scheduleNAK(seq));
+  }
+
   /**
    * Reset all state and cancel pending timers
    */
@@ -615,7 +623,8 @@ export class SequenceTracker {
     }
     this._pendingNAKs.clear();
     if (batch.length > 0 && this.onLossDetected(batch) === false) {
-      batch.forEach((seq) => this._nakAttempts.delete(seq));
+      // It can take long until it is, so no timers run until then.
+      batch.forEach((seq) => this._cancelNAK(seq));
     }
   }
 
