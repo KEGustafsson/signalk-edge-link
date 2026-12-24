@@ -50,7 +50,7 @@ function refuseCopy(
   if (session?.sequenceTracker.receivedSeqs.has(sequence)) {
     app.debug(`v2 duplicate DATA rejected: seq=${sequence}`);
     metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
-    noteCopyFrom(ctx, run!, place);
+    noteCopyFrom(ctx, run!, place, sequence);
     // The client stops sending it again. It can be at a new address by now.
     if (canAckTo(ctx, session, place)) void sendAck(ctx, session, place);
     return;
@@ -90,6 +90,6 @@ export function admitData(
   }
   noteData(run, sequence);
   ctx.recent.data.add(payload, labelOf(run, sequence));
-  noteHeardFrom(ctx, run, place);
+  noteHeardFrom(ctx, run, place, sequence);
   return run;
 }

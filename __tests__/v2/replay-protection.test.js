@@ -551,13 +551,38 @@ describe("H3 anti-replay", () => {
       const awaiting = ms === null ? undefined : { sequence: 1, since: performance.now() - ms };
       ctx.clientSessions.get(run.key).fleet = { awaiting };
       const isVisited = () => run.visit !== undefined;
-      noteCopyFrom(ctx, run, stranger);
+      noteCopyFrom(ctx, run, stranger, 5001);
       expect(isVisited()).toBe(isMoving);
-      noteCopyFrom(ctx, run, client);
+      noteCopyFrom(ctx, run, client, 5001);
       expect(isVisited()).toBe(isMoving);
       ctx.clientSessions.get(run.key).fleet = null;
-      noteCopyFrom(ctx, run, client);
+      noteCopyFrom(ctx, run, client, 5001);
       expect(isVisited()).toBe(false);
+    });
+
+    // Somebody who is faster sends what it sends. What it has sent before can be late.
+    test.each([
+      ["the first one", [5002], 5002, true],
+      ["the first one, after another", [5002, 5003], 5002, true],
+      ["the last one", [5002, 5003], 5003, true],
+      ["the last one, when the number has gone round", [0xffffffff, 0], 0, true],
+      ["one before them", [5002, 5003], 5001, false],
+      ["one before them, when the number has gone round", [0, 1], 0xffffffff, false]
+    ])(
+      "is still there if a copy comes from there of %s that came from elsewhere",
+      (_, sequences, copied, isThere) => {
+        sequences.forEach((seq, i) =>
+          noteHeardFrom(ctx, run, { ...stranger, port: 6001 + i }, seq)
+        );
+        noteCopyFrom(ctx, run, client, copied);
+        expect(run.visit === undefined).toBe(isThere);
+      }
+    );
+
+    test("is not still there if a copy of its last HELLO comes from there", async () => {
+      await send([5002], stranger);
+      await receive(helloPacket(1000, 5000, { at: 1_000_000 }));
+      expect(run.visit).toMatchObject(stranger);
     });
 
     test("goes before what is of nobody, also if that is nearer", async () => {

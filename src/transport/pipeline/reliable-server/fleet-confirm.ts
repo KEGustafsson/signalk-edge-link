@@ -5,7 +5,8 @@
  * receives at its address (protocol-v3-spec §15.1, rule 4).
  *
  * Anybody can have sent the packet that the address is from. Until the client reports a
- * FLEET_DATA that was sent there, only one at a time goes to it.
+ * FLEET_DATA that was sent there, only one at a time goes to it, without values if the
+ * stream has had another address before.
  *
  * @module transport/pipeline/reliable-server/fleet-confirm
  */
@@ -78,16 +79,20 @@ export function mayRepeat(fleetSession: FleetSessionState, sequence: number): bo
   return fleetSession.confirmed || wasSentThere(fleetSession, sequence);
 }
 
-/** An unconfirmed stream waits while its last packet is in flight, or was sent recently. */
-export function isHeld(fleetSession: FleetSessionState): boolean {
+/**
+ * Whether a packet has to wait: an unconfirmed stream has one in flight, and a new one every
+ * 20 s. Values wait for a new address to be confirmed.
+ */
+export function isHeld(fleetSession: FleetSessionState, hasValues = true): boolean {
   const { confirmed, nextSeq, confirmFrom, retransmitQueue, unconfirmedSentAt } = fleetSession;
   if (confirmed) return false;
+  if (hasValues && confirmFrom !== null) return true;
   const isInFlight = nextSeq !== confirmFrom && !!retransmitQueue.get((nextSeq - 1) >>> 0);
   return isInFlight || Date.now() - unconfirmedSentAt < FLEET_KEEPALIVE_MS;
 }
 
-/** Whether the client is to get a packet, if need be without values, to confirm its address. */
+/** Whether the client is to get a packet without values, to confirm its new address. */
 export function isConfirmationDue(fleetSession: FleetSessionState): boolean {
   const { confirmed, confirmFrom } = fleetSession;
-  return !confirmed && confirmFrom !== null && !isHeld(fleetSession);
+  return !confirmed && confirmFrom !== null && !isHeld(fleetSession, false);
 }

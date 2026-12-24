@@ -14,7 +14,7 @@ import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
 import { keyOptions, reportReceiveError } from "./receive-errors";
 import { helloOrder } from "./fleet-replay";
 import { identifySender } from "./senders";
-import { forgetReplaced } from "./telemetry";
+import { releaseSlotAt } from "./telemetry";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { PacketFlags, PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
@@ -273,7 +273,7 @@ function handleHelloPacket(
   applyHello(ctx, session, info, run, sequence);
   const { clientId, sourceClientInstanceId, sender } = session;
   run.identity = { clientId, sourceClientInstanceId, sender };
-  forgetReplaced(ctx, rinfo);
+  releaseSlotAt(ctx, rinfo);
   primeSessionRequests(ctx, session, secretKey);
   handleFleetHello(ctx, session, info);
   if (!isSamePlace(session, rinfo)) {

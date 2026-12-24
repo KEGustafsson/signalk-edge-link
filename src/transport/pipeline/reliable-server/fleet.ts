@@ -38,7 +38,7 @@ import {
   type ResolvedFleetConfig
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
-import type { ServerContext, ClientSession, Place } from "./context";
+import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 import { bindBuilderEpochForPeer, isReplaced, isSamePlace } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
@@ -520,7 +520,8 @@ export function queueJoinSnapshots(
     ensureFleetMetrics(ctx.metrics).snapshotsSent++;
     return;
   }
-  for (const other of acceptedSessions(ctx)) {
+  // Also to one whose address another client has by now: it can be moving.
+  for (const other of ctx.clientSessions.values()) {
     if (other === session) {
       continue;
     }
@@ -537,14 +538,14 @@ export function queueJoinSnapshots(
 export function fleetOriginRejected(
   ctx: ServerContext,
   delta: Delta,
-  session: ClientSession | null
+  sender: ClientSession | ClientRun | null
 ): boolean {
-  if (!ctx.fleet || !session || typeof delta.context !== "string") {
+  if (!ctx.fleet || !sender || typeof delta.context !== "string") {
     return false;
   }
   const owner = memberSession(ctx, delta.context);
   // At the same address, its client has restarted. An old HELLO can have come from another.
-  if (!owner || isSamePlace(owner, session) || isNewerRun(ctx, session, owner)) {
+  if (!owner || isSamePlace(owner, sender) || isNewerRun(ctx, sender, owner)) {
     return false;
   }
   ensureFleetMetrics(ctx.metrics).originDrops++;

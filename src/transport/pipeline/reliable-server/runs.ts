@@ -21,7 +21,7 @@ import {
   MAX_RESENT_PACKETS,
   REPLAY_WINDOW_SIZE as WINDOW
 } from "../../../foundation/constants";
-import { serialDistance } from "../../../foundation/serial";
+import { serialAtOrAfter, serialDistance } from "../../../foundation/serial";
 import { HALF, ReceivedSequences } from "../../reliability/received-sequences";
 import {
   isSamePlace,
@@ -275,7 +275,7 @@ export function runOfHello(
 ): ClientRun | null {
   const known = knownRun(ctx, place, order, sequence);
   if (known?.lastHello && !helloNewer(order, known.lastHello)) {
-    noteCopyFrom(ctx, known, place);
+    noteCopyFrom(ctx, known, place, sequence);
     return null;
   }
   // Its DATA can have come before: after a restart of the server, or after a long outage.
@@ -292,7 +292,7 @@ export function runOfHello(
     run.received.begin(sequence, order.ts - order.epoch, run.resent);
   }
   run.lastHello = order;
-  noteHeardFrom(ctx, run, place);
+  noteHeardFrom(ctx, run, place, sequence);
   return run;
 }
 
@@ -312,8 +312,13 @@ function isOutOfReach({ clientSessions }: ServerContext, { key }: ClientRun): bo
   return !!awaiting && awaiting.since <= performance.now() - QUIET_MS;
 }
 
-/** New DATA or a newer HELLO of a run came from `place`. */
-export function noteHeardFrom(ctx: ServerContext, run: ClientRun, place: Place): void {
+/** New DATA or a newer HELLO of a run came from `place`, with `sequence` in its header. */
+export function noteHeardFrom(
+  ctx: ServerContext,
+  run: ClientRun,
+  place: Place,
+  sequence: number
+): void {
   // No two at the same time.
   ctx.mut.lastHeard = Math.max(performance.now(), ctx.mut.lastHeard + 0.001);
   run.heard = ctx.mut.lastHeard;
@@ -325,24 +330,37 @@ export function noteHeardFrom(ctx: ServerContext, run: ClientRun, place: Place):
   } else if (!ctx.clientSessions.has(run.key)) {
     move(ctx, run, place);
   } else if (!run.visit || !isSamePlace(run.visit, place)) {
-    noteVisit(ctx, run, place);
+    noteVisit(ctx, run, place, sequence);
   }
 }
 
 /** A packet of a run came from `place` that has come before. Anybody can have sent it. */
-export function noteCopyFrom(ctx: ServerContext, run: ClientRun, place: Place): void {
+export function noteCopyFrom(
+  ctx: ServerContext,
+  run: ClientRun,
+  place: Place,
+  sequence: number
+): void {
   const isLost = isOutOfReach(ctx, run);
+  const { visit } = run;
   if (!isSamePlace(run, place)) {
-    if (isLost && !run.visit) noteVisit(ctx, run, place);
-  } else if (!isLost && !isReporting(ctx, run)) {
-    run.visit = undefined;
+    if (isLost && !visit) noteVisit(ctx, run, place, sequence);
+  } else if (visit && !isLost && !isReporting(ctx, run)) {
+    // Somebody who is faster sends what the client sends. One from before that is just late.
+    if (serialAtOrAfter(sequence, visit.sequence)) run.visit = undefined;
   }
 }
 
-function noteVisit(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
+function noteVisit(
+  ctx: ServerContext,
+  run: ClientRun,
+  { address, port }: Place,
+  sequence: number
+): void {
   // Its packets can come from more than one, while nothing comes from the old address.
   const { stream, nextSeq } = ctx.clientSessions.get(run.key)?.fleet ?? {};
-  run.visit = { since: performance.now(), stream, nextSeq, ...run.visit, address, port };
+  const since = performance.now();
+  run.visit = { since, sequence, stream, nextSeq, ...run.visit, address, port };
   askWhetherThere(ctx, run);
 }
 
@@ -378,4 +396,6 @@ function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): voi
     if (session.fleet) confirmAnew(session, run);
   }
   Object.assign(run, { address, port, visit: undefined, heardHere: run.heard });
+  // The sooner it confirms the new address, the sooner it gets the values that wait.
+  if (session) void flushSession(ctx, session);
 }

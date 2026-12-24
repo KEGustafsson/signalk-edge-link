@@ -213,7 +213,7 @@ async function sendChunk(
       `[fleet] ${values[0].context} ${values[0].path} needs ${packet.length} bytes; sent alone`
     );
   }
-  if (isHeld(fleetSession)) {
+  if (isHeld(fleetSession, values.length > 0)) {
     // Until the client proves it receives here: one FLEET_DATA in flight,
     // and a new one at most once per keepalive interval, so a lost first
     // packet cannot stall the stream and a spoofed address gets a trickle.
@@ -254,6 +254,10 @@ async function transmitFleetData(
   metrics.valuesSent += valueCount;
 }
 
+/** Whether values wait, and may go to the client's address. */
+const canSendValues = (fleetSession: FleetSessionState): boolean =>
+  fleetSession.pending.size > 0 && !isHeld(fleetSession);
+
 /**
  * Send as much of one session's pending values as its byte budget allows.
  *
@@ -271,14 +275,11 @@ export async function flushSession(
   fleetSession.flushing = true;
   try {
     refillTokens(fleetSession, Date.now());
-    if (isAsked && fleetSession.pending.size === 0) {
+    if (isAsked && !canSendValues(fleetSession)) {
       await sendChunk(ctx, session, fleetSession, []);
     }
-    while (fleetSession.pending.size > 0) {
-      if (isHeld(fleetSession)) {
-        // Nothing can go out yet; do not encode values only to put them back.
-        return;
-      }
+    // While they may not, do not encode values only to put them back.
+    while (canSendValues(fleetSession)) {
       if (
         fleetSession.tokens < MAX_SAFE_UDP_PAYLOAD / 4 ||
         (fleetSession.deferredBytes > 0 && !budgetCovers(fleetSession, fleetSession.deferredBytes))

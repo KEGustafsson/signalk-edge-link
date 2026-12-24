@@ -40,13 +40,13 @@ export function helloNewer(a: HelloOrder, b: HelloOrder): boolean {
   return a.epoch !== b.epoch ? a.epoch > b.epoch : a.ts > b.ts;
 }
 
-/** Whether a session is of a newer run of the vessel than the one that is its member now. */
+/** Whether a client is of a newer run of the vessel than the one that is its member now. */
 export function isNewerRun(
   { runs }: ServerContext,
-  session: ClientSession,
+  { key }: { key: string },
   member: ClientSession
 ): boolean {
-  const { vessel, lastHello } = runs.get(session.key) ?? {};
+  const { vessel, lastHello } = runs.get(key) ?? {};
   const { self, lastHello: hello } = member.fleet!;
   return vessel === self && !!lastHello && helloNewer(lastHello, hello);
 }

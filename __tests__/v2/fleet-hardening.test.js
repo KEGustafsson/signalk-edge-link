@@ -27,7 +27,10 @@ const {
   onFleetDelta,
   requeuePending
 } = require("../../src/transport/pipeline/reliable-server/fleet");
-const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
+const {
+  fleetTick,
+  flushSession
+} = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { receivePacket } = require("../../src/transport/pipeline/reliable-server/receive");
 const {
   handleFleetAck,
@@ -35,7 +38,11 @@ const {
 } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
 const { handleFleetHello } = require("../../src/transport/pipeline/reliable-server/fleet-hello");
 const { encodeFleetIdentity } = require("../../src/codec/fleet-identity");
-const { FLEET_CAPABILITY, FLEET_MAX_RETRANSMITS } = require("../../src/foundation/constants");
+const {
+  FLEET_CAPABILITY,
+  FLEET_MAX_RETRANSMITS,
+  MAX_CLIENT_SESSIONS
+} = require("../../src/foundation/constants");
 const { PacketBuilder, PacketParser, PacketType } = require("../../src/codec/packet-codec");
 const { decodeFleetPayload } = require("../../src/codec/fleet-payload");
 const { makeMetricsApi } = require("../helpers/metrics-fixture");
@@ -295,6 +302,20 @@ describe("fleet HELLO hardening", () => {
     expect(isRejected(newest)).toBe(true);
   });
 
+  test("a vessel that joins at the address of another one is sent to that as well", () => {
+    const { ctx, session } = makeServer({});
+    const value = { value: 1, $source: "gps", timestamp: new Date().toISOString() };
+    ctx.app.signalk = { retrieve: () => ({ vessels: { you: { design: { draft: value } } } }) };
+    const [known] = ctx.runs.values();
+    known.lastHello = { epoch: 1, ts: 1000 };
+    const other = unnamedRunAt(ctx, { address: "10.0.0.1", port: 1 });
+    Object.assign(other, { lastHello: { epoch: 2, ts: 2000 }, heard: 1 });
+    // It can be moving, and then it needs them where it is.
+    expect(isReplaced(ctx, session)).toBe(true);
+    handleFleetHello(ctx, sessionOf(ctx, other), fleetHelloInfoAt(2, 2000, "vessels.you"));
+    expect([...session.fleet.pending.values()]).toMatchObject([{ context: "vessels.you" }]);
+  });
+
   test("a client cannot declare the server's own vessel", () => {
     const { ctx } = makeServer({}, { serverMmsi: "999000999" });
     const other = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.2", port: 2 }));
@@ -480,17 +501,18 @@ describe("fleet return routability", () => {
     let ctx;
     let session;
     let packets;
-    const move = (place = to) => {
+    const flushed = async () => {
+      while (session.fleet?.flushing) {
+        await new Promise(setImmediate);
+      }
+    };
+    const move = async (place = to) => {
       const since = performance.now() - 2000;
       ctx.runs.get(session.key).visit = { ...place, since };
       // What it is asked with has not been reported.
       session.fleet.awaiting = { sequence: session.fleet.nextSeq, since };
       followClients(ctx);
-    };
-    const flushed = async () => {
-      while (session.fleet?.flushing) {
-        await new Promise(setImmediate);
-      }
+      await flushed();
     };
     /** The sequences of the FLEET_DATA that was sent since the last call. */
     const sent = () =>
@@ -534,7 +556,7 @@ describe("fleet return routability", () => {
       // It has just confirmed the last address.
       Object.assign(session.fleet, { confirmed: false, unconfirmedSentAt: now });
       ack(0xffffffff, session);
-      move();
+      await move();
       expect(await tick(1)).toEqual([4]);
       expect(await tick(1)).toEqual([]);
       expect(await tick(1)).toEqual([4]);
@@ -542,14 +564,42 @@ describe("fleet return routability", () => {
       expect(sent()).toEqual([0, 1, 2, 3]);
     });
 
+    test("and values wait until the client has got one without values there", async () => {
+      const valuesOf = (sequence) =>
+        decodeAll([session.fleet.retransmitQueue.get(sequence).packet]);
+      ack(3, session);
+      await move();
+      expect(await tick(3)).toEqual([4]);
+      expect(await valuesOf(4)).toEqual([]);
+      for (let i = 0; i < 20; i++) {
+        await tick();
+      }
+      // The first one got lost each time.
+      expect(session.fleet.nextSeq).toBe(6);
+      expect(await valuesOf(5)).toEqual([]);
+      ack(5);
+      expect(await tick()).toEqual([6]);
+      expect(await valuesOf(6)).toHaveLength(3);
+    });
+
+    test("and values wait also that are just being encoded", async () => {
+      ack(3, session);
+      enqueueValues(ctx, 3, now);
+      const flushing = flushSession(ctx, session);
+      void move();
+      await flushing;
+      expect(sent()).toEqual([]);
+      expect(session.fleet.pending.size).toBe(3);
+    });
+
     test("the client is there also if only its FLEET_NAKs arrive", async () => {
-      move();
+      await move();
       await tick(1);
       await nak(0, 1, 2, 3);
       const [run] = runsAt(ctx, to);
       const mono = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 3000);
       // Somebody sends a packet again that the client has sent from the last address.
-      noteCopyFrom(ctx, run, { address: "10.0.0.1", port: 1 });
+      noteCopyFrom(ctx, run, { address: "10.0.0.1", port: 1 }, 1);
       mono.mockRestore();
       expect(run.visit).toBe(undefined);
     });
@@ -559,15 +609,15 @@ describe("fleet return routability", () => {
       now += 1000;
       expect((await tick(1000)).length).toBeGreaterThan(20);
       now += 5000;
-      move();
-      const first = session.fleet.nextSeq;
+      await move();
+      const first = session.fleet.confirmFrom;
       expect(await tick(1)).toEqual([first]);
       now += 1000;
       expect(await tick()).toEqual([first]);
     });
 
     test("waits as well when there is nothing new: then an empty one goes there", async () => {
-      move();
+      await move();
       const { socketUdp } = ctx.state;
       const send = jest.spyOn(socketUdp, "send");
       const each = [];
@@ -590,7 +640,7 @@ describe("fleet return routability", () => {
         return each;
       };
       ack(3, session);
-      move();
+      await move();
       // Four times each, one after 20 s.
       expect(await wait()).toEqual([4, 4, 4, 4, 5]);
       ack(5);
@@ -610,7 +660,7 @@ describe("fleet return routability", () => {
           ack(acknowledged, session);
         }
         session.fleet.nextSeq = next;
-        move();
+        await move();
         expect(session.fleet).toMatchObject({ confirmFrom: first, snapshotDue: givenUp > 0 });
         expect(ctx.metrics.fleet.packetsAbandoned).toBe(givenUp);
         expect(await tick()).toEqual([first]);
@@ -621,7 +671,7 @@ describe("fleet return routability", () => {
       const each = [];
       for (let i = 0; i < 45; i++) {
         if (i % 3 === 0) {
-          move({ ...to, port: 2 + (i % 2) });
+          await move({ ...to, port: 2 + (i % 2) });
         }
         each.push(...(await tick()));
       }
@@ -629,14 +679,14 @@ describe("fleet return routability", () => {
     });
 
     test("goes on at once when the client is back where it was", async () => {
-      move();
+      await move();
       expect(await tick()).toEqual([4]);
       // However many it can be missing.
       session.fleet.nextSeq = 50;
-      move({ address: "10.0.0.1", port: 1 });
+      await move({ address: "10.0.0.1", port: 1 });
       expect(await tick(1)).toEqual([0, 1, 2, 3, 50]);
       // Away again, it has not confirmed anything since the last packet that asked it to.
-      move({ ...to, port: 3 });
+      await move({ ...to, port: 3 });
       expect(await tick(1)).toEqual([]);
     });
 
@@ -646,7 +696,8 @@ describe("fleet return routability", () => {
       await flushed();
       expect(sent()).toEqual([4]);
       expect(await decodeAll([session.fleet.retransmitQueue.get(4).packet])).toEqual([]);
-      move();
+      await move();
+      expect(sent()).toEqual([5]);
       // Not where it has not confirmed its address.
       run.askAt = 0;
       noteHeardFrom(ctx, run, { ...to, port: 3 });
@@ -744,9 +795,9 @@ describe("fleet return routability", () => {
     });
 
     test("is not drawn there by a copy of an earlier FLEET_NAK", async () => {
-      move();
+      await move();
       await nak(0, 1, 2);
-      expect(sent()).toEqual([]);
+      expect(sent()).toEqual([4]);
     });
 
     test("waits also when it is just being sent again", async () => {
@@ -756,11 +807,13 @@ describe("fleet return routability", () => {
       socketUdp.send = (packet, port, address, done) => {
         targets.push(address);
         if (targets.length === 2) {
-          move();
+          void move();
         }
         send(packet, port, address, done);
       };
-      expect(await tick()).toEqual([0, 1, 4]);
+      expect(await tick()).toEqual([0, 1]);
+      await flushed();
+      expect(sent()).toEqual([4]);
       expect(targets).toEqual(["10.0.0.1", "10.0.0.1", "10.0.0.2"]);
     });
   });
@@ -835,19 +888,45 @@ describe("fleet return routability", () => {
   });
 });
 
+function metadataPacket(ctx, contexts) {
+  const entries = contexts.map((context) => ({ context, path: "a", meta: { units: "m" } }));
+  const envelope = { v: 1, kind: "snapshot", seq: 1, idx: 0, total: 1, entries };
+  const content = brotliCompressSync(Buffer.from(JSON.stringify(envelope)));
+  return ctx.packetBuilder.buildMetadataPacket(encryptBinary(content, secretKey), {
+    compressed: true,
+    encrypted: true
+  });
+}
+
+test.each([
+  ["of the vessel", ["vessels.me"], 0],
+  ["of the vessel and another one", ["vessels.me", "vessels.other"], 1]
+])("when all sessions are used, metadata %s does not count for its owner", async (_, of, count) => {
+  const { ctx, session } = makeServer();
+  ctx.app.handleMessage = jest.fn();
+  // The one of the owner is needed least.
+  for (let port = 2; ctx.clientSessions.size < MAX_CLIENT_SESSIONS; port++) {
+    const run = unnamedRunAt(ctx, { address: "10.0.1.1", port });
+    run.epoch = port;
+    sessionOf(ctx, run);
+  }
+  const packet = metadataPacket(ctx, of);
+  await receivePacket(ctx, packet, secretKey, { address: "10.0.0.2", port: 2 });
+  expect(ctx.metrics.fleet.originDrops).toBe(1);
+  expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
+  const contexts = ctx.app.handleMessage.mock.calls.map(([, { context }]) => context);
+  expect(contexts).not.toContain("vessels.me");
+  // Refused as a whole, it takes no place.
+  expect(ctx.clientSessions.has(session.key)).toBe(count === 0);
+});
+
 test.each([
   ["counts when it comes again and is allowed by then", ["vessels.me"], [0, 1, 1]],
   ["does not count again if a part of it has", ["vessels.me", "vessels.other"], [1, 1, 1]]
 ])("metadata that was refused %s", async (_, contexts, counts) => {
   const { ctx } = makeServer();
   ctx.app.handleMessage = jest.fn();
-  const entries = contexts.map((context) => ({ context, path: "a", meta: { units: "m" } }));
-  const envelope = { v: 1, kind: "snapshot", seq: 1, idx: 0, total: 1, entries };
-  const content = brotliCompressSync(Buffer.from(JSON.stringify(envelope)));
-  const packet = ctx.packetBuilder.buildMetadataPacket(encryptBinary(content, secretKey), {
-    compressed: true,
-    encrypted: true
-  });
+  const packet = metadataPacket(ctx, contexts);
   for (const count of counts) {
     await receivePacket(ctx, packet, secretKey, { address: "10.0.0.2", port: 2 });
     expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);

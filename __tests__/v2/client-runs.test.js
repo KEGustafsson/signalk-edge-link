@@ -354,6 +354,16 @@ describe.each(CASES)("clients%s", (_, options) => {
     expect(received("aurora")).toHaveLength(8);
   });
 
+  test("the server goes on where the boat is, though copies come from where it was", async () => {
+    await start("aurora", 2000, SPOT, options);
+    await sail("aurora", 3);
+    const copies = [...boats.aurora.sent];
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 4, () => copies.forEach((copy) => arriveAt(SPOT, copy)));
+    expect(addresses()).toEqual(["10.0.0.2:2000"]);
+    expect(received("aurora")).toHaveLength(7);
+  });
+
   test("nothing is lost when copies from elsewhere are faster than the boat itself", async () => {
     await start("aurora", 2000, SPOT, options);
     outrun = FAR;

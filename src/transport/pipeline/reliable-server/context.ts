@@ -170,10 +170,10 @@ export interface ClientRun extends Place {
   /** Where its last new DATA or newer HELLO came from. */
   from?: Place;
   /**
-   * Another address that its packets come from lately, the performance.now() of the first,
-   * and its fleet stream with the next sequence then.
+   * Another address that its packets come from lately, the performance.now() and the
+   * sequence of the first, and its fleet stream with the next sequence then.
    */
-  visit?: Place & { since: number; stream?: number; nextSeq?: number };
+  visit?: Place & { since: number; sequence: number; stream?: number; nextSeq?: number };
   /** Its client is not asked before this performance.now() whether it has left (runs.ts). */
   askAt?: number;
 }
@@ -329,11 +329,15 @@ export function isReplaced({ runs }: ServerContext, session: ClientSession): boo
  * Whether an ACK of a session can go to `place`. Another client that is there by now would
  * take it for the answer to its own packets, and not send again what did not arrive. But
  * from the client's own address, somebody can have sent a recorded packet of another one.
+ *
+ * The server may not have heard the other one there yet. It can only mistake the ACK if it
+ * has the same sequences. With an epoch they start at random, and without one at 0.
  */
 export function canAckTo(ctx: ServerContext, session: ClientSession, place: Place): boolean {
   const run = ctx.runs.get(session.key);
+  if (!run) return true;
   const [there = run] = runsAt(ctx, place);
-  if (!run || !there || there === run) return true;
+  if (there === run) return run.epoch > 0 || isSamePlace(session, place);
   return isSamePlace(run.from ?? run, place) && !saidHelloLater(there, run);
 }
 

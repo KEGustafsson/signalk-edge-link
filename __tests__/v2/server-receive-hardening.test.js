@@ -353,6 +353,22 @@ describe("an ACK goes to its own client only", () => {
     expect(ctx.metrics.duplicatePackets).toBe(1);
   });
 
+  // It counts from 0, so one that the server has not heard there yet can have the same ones.
+  test.each([
+    ["for a copy from its address, also", client, [2]],
+    ["not for a copy from elsewhere,", elsewhere, []]
+  ])("%s if the client sends no epoch", async (_, from, acks) => {
+    ctx = makeCtx(makeApp());
+    await receivePacket(ctx, helloPacket(0), SECRET, client);
+    for (let seq = 0; seq < 3; seq++) {
+      packets[seq] = await dataPacket(seq, seq);
+      await receivePacket(ctx, packets[seq], SECRET, client);
+    }
+    await receivePacket(ctx, packets[0], SECRET, from);
+    expect(ctx.metrics.duplicatePackets).toBe(1);
+    expect(acksAt(ctx, from)).toEqual(acks);
+  });
+
   test("for a copy that is not known by its content, from its address", async () => {
     const { payload } = ctx.packetParser.parseHeader(packets[3], { secretKey: SECRET });
     ctx.recent.data.forget(payload);

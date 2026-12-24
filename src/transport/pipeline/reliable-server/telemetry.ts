@@ -239,20 +239,25 @@ function adoptOwnerRecord(remote: RemoteQuality, metrics: Metrics, own: RemoteQu
   }
 }
 
-/** The client of this session is gone, or another one sends from there: drop what it reported. */
-export function forgetTelemetry({ mut, metrics }: ServerContext, session: ClientSession): void {
-  session.remoteTelemetry = null;
-  session.readings = undefined;
-  if (mut.telemetryOwnerSessionKey !== session.key) return;
+/** Free the single slot for the others if this session holds it. Its own record stays. */
+function releaseSlot({ mut, metrics }: ServerContext, { key }: ClientSession): void {
+  if (mut.telemetryOwnerSessionKey !== key) return;
   mut.telemetryOwnerSessionKey = null;
   mut.telemetryOwnerLastSeen = 0;
   adoptOwnerRecord(metrics.remoteNetworkQuality, metrics, {} as RemoteQuality);
 }
 
-/** A client has said hello from `place`: drop what one reported that had the address before. */
-export function forgetReplaced(ctx: ServerContext, place: Place): void {
+/** The client of this session is gone, or it is another one: drop what it reported. */
+export function forgetTelemetry(ctx: ServerContext, session: ClientSession): void {
+  session.remoteTelemetry = null;
+  session.readings = undefined;
+  releaseSlot(ctx, session);
+}
+
+/** A client has said hello from `place`: one that had the address before frees the slot. */
+export function releaseSlotAt(ctx: ServerContext, place: Place): void {
   for (const session of ctx.clientSessions.values()) {
-    if (isSamePlace(session, place) && isReplaced(ctx, session)) forgetTelemetry(ctx, session);
+    if (isSamePlace(session, place) && isReplaced(ctx, session)) releaseSlot(ctx, session);
   }
 }
 

@@ -276,6 +276,20 @@ describe("when another client gets the address", () => {
     expect(metrics.remoteNetworkQuality.rtt).toBe(42);
   });
 
+  test("the last one keeps what it has reported itself", async () => {
+    const vessel = (mmsi, name) => ({
+      vessel: encodeSenderIdentity(`vessels.urn:mrn:imo:mmsi:${mmsi}`, name, SECRET_KEY)
+    });
+    await hello("alpha", 1, vessel("230000011", "Aurora"));
+    await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("bravo", 2, vessel("230000012", "Borealis"));
+    expect(metrics.remoteNetworkQuality).toEqual({});
+    expect(reported()).toMatchObject([
+      { name: "Aurora", rtt: 42 },
+      { name: "Borealis", rtt: undefined }
+    ]);
+  });
+
   test("others report as soon as the session of the last one has made room", async () => {
     // Without an epoch, the server keeps five for an IP address.
     for (let i = 0; i < 6; i++) {

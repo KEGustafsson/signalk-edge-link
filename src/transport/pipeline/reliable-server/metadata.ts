@@ -182,16 +182,6 @@ function isStaleOrDuplicateChunk(
   return false;
 }
 
-const chunkIndexOf = ({ idx }: { idx?: number }): number =>
-  typeof idx === "number" && Number.isFinite(idx) ? idx >>> 0 : 0;
-
-/** Let a chunk of metadata count that was refused, if it comes again. */
-function forgetChunk(session: ClientSession | null, env: MetaEnvelope): void {
-  if (!session || typeof env.seq !== "number" || !Number.isFinite(env.seq)) return;
-  const { window } = channelState(session, false);
-  window.get(env.seq >>> 0)?.delete(chunkIndexOf(env));
-}
-
 /**
  * Two-level envelope dedup for META / source-snapshot channels. Returns true
  * when the envelope chunk should be dropped (stale batch, exact-replay chunk,
@@ -209,7 +199,7 @@ export function shouldDropEnvelopeBySeq(
   }
 
   const envSeq = env.seq >>> 0;
-  const envIdx = chunkIndexOf(env);
+  const envIdx = typeof env.idx === "number" && Number.isFinite(env.idx) ? env.idx >>> 0 : 0;
   const isSource = channel === "source snapshot";
   const ch = channelState(session, isSource);
 
@@ -345,18 +335,25 @@ function decodeMetaItem(
   return { context, item: { path, value: entry.meta as Record<string, unknown> } };
 }
 
-/** Returns for how many vessels it counted, and how many belong to another session. */
-function dispatchMetaEntries(
-  ctx: ServerContext,
+type MetaItem = { path: string; value: Record<string, unknown> };
+
+const hasSourceSnapshot = ({ kind, sources }: MetaEnvelope): boolean =>
+  kind === "sources" && !!sources && typeof sources === "object" && !Array.isArray(sources);
+
+/**
+ * The entries of an envelope by vessel: none of a source snapshot, and null if there is
+ * nothing in it that can be read.
+ */
+function readEntries(
+  { app, metrics, recordError }: ServerContext,
   parsed: ParsedPacket,
-  env: MetaEnvelope,
-  session: ClientSession | null
-): { accepted: number; refused: number } {
-  const { app } = ctx;
-  const entries = Array.isArray(env.entries) ? env.entries : [];
-  const nowIso = new Date().toISOString();
-  const byContext = new Map<string, Array<{ path: string; value: Record<string, unknown> }>>();
-  for (const rawEntry of entries) {
+  env: MetaEnvelope
+): Map<string, MetaItem[]> | null {
+  const byContext = new Map<string, MetaItem[]>();
+  if (hasSourceSnapshot(env)) {
+    return byContext;
+  }
+  for (const rawEntry of Array.isArray(env.entries) ? env.entries : []) {
     const decoded = decodeMetaItem(parsed, rawEntry);
     if (!decoded) {
       continue;
@@ -368,16 +365,40 @@ function dispatchMetaEntries(
       byContext.set(decoded.context, [decoded.item]);
     }
   }
+  if (byContext.size > 0) {
+    return byContext;
+  }
+  metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+  app.debug("v2 META envelope has no entries, dropping");
+  recordError("general", "v2 META envelope has no entries");
+  return null;
+}
 
-  let refused = 0;
+/** Take out the vessels that belong to another session. Returns whether there were any. */
+function refuseForeign(
+  ctx: ServerContext,
+  byContext: Map<string, MetaItem[]>,
+  run: ClientRun
+): boolean {
+  // Same origin rule as DATA (§15.7): a member's metadata enters the hub
+  // only from that member, so a stale copy another client re-sends (e.g.
+  // in its periodic snapshot) cannot overwrite it.
+  const foreign = [...byContext.keys()].filter((context) =>
+    fleetOriginRejected(ctx, { context, updates: [] } as Delta, run)
+  );
+  foreign.forEach((context) => byContext.delete(context));
+  return foreign.length > 0;
+}
+
+function dispatchMetaEntries(
+  ctx: ServerContext,
+  env: MetaEnvelope,
+  byContext: Map<string, MetaItem[]>,
+  session: ClientSession | null
+): void {
+  const { app } = ctx;
+  const nowIso = new Date().toISOString();
   for (const [context, metaItems] of byContext) {
-    // Same origin rule as DATA (§15.7): a member's metadata enters the hub
-    // only from that member, so a stale copy another client re-sends (e.g.
-    // in its periodic snapshot) cannot overwrite it.
-    if (fleetOriginRejected(ctx, { context, updates: [] } as Delta, session)) {
-      refused++;
-      continue;
-    }
     // Recorded like a DATA uplink, so a scope-all hub never sends this
     // member's relayed context back to it (§15.6).
     noteUplink(ctx, session, context);
@@ -398,36 +419,15 @@ function dispatchMetaEntries(
   }
 
   app.debug(
-    `v2 meta received: kind=${env.kind ?? "?"}, entries=${entries.length}, contexts=${byContext.size}, envSeq=${env.seq ?? "?"}`
+    `v2 meta received: kind=${env.kind ?? "?"}, entries=${env.entries?.length ?? 0}, contexts=${byContext.size}, envSeq=${env.seq ?? "?"}`
   );
-  return { accepted: byContext.size - refused, refused };
-}
-
-const hasSourceSnapshot = ({ kind, sources }: MetaEnvelope): boolean =>
-  kind === "sources" && !!sources && typeof sources === "object" && !Array.isArray(sources);
-
-/** Refuse an envelope with nothing in it that can be read, before it starts a session. */
-function isEmptyEnvelope(
-  { app, metrics, recordError }: ServerContext,
-  parsed: ParsedPacket,
-  env: MetaEnvelope
-): boolean {
-  const { entries } = env;
-  const isEntry = (entry: RawMetaEntry) => decodeMetaItem(parsed, entry) !== null;
-  if (hasSourceSnapshot(env) || (Array.isArray(entries) && entries.some(isEntry))) {
-    return false;
-  }
-  metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-  app.debug("v2 META envelope has no entries, dropping");
-  recordError("general", "v2 META envelope has no entries");
-  return true;
 }
 
 /** Dispatch a decoded META envelope: dedup, then source-snapshot OR entries. */
 function processMetaEnvelope(
   ctx: ServerContext,
-  parsed: ParsedPacket,
   env: MetaEnvelope,
+  byContext: Map<string, MetaItem[]>,
   session: ClientSession | null
 ): void {
   const { app } = ctx;
@@ -445,12 +445,7 @@ function processMetaEnvelope(
     return;
   }
 
-  const { accepted, refused } = dispatchMetaEntries(ctx, parsed, env, session);
-  if (refused === 0) return;
-  // A copy from elsewhere can be faster than the packet of the vessel's own session.
-  ctx.recent.metadata.forget(parsed.payload);
-  // In the same session it counts only if nothing of it has: that must not count twice.
-  if (accepted === 0) forgetChunk(session, env);
+  dispatchMetaEntries(ctx, env, byContext, session);
 }
 
 /** Map a caught metadata error to the right log + recordError category. */
@@ -492,7 +487,8 @@ export function handleMetadataPacket(
     // Decode, and therefore authenticate, before any state changes, so that an
     // unauthenticated datagram cannot populate the session table.
     const env = decodeMetaEnvelope(ctx, parsed, secretKey);
-    if (!env || isEmptyEnvelope(ctx, parsed, env)) {
+    const byContext = env && readEntries(ctx, parsed, env);
+    if (!byContext) {
       return;
     }
     if (rinfo && !ctx.recent.metadata.add(parsed.payload)) {
@@ -501,7 +497,13 @@ export function handleMetadataPacket(
       return;
     }
     const run = verified ?? (rinfo && (runsAt(ctx, rinfo)[0] ?? unnamedRunAt(ctx, rinfo)));
-    processMetaEnvelope(ctx, parsed, env, run ? sessionOf(ctx, run) : null);
+    // Before it starts a session, because that can end the one of a vessel's owner.
+    if (run && refuseForeign(ctx, byContext, run)) {
+      // A copy from elsewhere can be faster than the packet of the vessel's own session.
+      ctx.recent.metadata.forget(parsed.payload);
+      if (byContext.size === 0) return;
+    }
+    processMetaEnvelope(ctx, env, byContext, run ? sessionOf(ctx, run) : null);
   } catch (err: unknown) {
     reportMetadataError(ctx, err);
   }
