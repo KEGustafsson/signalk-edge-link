@@ -108,11 +108,11 @@ Control packets are accepted only from the configured peer address (with bonding
 
 ### Epoch-bound authentication (`epochBoundAuth`)
 
-| Log message                                                       | Meaning                                                            | Fix                                                                  |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `epoch-bound authentication mismatch: this receiver requires ...` | A packet without the epoch flag; usually the sender is not binding | Set the same `epochBoundAuth` on both ends of the hop                |
-| `no established epoch for this peer yet` (debug)                  | The sender binds, but its HELLO has not completed yet              | None if brief; clears itself. Persisting means HELLO is not arriving |
-| `packet tampered or wrong key` on a link with `epochBoundAuth`    | A peer before 4.0.0 reports both conditions this way               | Upgrade both peers before chasing a key problem                      |
+| Log message                                                       | Meaning                                                            | Fix                                                                                   |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `epoch-bound authentication mismatch: this receiver requires ...` | A packet without the epoch flag; usually the sender is not binding | Set the same `epochBoundAuth` on both ends of the hop                                 |
+| `no established epoch for this peer yet` (debug)                  | The sender binds, but the server does not know its epoch yet       | None if brief; clears itself. Else see `epochAuthPending` in [metrics.md](metrics.md) |
+| `packet tampered or wrong key` on a link with `epochBoundAuth`    | A peer before 4.0.0 reports both conditions this way               | Upgrade both peers before chasing a key problem                                       |
 
 `stats.epochAuthMismatches` counts the first message, `stats.epochAuthPending` the second. The flag is checked before the HMAC tag, so a forged or wrong-key packet without the flag also counts as a mismatch. A short burst of the second is normal at startup, when a client's first DATA overtakes its own HELLO, and after a change of its address.
 
