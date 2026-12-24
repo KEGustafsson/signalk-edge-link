@@ -701,6 +701,11 @@ describe("H3 anti-replay", () => {
     describe("have a session each", () => {
       const at = (port) => ({ address: "10.0.0.6", port });
       const sessionsOf = (ctx) => [...ctx.clientSessions.keys()].map((key) => ctx.runs.get(key));
+      /** A client says hello, and sends a value. */
+      const start = async (run, place, greeting = hello(run)) => {
+        await receivePacket(ctx, greeting, SECRET, place);
+        await receivePacket(ctx, await dataPacket(run * 1_000_000, run), SECRET, place);
+      };
       let ctx;
 
       beforeEach(() => {
@@ -763,7 +768,7 @@ describe("H3 anti-replay", () => {
 
       test("which copies of a HELLO without an epoch do not take from them", async () => {
         for (let run = 1; run <= 10; run++) {
-          await receivePacket(ctx, hello(run), SECRET, at(run));
+          await start(run, at(run));
         }
         const copy = helloPacket(undefined, 0, { at: 20_000 });
         for (let i = 1; i <= MAX_CLIENT_SESSIONS; i++) {
@@ -773,19 +778,32 @@ describe("H3 anti-replay", () => {
         expect(sessionsOf(ctx)[9].epoch).toBe(1010);
       });
 
+      test("which HELLOs alone take from one at most, as long as the others send data", async () => {
+        for (let run = 1; run <= MAX_CLIENT_SESSIONS; run++) {
+          await start(run, at(run));
+        }
+        for (let run = 201; run <= 220; run++) {
+          await receivePacket(ctx, hello(run), SECRET, { address: `10.0.1.${run}`, port: 1 });
+        }
+        const epochs = sessionsOf(ctx).map(({ epoch }) => epoch);
+        expect(epochs).toEqual([...Array.from({ length: 99 }, (_, i) => 1002 + i), 1220]);
+        await receivePacket(ctx, await dataPacket(1_000_001, 1), SECRET, at(1));
+        expect(sessionsOf(ctx).pop().epoch).toBe(1001);
+      });
+
       test("until there are too many: then the one goes that was silent for the longest", async () => {
         const another = (port) => ({ ...client, port });
         // Each has a time of its own.
-        const hellos = Array.from({ length: MAX_CLIENT_SESSIONS + 3 }, (_, i) => hello(i + 1));
-        const [ninth, tenth, last] = hellos.splice(MAX_CLIENT_SESSIONS);
-        jest.spyOn(Date, "now").mockReturnValue(1_000_000);
-        for (const [i, packet] of hellos.entries()) {
-          await receivePacket(ctx, packet, SECRET, at(i));
+        const [ninth, tenth, last] = [101, 102, 103].map(hello);
+        for (let run = 1; run <= MAX_CLIENT_SESSIONS; run++) {
+          await start(run, at(run));
         }
+        jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+        ctx.clientSessions.forEach((session) => (session.lastPacketTime = 1_000_000));
         const [first, second, third, fourth] = ctx.clientSessions.values();
         const isThere = ({ key }) => ctx.clientSessions.has(key);
         third.lastPacketTime -= 1000;
-        await receivePacket(ctx, ninth, SECRET, client);
+        await start(101, client, ninth);
         expect([first, second, third, fourth].map(isThere)).toEqual([true, true, false, true]);
         // Its client is gone after a minute. Else it is needed more than one without a HELLO.
         fourth.lastPacketTime -= 59_000;
@@ -793,7 +811,7 @@ describe("H3 anti-replay", () => {
         const [unnamed] = [...ctx.clientSessions.values()].slice(-1);
         expect([first, second, fourth, unnamed].map(isThere)).toEqual([true, true, false, true]);
         second.lastPacketTime -= 60_000;
-        await receivePacket(ctx, tenth, SECRET, another(2));
+        await start(102, another(2), tenth);
         expect([first, second, unnamed].map(isThere)).toEqual([true, true, false]);
         await receivePacket(ctx, await dataPacket(1, 2), SECRET, another(1));
         const [next] = [...ctx.clientSessions.values()].slice(-1);

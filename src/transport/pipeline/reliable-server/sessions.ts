@@ -38,10 +38,13 @@ import {
 /** A client that gets no ACK for 30 s says hello again, so it needs its session no more. */
 const SILENT_MS = 60_000;
 
-/** How much a session is needed: 1, but 0 without an epoch, and -1 if its client is gone. */
+/**
+ * How much a session is needed: 1, but -1 if its client is gone. And 0 without an epoch or
+ * without DATA so far: a single recorded packet can have started it.
+ */
 function needOf(ctx: ServerContext, session: ClientSession): number {
   const isGone = session.lastPacketTime < Date.now() - SILENT_MS || isReplaced(ctx, session);
-  return isGone ? -1 : Number(!!ctx.runs.get(session.key)?.epoch);
+  return isGone ? -1 : Number(session.hasReceivedData && !!ctx.runs.get(session.key)?.epoch);
 }
 
 /** Remove the session that is needed least. Of several, the one silent for the longest. */
