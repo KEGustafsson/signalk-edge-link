@@ -791,6 +791,22 @@ describe("H3 anti-replay", () => {
         expect(sessionsOf(ctx).pop().epoch).toBe(1001);
       });
 
+      test("which an address takes from itself if it has half of all", async () => {
+        const last = [];
+        for (let run = 1; run <= MAX_CLIENT_SESSIONS + 10; run++) {
+          const place = run <= 40 ? { address: `10.0.1.${run}`, port: 1 } : at(run);
+          await start(run, place);
+          last.push(ctx.clientSessions.size);
+        }
+        // As long as there is room, it can have more.
+        expect(last.slice(99)).toEqual(Array(11).fill(100));
+        const epochs = sessionsOf(ctx).map(({ epoch }) => epoch);
+        expect(epochs.slice(0, 41)).toEqual([
+          ...Array.from({ length: 40 }, (_, i) => 1001 + i),
+          1051
+        ]);
+      });
+
       test("until there are too many: then the one goes that was silent for the longest", async () => {
         const another = (port) => ({ ...client, port });
         // Each has a time of its own.

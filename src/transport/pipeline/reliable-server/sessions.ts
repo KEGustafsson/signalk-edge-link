@@ -18,6 +18,7 @@ import {
   canAckTo,
   isCurrent,
   isReplaced,
+  isTaken,
   isSamePlace,
   mayAnswer,
   peerKeyOf,
@@ -29,6 +30,7 @@ import {
 import { serialAhead } from "../../../foundation/serial";
 
 import {
+  MANY_SESSIONS_AT_ADDRESS,
   MAX_CLIENT_SESSIONS,
   MAX_NAK_SEQUENCES_PER_PACKET,
   UDP_RATE_LIMIT_WINDOW,
@@ -91,7 +93,11 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
 
   makeRoomAt(ctx, address, run);
   if (clientSessions.size >= MAX_CLIENT_SESSIONS) {
-    const removed = removeLeastNeeded(ctx, [...clientSessions.values()]);
+    // Nobody can take the sessions of all others from one address.
+    const all = [...clientSessions.values()];
+    const there = all.filter((other) => other.address === address);
+    const isMany = there.length >= MANY_SESSIONS_AT_ADDRESS;
+    const removed = removeLeastNeeded(ctx, isMany ? there : all);
     app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${removed}`);
   }
 
@@ -235,17 +241,26 @@ export function sendUDP(
   });
 }
 
-/** Send to a client: to its address, and to where its last packet came from. */
+/**
+ * Where a client can be: at its address, and where its last packet came from. Not where
+ * another one is by now, which would take a request to this one for its own.
+ */
+function placesOf(ctx: ServerContext, { key, address, port }: Place & { key: string }): Place[] {
+  const run = ctx.runs.get(key);
+  const places: Place[] = [{ address, port }];
+  if (!run) return places;
+  if (run.from && !isSamePlace(run.from, places[0])) places.push(run.from);
+  return places.filter((place) => !isTaken(ctx, run, place));
+}
+
+/** Send to a client, wherever it can be. */
 async function sendToClient(
   ctx: ServerContext,
   packet: Buffer,
-  { key, address, port }: Place & { key: string }
+  client: Place & { key: string }
 ): Promise<void> {
-  const from = ctx.runs.get(key)?.from;
-  const places = [{ address, port }];
-  if (from && !isSamePlace(from, places[0])) places.push(from);
   // All at once: one that cannot be reached does not keep it from the other.
-  await Promise.all(places.map((place) => sendUDP(ctx, packet, place)));
+  await Promise.all(placesOf(ctx, client).map((place) => sendUDP(ctx, packet, place)));
 }
 
 /**

@@ -1005,6 +1005,21 @@ test.each([
   }
 );
 
+test("metadata from where only copies of a member's packets came is not taken for its own", async () => {
+  const { ctx, session } = makeServer();
+  ctx.app.handleMessage = jest.fn();
+  const run = ctx.runs.get(session.key);
+  run.visit = { ...THERE, since: performance.now(), sequence: 0 };
+  const receive = () =>
+    receivePacket(ctx, metadataPacket(ctx, ["vessels.me"]), secretKey, { ...THERE });
+  await receive();
+  expect(ctx.app.handleMessage).not.toHaveBeenCalled();
+  expect(ctx.metrics.fleet.originDrops).toBe(1);
+  noteHeardFrom(ctx, run, THERE, 0);
+  await receive();
+  expect(ctx.app.handleMessage).toHaveBeenCalledTimes(1);
+});
+
 describe("a client that is heard at the address of a session", () => {
   const place = { address: "10.0.0.1", port: 1 };
   const run = (key, heard, vessel, epoch, ts) => ({

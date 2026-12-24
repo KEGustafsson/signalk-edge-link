@@ -17,6 +17,8 @@ const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/
 const {
   expireIdleSessions,
   sendFullStatusRequest,
+  sendMetaRequest,
+  sendNAK,
   sendPeriodicACKs
 } = require("../../lib/transport/pipeline/reliable-server/sessions");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
@@ -418,6 +420,22 @@ describe("an ACK goes to its own client only", () => {
     await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
     await sendPeriodicACKs(ctx);
     expect(acksAt(ctx, other)).toEqual([]);
+  });
+
+  test("and what the server asks it for does not go to another one that has its address", async () => {
+    await receivePacket(ctx, await dataPacket(1005, 6), SECRET, elsewhere);
+    const session = sessionAt(ctx, elsewhere);
+    const askedAt = async () => {
+      ctx.sent.length = 0;
+      await sendNAK(ctx, [1002], session);
+      await sendMetaRequest(ctx, session, SECRET);
+      await sendFullStatusRequest(ctx, session, SECRET);
+      return ctx.sent.map(({ address, port }) => ({ address, port }));
+    };
+    // It can be at both.
+    expect(await askedAt()).toEqual([other, elsewhere, other, elsewhere, other, elsewhere]);
+    await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
+    expect(await askedAt()).toEqual([elsewhere, elsewhere, elsewhere]);
   });
 });
 

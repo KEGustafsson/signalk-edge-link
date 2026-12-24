@@ -295,6 +295,12 @@ export function runsAt({ runs }: ServerContext, place: Place): ClientRun[] {
   return found.sort((a, b) => b.at - a.at).map(({ run }) => run);
 }
 
+/** The run heard last at an address, unless only copies of its packets came from there. */
+export function runHeardAt(ctx: ServerContext, place: Place): ClientRun | undefined {
+  const [run] = runsAt(ctx, place);
+  return run && heardAt(run, place) ? run : undefined;
+}
+
 /**
  * Whether a session's run is the one heard last at its address. An earlier one there is of
  * a client that restarted or left, or of the client that is there if somebody has just
@@ -317,18 +323,24 @@ function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
 }
 
 /**
- * Whether another client has the address of a session by now: it was heard there later,
- * and said hello later as well. Recorded packets are of runs that did so before. But the
- * client of the session is not gone if it is just moving to another address.
+ * Whether another client is at a place by now: it was heard there after the run, and said
+ * hello later as well. Recorded packets are of runs that did so before.
  */
-export function isReplaced({ runs }: ServerContext, session: ClientSession): boolean {
-  const run = runs.get(session.key);
-  if (!run || run.visit) return false;
-  const last = heardAt(run, session) ?? 0;
+export function isTaken({ runs }: ServerContext, run: ClientRun, place: Place): boolean {
+  const last = heardAt(run, place) ?? 0;
   for (const other of runs.values()) {
-    if ((heardAt(other, session) ?? 0) > last && saidHelloLater(other, run)) return true;
+    if ((heardAt(other, place) ?? 0) > last && saidHelloLater(other, run)) return true;
   }
   return false;
+}
+
+/**
+ * Whether another client has the address of a session by now. But the client of the session
+ * is not gone if it is just moving to another address.
+ */
+export function isReplaced(ctx: ServerContext, session: ClientSession): boolean {
+  const run = ctx.runs.get(session.key);
+  return !!run && !run.visit && isTaken(ctx, run, session);
 }
 
 /**

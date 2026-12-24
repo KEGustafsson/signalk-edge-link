@@ -23,7 +23,7 @@ import { ParsedPacket } from "../../../codec/packet-codec";
 import { sessionOf } from "./sessions";
 import { fleetOriginRejected } from "./fleet";
 import { noteUplink } from "./fleet-relay";
-import { runsAt } from "./context";
+import { runHeardAt } from "./context";
 import { unnamedRunAt } from "./runs";
 import { metaEntryWithinBounds } from "./meta-bounds";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
@@ -497,7 +497,7 @@ export function handleMetadataPacket(
       metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
       return;
     }
-    const run = verified ?? (rinfo && (runsAt(ctx, rinfo)[0] ?? unnamedRunAt(ctx, rinfo)));
+    const run = verified ?? (rinfo && (runHeardAt(ctx, rinfo) ?? unnamedRunAt(ctx, rinfo)));
     // Before it starts a session, because that can end the one of a vessel's owner.
     if (run && refuseForeign(ctx, byContext, run, rinfo)) {
       // A copy from elsewhere can be faster than the packet of the vessel's own session.
