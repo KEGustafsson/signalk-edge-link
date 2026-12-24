@@ -17,10 +17,15 @@ import {
   FLEET_RETRANSMIT_AFTER_MS
 } from "../../../foundation/constants";
 import { ensureFleetMetrics } from "../../fleet/common";
-import { runsAt, type ServerContext, type ClientSession, type Place } from "./context";
+import {
+  runsAt,
+  type ClientRun,
+  type ClientSession,
+  type Place,
+  type ServerContext
+} from "./context";
 import type { FleetSessionState } from "./fleet";
 import { mayRepeat, noteArrival } from "./fleet-confirm";
-import { noteCopyFrom } from "./runs";
 import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
 import { serialAhead, serialDistance } from "../../../foundation/serial";
@@ -151,16 +156,23 @@ export async function retransmitStale(
   await retransmit(ctx, session, stale);
 }
 
-/** The session at an address that a fleet stream goes to. A packet of another is counted. */
+/**
+ * The session at an address that a fleet stream goes to. A packet of another is counted.
+ *
+ * @param verified - the run whose epoch the tag of the packet is bound to
+ */
 function sessionOfStream(
   ctx: ServerContext,
   stream: number,
-  rinfo?: Place
+  rinfo?: Place,
+  verified?: ClientRun
 ): (ClientSession & { fleet: FleetSessionState }) | null {
   const sessions = (rinfo ? runsAt(ctx, rinfo) : [])
     .map(({ key }) => ctx.clientSessions.get(key))
     .filter((session) => session?.fleet);
-  const session = sessions.find((s) => s!.fleet!.stream === stream);
+  const session = sessions.find(
+    (s) => s!.fleet!.stream === stream && (!verified || verified.key === s!.key)
+  );
   if (session) {
     session.lastPacketTime = Date.now();
     session.heardAt = performance.now();
@@ -174,10 +186,11 @@ function sessionOfStream(
 export function handleFleetAck(
   ctx: ServerContext,
   parsed: ParsedPacket,
-  rinfo?: { address: string; port: number }
+  rinfo?: Place,
+  verified?: ClientRun
 ): void {
   const { stream, sequence } = ctx.packetParser.parseFleetAckPayload(parsed.payload);
-  const session = sessionOfStream(ctx, stream, rinfo);
+  const session = sessionOfStream(ctx, stream, rinfo, verified);
   if (!session) {
     return;
   }
@@ -187,31 +200,31 @@ export function handleFleetAck(
   // Two ACKs with the same cumulative sequence are merged: the client reports
   // only sequences it received, so whichever arrives last, both sets hold.
   const bits = parsed.payload.length >= 12 ? parsed.payload.readUInt32BE(8) : 0;
-  noteArrival(session.fleet, sequence + 32 - Math.clz32(bits));
+  noteArrival(ctx, session, sequence + 32 - Math.clz32(bits));
   const sack = session.fleet.sack;
   if (!sack || serialAhead(sequence, sack.base)) {
     session.fleet.sack = { base: sequence >>> 0, bits };
   } else if (sack.base === sequence >>> 0) {
     sack.bits = (sack.bits | bits) >>> 0;
   }
-  noteCopyFrom(ctx, ctx.runs.get(session.key)!, rinfo!);
 }
 
 /** FLEET_NAK from a client: retransmit the named sequences. */
 export async function handleFleetNak(
   ctx: ServerContext,
   parsed: ParsedPacket,
-  rinfo?: { address: string; port: number }
+  rinfo?: Place,
+  verified?: ClientRun
 ): Promise<void> {
   const { stream, missing } = ctx.packetParser.parseFleetNakPayload(parsed.payload);
-  const session = sessionOfStream(ctx, stream, rinfo);
+  const session = sessionOfStream(ctx, stream, rinfo, verified);
   if (!session || missing.length === 0) {
     return;
   }
   const fleetSession = session.fleet;
   const latest = missing.reduce((a, b) => (serialAhead(b, a) ? b : a));
   // It noticed the gap when a later one arrived.
-  noteArrival(fleetSession, latest + 1);
+  noteArrival(ctx, session, latest + 1);
   const queue = fleetSession.retransmitQueue;
   const now = Date.now();
   // A NAK sent before a packet arrived can reach the server after an ACK

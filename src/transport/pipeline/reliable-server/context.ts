@@ -163,15 +163,16 @@ export interface ClientRun extends Place {
   identity?: Pick<ClientSession, "clientId" | "sourceClientInstanceId" | "sender">;
   /** The performance.now() of its last new DATA or newer HELLO. No two runs have the same. */
   heard: number;
+  /** The same of the last one from the address that the server sends to. */
+  heardHere: number;
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
   /** Where its last new DATA or newer HELLO came from. */
   from?: Place;
-  /**
-   * Another address that its packets come from lately, the performance.now() of the
-   * first, and when to ask the client next whether it is still at the old one (runs.ts).
-   */
-  visit?: Place & { since: number; askAt?: number };
+  /** Another address that its packets come from lately, and the performance.now() of the first. */
+  visit?: Place & { since: number };
+  /** Its client is not asked before this performance.now() whether it has left (runs.ts). */
+  askAt?: number;
 }
 
 /**
@@ -266,23 +267,23 @@ export function peerKeyOf({ address, port }: Place): string {
 export const isSamePlace = (a: Place, b: Place): boolean =>
   a.port === b.port && a.address === b.address;
 
-/** The old address of a client is given up after this long. */
-export const QUIET_MS = 2000;
-
-/** Whether the client of a run has gone from the address that the server sends to. */
-export const hasLeft = ({ visit }: ClientRun): boolean =>
-  !!visit && visit.since <= performance.now() - QUIET_MS;
+/** When new DATA or a newer HELLO of a run came from `place` last: 0 if only copies did. */
+function heardAt(run: ClientRun, place: Place): number | undefined {
+  const { from = run, visit = run } = run;
+  if (isSamePlace(from, place)) return run.heard;
+  if (isSamePlace(run, place)) return run.heardHere;
+  return isSamePlace(visit, place) ? 0 : undefined;
+}
 
 /** The runs whose packets come from an address, the one heard there last first. */
 export function runsAt({ runs }: ServerContext, place: Place): ClientRun[] {
-  const found: ClientRun[] = [];
+  const found: { run: ClientRun; at: number }[] = [];
   // For every packet, and there can be 256 of them.
   for (const run of runs.values()) {
-    if (isSamePlace(run, place) || (run.visit && isSamePlace(run.visit, place))) found.push(run);
+    const at = heardAt(run, place);
+    if (at !== undefined) found.push({ run, at });
   }
-  // One that was heard elsewhere since then has left, or somebody sends copies of it.
-  const isElsewhere = ({ from }: ClientRun) => Number(!!from && !isSamePlace(from, place));
-  return found.sort((a, b) => isElsewhere(a) - isElsewhere(b) || b.heard - a.heard);
+  return found.sort((a, b) => b.at - a.at).map(({ run }) => run);
 }
 
 /**
@@ -300,7 +301,7 @@ export const currentSessions = (ctx: ServerContext): ClientSession[] =>
  * The times of the HELLOs tell, also for different clients. But the clock of a client can
  * be set back when it restarts. Its epoch only goes up.
  */
-export function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
+function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
   const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
   const [vessel, otherVessel] = [run, other].map(({ identity }) => identity?.sender?.vessel);
   return vessel && vessel.context === otherVessel?.context ? helloNewer(a, b) : a.ts > b.ts;
@@ -313,10 +314,9 @@ export function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
 export function isReplaced({ runs }: ServerContext, session: ClientSession): boolean {
   const run = runs.get(session.key);
   if (!run) return false;
+  const last = heardAt(run, session) ?? 0;
   for (const other of runs.values()) {
-    if (other.heard > run.heard && saidHelloLater(other, run) && isSamePlace(other, session)) {
-      return true;
-    }
+    if ((heardAt(other, session) ?? 0) > last && saidHelloLater(other, run)) return true;
   }
   return false;
 }

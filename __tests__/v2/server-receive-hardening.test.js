@@ -258,21 +258,22 @@ describe("F15/F16: clients behind one address", () => {
     const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
     const greet = async (port) => {
       clock.mockReturnValue(Date.now() + 1000);
-      const hello = helloPacket(port * 1_000_000, { epoch: 1000 + port });
+      // Before 3.0. With an epoch they do not limit each other.
+      const hello = helloPacket(port * 1_000_000, { epoch: undefined });
       await receivePacket(ctx, hello, SECRET, at(port));
     };
     for (let port = 1; port <= 5; port++) {
       await greet(port);
     }
     clock.mockReturnValue(Date.now() + 61_000);
-    // All but the one that said hello last.
+    // All but the last one.
     for (let port = 1; port <= 4; port++) {
       await receivePacket(ctx, await dataPacket(port * 1_000_000, port), SECRET, at(port));
     }
     await greet(6);
     const ports = () => [...ctx.clientSessions.values()].map(({ port }) => port);
     expect(ports()).toEqual([1, 2, 3, 4, 6]);
-    // Else the one that said hello the longest ago.
+    // Else the one that nothing came from for the longest.
     await greet(7);
     expect(ports()).toEqual([2, 3, 4, 6, 7]);
     clock.mockRestore();

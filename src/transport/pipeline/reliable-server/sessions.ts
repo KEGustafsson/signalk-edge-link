@@ -12,11 +12,10 @@ import { ClientWindow } from "../../reliability/client-window";
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientSession } from "./context";
 import { rememberDeparted } from "./senders";
-import { givesWay, inTheWayAt, leastNeeded } from "./session-limits";
-import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
   isCurrent,
+  isReplaced,
   isSamePlace,
   peerKeyOf,
   preAuthRateLimited,
@@ -33,44 +32,43 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
-/** Make room for a session when the table is at capacity. */
-function evictSessionIfFull(ctx: ServerContext): void {
-  const { app, clientSessions } = ctx;
-  if (clientSessions.size < MAX_CLIENT_SESSIONS) {
-    return;
-  }
-  const { key } = leastNeeded(ctx, [...clientSessions.values()]);
+/** A client that gets no ACK for 30 s says hello again, so it needs its session no more. */
+const SILENT_MS = 60_000;
+
+/** How much a session is needed: 1, but 0 without an epoch, and -1 if its client is gone. */
+function needOf(ctx: ServerContext, session: ClientSession): number {
+  const isGone = session.lastPacketTime < Date.now() - SILENT_MS || isReplaced(ctx, session);
+  return isGone ? -1 : Number(!!ctx.runs.get(session.key)?.epoch);
+}
+
+/** Remove the session that is needed least. Of several, the one silent for the longest. */
+function removeLeastNeeded(ctx: ServerContext, sessions: ClientSession[]): string {
+  const { key } = sessions.reduce((a, b) =>
+    (needOf(ctx, b) - needOf(ctx, a) || b.lastPacketTime - a.lastPacketTime) < 0 ? b : a
+  );
   removeSession(ctx, key);
-  app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${key}`);
+  return key;
 }
 
 /**
- * Make room for a session at `place` when there are enough at that address and port, or
- * at that address.
+ * Make room at an IP address for the session of a run, if that has no epoch.
  *
- * The cap for an address stops one spoofing source filling the global session table.
- * Evicting one of that address's sessions preserves the cap — the address still holds
- * at most `MAX_SESSIONS_PER_IP` slots — while letting a legitimate client through.
- * Refusing outright punished the ordinary case: a client that is restarted a few times
- * inside SESSION_IDLE_TTL_MS would be rejected, silently, until an old session aged out
- * up to five minutes later.
- *
- * @param moving - the session that is to come there, if it exists already. Its client may
- *   not be there, so it takes no place from one that is.
- * @returns whether there is room now.
+ * With an epoch, a run is one start of a client and has one session, wherever its packets
+ * come from. So clients behind one router do not limit each other. Without one, there is a
+ * session for each address and port, and anybody can start those with recorded packets. So
+ * there are only a few of them for each IP address.
  */
-function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): boolean {
-  const least = inTheWayAt(ctx, place, moving);
-  if (!least) return true;
-  if (moving && !givesWay(ctx, least, moving)) return false;
-  forgetTelemetry(ctx, least);
-  removeSession(ctx, least.key);
-  if (!isSamePlace(least, place)) {
-    ctx.app.debug(
-      `[v2-server] Per-IP session limit (${ctx.MAX_SESSIONS_PER_IP}) reached for ${place.address}: evicted session ${least.key}`
-    );
-  }
-  return true;
+export function makeRoomAt(ctx: ServerContext, address: string, { key, epoch }: ClientRun): void {
+  if (epoch) return;
+  const { app, clientSessions, runs, MAX_SESSIONS_PER_IP } = ctx;
+  const others = [...clientSessions.values()].filter(
+    (other) => other.address === address && other.key !== key && !runs.get(other.key)?.epoch
+  );
+  if (others.length < MAX_SESSIONS_PER_IP) return;
+  const removed = removeLeastNeeded(ctx, others);
+  app.debug(
+    `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${address}: evicted session ${removed}`
+  );
 }
 
 /** Get or create the session of a client's run. */
@@ -83,12 +81,11 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     return existing;
   }
 
-  // Per-IP first, then global. When this address is already at its own cap and
-  // the table happens to be full, the per-IP eviction frees the slot this
-  // session will occupy — so running the global eviction first would throw an
-  // unrelated peer out for nothing.
-  makeRoomAt(ctx, { address, port });
-  evictSessionIfFull(ctx);
+  makeRoomAt(ctx, address, run);
+  if (clientSessions.size >= MAX_CLIENT_SESSIONS) {
+    const removed = removeLeastNeeded(ctx, [...clientSessions.values()]);
+    app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${removed}`);
+  }
 
   const session: ClientSession = {
     key,
@@ -156,17 +153,6 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
   clientSessions.set(key, session);
   app.debug(`[v2-server] new client session: ${key}`);
   return session;
-}
-
-/** The client of a run sends from another address now. Returns whether there is room for it. */
-export function moveSession(
-  ctx: ServerContext,
-  session: ClientSession,
-  { address, port }: Place
-): boolean {
-  const isRoom = makeRoomAt(ctx, { address, port }, session);
-  if (isRoom) Object.assign(session, { address, port });
-  return isRoom;
 }
 
 /** Remove a session. */

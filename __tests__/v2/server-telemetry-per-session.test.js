@@ -251,6 +251,23 @@ describe("when another client gets the address", () => {
     expect(metrics.remoteNetworkQuality).toEqual({ jitter: 7, lastUpdate: expect.any(Number) });
   });
 
+  test("also if that comes there from elsewhere, but not if it is only heard there", async () => {
+    const elsewhere = { address: "10.0.0.2", port: 2000 };
+    await hello("bravo", 1);
+    await hello("alpha", 2);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    // The server still sends to the address that it had before alpha.
+    await hello("bravo", 1, {}, elsewhere);
+    expect(metrics.remoteNetworkQuality.rtt).toBe(42);
+    await hello("bravo", 1);
+    expect(metrics.remoteNetworkQuality).toEqual({});
+    await hello("charlie", 3, {}, elsewhere);
+    await hello("delta", 4);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 43 }), SECRET_KEY, rinfo);
+    await hello("charlie", 3);
+    expect(metrics.remoteNetworkQuality).toEqual({});
+  });
+
   test("nor one that came before the server knew anybody there", async () => {
     const early = pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
     await hello("bravo");

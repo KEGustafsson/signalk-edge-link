@@ -20,7 +20,6 @@ import { decodeMetaEntry } from "../../../codec/path-dictionary";
 import { EDGE_LINK_PROVIDER_ID } from "../../../codec/source-dispatch";
 import { mergeSourceSnapshot } from "../../../codec/source-snapshot";
 import { ParsedPacket } from "../../../codec/packet-codec";
-import { hasRoomAt } from "./session-limits";
 import { sessionOf } from "./sessions";
 import { fleetOriginRejected } from "./fleet";
 import { noteUplink } from "./fleet-relay";
@@ -483,9 +482,7 @@ export function handleMetadataPacket(
       return;
     }
     const run = verified ?? (rinfo && (runsAt(ctx, rinfo)[0] ?? unnamedRunAt(ctx, rinfo)));
-    // A session keeps it in order. It is not worth that of another client.
-    const isKept = run && (ctx.clientSessions.has(run.key) || hasRoomAt(ctx, run));
-    processMetaEnvelope(ctx, parsed, env, isKept ? sessionOf(ctx, run) : null);
+    processMetaEnvelope(ctx, parsed, env, run ? sessionOf(ctx, run) : null);
   } catch (err: unknown) {
     reportMetadataError(ctx, err);
   }

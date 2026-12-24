@@ -43,7 +43,7 @@ let inFlight;
 let server;
 /** While true, the answers of the server get lost. */
 let deaf;
-/** While true, a copy of each packet of the boats comes from FAR before the packet itself. */
+/** An address that a copy of each packet of the boats comes from before the packet itself. */
 let outrun;
 /** Where the server cannot send anything to. */
 let unreachable;
@@ -131,7 +131,7 @@ async function start(name, epoch, at, options = {}) {
       (packet, _port, _address, done) => {
         boat.sent.push(Buffer.from(packet));
         if (outrun) {
-          arriveAt(FAR, packet);
+          arriveAt(outrun, packet);
         }
         if (boat.at) {
           arriveAt(boat.at, packet);
@@ -246,7 +246,7 @@ beforeEach(() => {
   answers = [];
   unreachable = null;
   deaf = false;
-  outrun = false;
+  outrun = null;
 });
 
 afterEach(() => {
@@ -356,7 +356,7 @@ describe.each(CASES)("clients%s", (_, options) => {
 
   test("nothing is lost when copies from elsewhere are faster than the boat itself", async () => {
     await start("aurora", 2000, SPOT, options);
-    outrun = true;
+    outrun = FAR;
     await sail("aurora", 10);
     expect(received("aurora")).toHaveLength(10);
     // The server goes on answering where the boat is.
@@ -367,7 +367,7 @@ describe.each(CASES)("clients%s", (_, options) => {
     await start("borealis", 3000, ELSEWHERE, options);
     await sail("borealis", 3);
     expect(boats.borealis.metrics.queueDepth).toBe(0);
-    outrun = false;
+    outrun = null;
     await sail("borealis", 5);
     expect(received("borealis")).toHaveLength(8);
     expect(addresses()).toEqual(["10.0.0.1:1000", "10.0.0.2:2000"]);
@@ -479,18 +479,15 @@ describe("when the network gives an address to another boat", () => {
     expect(addresses()).toEqual([]);
   });
 
-  test("boats that move behind one IP address have as many sessions there as others", async () => {
+  test("boats behind one IP address do not take their sessions from each other", async () => {
     for (let run = 0; run < 7; run++) {
       await start("aurora", 1000 + run, { ...ELSEWHERE, port: 2000 + run });
       boats.aurora.at = { ...SPOT, port: 1000 + run };
       await sail("aurora", 4);
-      // When there are enough it waits, but its data count.
-      const at = run < 5 ? boats.aurora.at : { ...ELSEWHERE, port: 2000 + run };
-      expect(expectedFrom(at)).toBe(nextOf("aurora"));
+      expect(expectedFrom(boats.aurora.at)).toBe(nextOf("aurora"));
       leave("aurora");
     }
-    await pass(61);
-    expect(addresses()).toEqual([1002, 1003, 1004, 1005, 1006].map((port) => `10.0.0.1:${port}`));
+    expect(addresses()).toEqual(Array.from({ length: 7 }, (_, run) => `10.0.0.1:${1000 + run}`));
   });
 
   test("a boat that only gets another port takes no session from the others there", async () => {
@@ -503,7 +500,7 @@ describe("when the network gives an address to another boat", () => {
     expect(addresses()).toEqual([1000, 1001, 1002, 1003, 2000].map((port) => `10.0.0.1:${port}`));
   });
 
-  test("metadata of a boat that the server does not know takes no session from others", async () => {
+  test("a boat that the server does not know takes no session from them", async () => {
     for (let port = 1; port <= 5; port++) {
       await start("cumulus", 1000 + port, { ...SPOT, port });
       leave("cumulus");
@@ -512,43 +509,22 @@ describe("when the network gives an address to another boat", () => {
     await start("aurora", 2000, null);
     boats.aurora.at = { ...SPOT, port: 6 };
     await describePaths("aurora", ["depth"]);
+    await sail("aurora", 1);
     expect(described()).toEqual(["depth"]);
-    expect(addresses()).toEqual(before);
+    expect(addresses()).toEqual([...before, "10.0.0.1:6"]);
   });
 
-  test("metadata of a boat that is one of as many as there can be is kept in order", async () => {
-    for (let port = 1; port <= 4; port++) {
-      await start("cumulus", 1000 + port, { ...SPOT, port });
-      leave("cumulus");
-    }
-    await start("aurora", 2000, { ...SPOT, port: 5 });
-    const { at } = boats.aurora;
-    boats.aurora.at = null;
-    await describePaths("aurora", ["depth"], "m");
-    await describePaths("aurora", ["depth"], "ft");
-    for (const packet of recorded("aurora", PacketType.METADATA).slice(-2).reverse()) {
-      arriveAt(at, packet);
-      await settle();
-    }
-    expect(unitsOf("depth")).toBe("ft");
-  });
-
-  test("a boat's metadata is not taken for that of one that waits to leave its address", async () => {
-    for (let port = 1; port <= 5; port++) {
-      await start("cumulus", 1000 + port, { ...FAR, port });
-      leave("cumulus");
-    }
+  test("a boat's metadata is not taken for that of one that is about to leave its address", async () => {
     await start("aurora", 2000, SPOT);
     await sail("aurora", 2);
     await describePaths("aurora", ["depth", "speed"]);
     await start("borealis", 3000, ELSEWHERE);
-    // There are five.
-    boats.aurora.at = { ...FAR, port: 6 };
+    boats.aurora.at = FAR;
     boats.borealis.at = SPOT;
-    await sail("aurora", 4, () => sendValue("borealis"));
+    await sail("borealis", 1);
     await sendValue("aurora");
     await settle();
-    expect(addresses()).not.toContain("10.0.0.66:6");
+    expect(addresses()).not.toContain("10.0.0.66:6666");
     await describePaths("borealis", ["wind"]);
     expect(described()).toEqual(["depth", "speed", "wind"]);
   });
@@ -563,9 +539,6 @@ describe("when the network gives an address to another boat", () => {
     boats.aurora.at = { ...SPOT, port: 2000 };
     await describePaths("aurora", ["depth"]);
     await sail("aurora", 4);
-    expect(addresses()).toContain("10.0.0.2:2000");
-    // The others have left.
-    await sail("aurora", 60);
     expect(addresses()).toContain("10.0.0.1:2000");
     const texts = server.app.debug.mock.calls.map(([text]) => text);
     const isNew = (text) => /new client session: 10.0.0.2:2000/.test(text);
@@ -1000,7 +973,7 @@ describe("the fleet", () => {
   });
 
   test("goes on when copies from elsewhere are faster than the boat itself", async () => {
-    outrun = true;
+    outrun = FAR;
     await sail("aurora", 5);
     await sail("borealis", 5);
     await bothDeliver();
@@ -1009,7 +982,7 @@ describe("the fleet", () => {
   });
 
   test("takes the boat's metadata from the boat, though a copy from elsewhere was faster", async () => {
-    outrun = true;
+    outrun = FAR;
     await describePaths("aurora", ["depth"], "m", "vessels.urn:mrn:imo:mmsi:230000011");
     expect(described()).toEqual(["depth"]);
   });
@@ -1043,7 +1016,7 @@ describe("the fleet", () => {
     afterOneHello();
   });
 
-  test("goes on where two others were just now, once there is room", async () => {
+  test("goes on at once where two others were just now", async () => {
     const at = { ...SPOT, port: 1001 };
     for (const epoch of [4000, 5000]) {
       await start("cumulus", epoch, at, fleet);
@@ -1051,16 +1024,11 @@ describe("the fleet", () => {
       leave("cumulus");
     }
     boats.aurora.at = at;
-    await sail("aurora", 30);
+    await sail("aurora", 4);
     expect(received("aurora")).toHaveLength(boats.aurora.count);
-    const toOthers = answers.filter(({ to }) => to === "10.0.0.1:1000");
-    const asked = toOthers.filter(({ type }) => type === PacketType.HELLO_ACK);
-    // It is asked for 2 s whether it is still there.
-    expect(asked.length).toBeLessThan(12);
-    expect(addresses()).toContain("10.0.0.1:1000");
-    await sail("aurora", 35);
     expect(addresses()).not.toContain("10.0.0.1:1000");
     await bothDeliver();
+    afterOneHello();
   });
 
   test("goes on at once at a new port also after an outage of many packets", async () => {
@@ -1073,24 +1041,28 @@ describe("the fleet", () => {
   });
 
   test.each([
-    ["its data", PacketType.DATA],
-    ["what it has reported", PacketType.FLEET_ACK]
-  ])("goes on at a boat's new port while copies of %s come from the old one", async (_, type) => {
-    const [copy] = recorded("aurora", type).slice(-1);
-    boats.aurora.at = { ...SPOT, port: 1001 };
-    const isThere = [];
-    for (let i = 0; i < 20; i++) {
-      await sendValue("aurora");
-      arriveAt(SPOT, type === PacketType.DATA ? recorded("aurora", type).pop() : copy);
-      await sail("borealis", 1);
-      isThere.push(addresses().includes("10.0.0.1:1001"));
+    ["its data", PacketType.DATA, () => sail("borealis", 1)],
+    ["its data, with no fleet data for it,", PacketType.DATA, () => pass(1)],
+    ["what it has reported", PacketType.FLEET_ACK, () => sail("borealis", 1)]
+  ])(
+    "goes on at a boat's new port while copies of %s come from the old one",
+    async (_, type, go) => {
+      const [copy] = recorded("aurora", type).slice(-1);
+      boats.aurora.at = { ...SPOT, port: 1001 };
+      const isThere = [];
+      for (let i = 0; i < 20; i++) {
+        await sendValue("aurora");
+        arriveAt(SPOT, type === PacketType.DATA ? recorded("aurora", type).pop() : copy);
+        await go();
+        isThere.push(addresses().includes("10.0.0.1:1001"));
+      }
+      // Once it is there, it stays.
+      expect(isThere.slice(0, 3)).toContain(true);
+      expect(isThere.slice(2)).not.toContain(false);
+      await bothDeliver();
+      afterOneHello();
     }
-    // Once it is there, it stays.
-    expect(isThere.slice(0, 8)).toContain(true);
-    expect(isThere.slice(isThere.indexOf(true))).not.toContain(false);
-    await bothDeliver();
-    afterOneHello();
-  });
+  );
 
   test("goes on where a silent boat gets it, though its packet came from elsewhere", async () => {
     boats.aurora.at = null;
@@ -1105,7 +1077,7 @@ describe("the fleet", () => {
   test("goes on at a boat's new port though copies from elsewhere are faster", async () => {
     const acknowledged = recorded("aurora", PacketType.FLEET_ACK);
     expect(acknowledged.length).toBeGreaterThan(0);
-    outrun = true;
+    outrun = FAR;
     boats.aurora.at = { ...SPOT, port: 1001 };
     for (let i = 0; i < 15; i++) {
       await sendValue("aurora");
@@ -1117,11 +1089,23 @@ describe("the fleet", () => {
     expect(addresses()).toContain("10.0.0.1:1001");
   });
 
+  test("goes on at a boat's new port though somebody at the old one is faster", async () => {
+    outrun = SPOT;
+    boats.aurora.at = { ...SPOT, port: 1001 };
+    for (let i = 0; i < 10; i++) {
+      await sendValue("aurora");
+      await sail("borealis", 1);
+    }
+    expect(addresses()).toContain("10.0.0.1:1001");
+    await bothDeliver();
+    afterOneHello();
+  });
+
   test("goes on for a boat that only receives, though a copy of its HELLO was faster", async () => {
-    outrun = true;
+    outrun = FAR;
     await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
     await settle();
-    outrun = false;
+    outrun = null;
     await sail("borealis", 5);
     await fleetDelivers("borealis", "aurora");
     expect(dataTo(FAR)).toEqual([]);
@@ -1347,10 +1331,10 @@ describe("a boat", () => {
     startServer();
     await start("aurora", 2000, SPOT);
     await sail("aurora", 2);
-    outrun = true;
+    outrun = FAR;
     await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
     await settle();
-    outrun = false;
+    outrun = null;
     await pass(5);
     expect(addresses()).toEqual(["10.0.0.1:1000"]);
   });

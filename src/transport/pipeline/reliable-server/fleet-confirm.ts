@@ -12,7 +12,7 @@
 
 import { FLEET_KEEPALIVE_MS, FLEET_STREAM_SKIP } from "../../../foundation/constants";
 import { serialAtOrAfter, serialDistance } from "../../../foundation/serial";
-import { isSamePlace, type ClientSession, type Place } from "./context";
+import { isSamePlace, type ClientSession, type Place, type ServerContext } from "./context";
 import type { FleetSessionState } from "./fleet";
 
 /** A FLEET_ACK reports up to this many packets after its cumulative sequence (§15.5). */
@@ -27,13 +27,18 @@ export function awaitReport(fleetSession: FleetSessionState, sequence: number): 
  * The client reports that a packet arrived. If it was sent to the client's address, the
  * client is there. A copy of an earlier report cannot be about a packet sent since.
  */
-export function noteArrival(fleetSession: FleetSessionState, arrived: number): void {
+export function noteArrival(ctx: ServerContext, session: ClientSession, arrived: number): void {
+  const fleetSession = session.fleet!;
   const { awaiting, confirmed } = fleetSession;
   if (!confirmed && wasSentThere(fleetSession, arrived)) {
     fleetSession.confirmed = true;
     fleetSession.unconfirmedSentAt = 0;
   }
-  if (awaiting && serialAtOrAfter(arrived, awaiting.sequence)) fleetSession.awaiting = undefined;
+  if (!awaiting || !serialAtOrAfter(arrived, awaiting.sequence)) return;
+  fleetSession.awaiting = undefined;
+  // It got there after the client was heard elsewhere.
+  const run = ctx.runs.get(session.key);
+  if (run?.visit && run.visit.since <= awaiting.since) run.visit = undefined;
 }
 
 /**
@@ -70,8 +75,9 @@ export function mayRepeat(fleetSession: FleetSessionState, sequence: number): bo
 }
 
 /** An unconfirmed stream waits while its last packet is in flight, or was sent recently. */
-export function unconfirmedHeld(fleetSession: FleetSessionState): boolean {
-  const { nextSeq, confirmFrom, retransmitQueue, unconfirmedSentAt } = fleetSession;
+export function isHeld(fleetSession: FleetSessionState): boolean {
+  const { confirmed, nextSeq, confirmFrom, retransmitQueue, unconfirmedSentAt } = fleetSession;
+  if (confirmed) return false;
   const isInFlight = nextSeq !== confirmFrom && !!retransmitQueue.get((nextSeq - 1) >>> 0);
   return isInFlight || Date.now() - unconfirmedSentAt < FLEET_KEEPALIVE_MS;
 }
@@ -79,5 +85,5 @@ export function unconfirmedHeld(fleetSession: FleetSessionState): boolean {
 /** Whether the client is to get a packet, if need be without values, to confirm its address. */
 export function isConfirmationDue(fleetSession: FleetSessionState): boolean {
   const { confirmed, confirmFrom } = fleetSession;
-  return !confirmed && confirmFrom !== null && !unconfirmedHeld(fleetSession);
+  return !confirmed && confirmFrom !== null && !isHeld(fleetSession);
 }

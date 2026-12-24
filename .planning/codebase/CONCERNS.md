@@ -107,7 +107,7 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 **In-memory client session tracking:**
 
-- Current capacity: Server pipeline limits client sessions globally (`MAX_CLIENT_SESSIONS`, enforced in `src/transport/pipeline/reliable-server/sessions.ts`) and per source IP (`MAX_SESSIONS_PER_IP` in `src/transport/pipeline/reliable-server/context.ts`).
+- Current capacity: Server pipeline limits client sessions globally (`MAX_CLIENT_SESSIONS`, enforced in `src/transport/pipeline/reliable-server/sessions.ts`) and, for clients without an epoch, per source IP (`MAX_SESSIONS_PER_IP` in `src/transport/pipeline/reliable-server/context.ts`).
 - Limit: Both caps guard resource growth but also define maximum simultaneous remote session behavior.
 - Symptoms at limit: Session eviction, rejected new sessions, and debug/error logs.
 - Scaling path: Adjust constants carefully with DoS and memory tests if higher fan-in is needed.

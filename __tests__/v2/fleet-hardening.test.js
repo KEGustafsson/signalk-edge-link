@@ -28,6 +28,7 @@ const {
   requeuePending
 } = require("../../src/transport/pipeline/reliable-server/fleet");
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
+const { receivePacket } = require("../../src/transport/pipeline/reliable-server/receive");
 const {
   handleFleetAck,
   handleFleetNak
@@ -35,7 +36,7 @@ const {
 const { handleFleetHello } = require("../../src/transport/pipeline/reliable-server/fleet-hello");
 const { encodeFleetIdentity } = require("../../src/codec/fleet-identity");
 const { FLEET_CAPABILITY, FLEET_MAX_RETRANSMITS } = require("../../src/foundation/constants");
-const { PacketParser, PacketType } = require("../../src/codec/packet-codec");
+const { PacketBuilder, PacketParser, PacketType } = require("../../src/codec/packet-codec");
 const { decodeFleetPayload } = require("../../src/codec/fleet-payload");
 const { makeMetricsApi } = require("../helpers/metrics-fixture");
 
@@ -44,7 +45,7 @@ const { randomBytes } = require("node:crypto");
 const secretKey = "12345678901234567890123456789012";
 
 /** A server context with one accepted fleet session and a captured socket. */
-function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000" } = {}) {
+function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000", ...options } = {}) {
   const packets = [];
   const app = {
     debug: () => {},
@@ -52,7 +53,12 @@ function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000" }
     getSelfPath: (path) => (path === "mmsi" ? serverMmsi : undefined)
   };
   const state = {
-    options: { secretKey, protocolVersion: 3, fleetSharing: { enabled: true, ...fleetSharing } },
+    options: {
+      secretKey,
+      protocolVersion: 3,
+      fleetSharing: { enabled: true, ...fleetSharing },
+      ...options
+    },
     socketUdp: {
       send: (pkt, _port, _address, cb) => {
         packets.push(Buffer.from(pkt));
@@ -411,8 +417,9 @@ describe("fleet return routability", () => {
     const { ctx, session } = makeServer();
     const to = { address: "10.0.0.2", port: 2 };
     session.fleet.nextSeq = 5;
-    session.fleet.awaiting = { sequence: 4, since: 0 };
-    ctx.runs.get(session.key).visit = { ...to, since: performance.now() - 2000 };
+    const since = performance.now() - 2000;
+    session.fleet.awaiting = { sequence: 4, since };
+    ctx.runs.get(session.key).visit = { ...to, since };
     followClients(ctx);
     expect(session).toMatchObject(to);
     expect(session.fleet).toMatchObject({ confirmed: false, awaiting: undefined });
@@ -423,15 +430,39 @@ describe("fleet return routability", () => {
     expect(session.fleet.confirmed).toBe(isProof);
   });
 
-  test("a late report from the old address keeps the client there", () => {
+  test.each([
+    ["keeps the client there if it was sent since the client is heard elsewhere", 1000, false],
+    ["does not if it was sent before", 2500, true]
+  ])("a report of a packet at the old address %s", (_, age, isVisiting) => {
     const { ctx, session } = makeServer();
     const run = ctx.runs.get(session.key);
     session.fleet.nextSeq = 5;
-    session.fleet.awaiting = { sequence: 4, since: performance.now() - 2500 };
+    session.fleet.awaiting = { sequence: 4, since: performance.now() - age };
     run.visit = { address: "10.0.0.2", port: 2, since: performance.now() - 1900 };
     const ack = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, 4);
     handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { epoch: 0 }), { ...session });
-    expect(run.visit).toBe(undefined);
+    expect(session.fleet.awaiting).toBe(undefined);
+    expect(!!run.visit).toBe(isVisiting);
+  });
+
+  test.each([
+    ["FLEET_ACK", (builder, stream) => builder.buildFleetAckPacket(stream, 4)],
+    ["FLEET_NAK", (builder, stream) => builder.buildFleetNakPacket(stream, [3])]
+  ])("a %s counts for the stream of the run that it is bound to only", async (_, build) => {
+    const bound = { authenticatedHeaders: true, epochBoundAuth: true };
+    const { ctx, session } = makeServer({}, bound);
+    const { address, port, fleet } = session;
+    const receive = (packet) => receivePacket(ctx, packet, secretKey, { address, port });
+    const of = (connectionEpoch) =>
+      new PacketBuilder({ protocolVersion: 3, secretKey, ...bound, connectionEpoch });
+    ctx.runs.get(session.key).epoch = 5;
+    await receive(of(6).buildHelloPacket({ clientId: "c", instanceId: "c", epoch: 6 }));
+    expect(runsAt(ctx, session).map(({ epoch }) => epoch)).toEqual([6, 5]);
+    fleet.awaiting = { sequence: 4, since: performance.now() };
+    await receive(build(of(6), fleet.stream));
+    expect(fleet.awaiting).toBeDefined();
+    await receive(build(of(5), fleet.stream));
+    expect(fleet.awaiting).toBe(undefined);
   });
 
   describe("after a change of address, what was in flight before", () => {
@@ -440,8 +471,16 @@ describe("fleet return routability", () => {
     let session;
     let packets;
     const move = (place = to) => {
-      ctx.runs.get(session.key).visit = { ...place, since: performance.now() - 2000 };
+      const since = performance.now() - 2000;
+      ctx.runs.get(session.key).visit = { ...place, since };
+      // What it is asked with has not been reported.
+      session.fleet.awaiting = { sequence: session.fleet.nextSeq, since };
       followClients(ctx);
+    };
+    const flushed = async () => {
+      while (session.fleet.flushing) {
+        await new Promise(setImmediate);
+      }
     };
     /** The sequences of the FLEET_DATA that was sent since the last call. */
     const sent = () =>
@@ -591,29 +630,55 @@ describe("fleet return routability", () => {
       expect(await tick(1)).toEqual([]);
     });
 
-    test("does not make the server ask at an address that is not confirmed", async () => {
+    test("is not all that a client gets that is heard elsewhere: it is asked with a new one", async () => {
       const run = ctx.runs.get(session.key);
-      const asked = () =>
-        packets
-          .splice(0)
-          .map((packet) => ctx.packetParser.parseHeader(packet, { epoch: 0 }))
-          .filter(({ type }) => type === PacketType.HELLO_ACK).length;
       noteHeardFrom(ctx, run, to);
-      expect(asked()).toBe(1);
+      await flushed();
+      expect(sent()).toEqual([4]);
+      expect(await decodeAll([session.fleet.retransmitQueue.get(4).packet])).toEqual([]);
       move();
+      // Not where it has not confirmed its address.
+      run.askAt = 0;
       noteHeardFrom(ctx, run, { ...to, port: 3 });
-      expect(asked()).toBe(0);
+      await flushed();
+      expect(sent()).toEqual([]);
     });
 
-    test("goes on at the last address while others are at the new one", async () => {
-      for (const ts of [1000, 2000]) {
-        const run = unnamedRunAt(ctx, to);
-        run.lastHello = { epoch: ts, ts };
-        sessionOf(ctx, run);
+    test("is asked for twice a second at most, also if the client reports it each time", async () => {
+      const run = ctx.runs.get(session.key);
+      ack(3, session);
+      const start = performance.now();
+      const mono = jest.spyOn(performance, "now");
+      const asked = [];
+      for (let ms = 0; ms < 2000; ms += 100) {
+        mono.mockReturnValue(start + ms);
+        noteHeardFrom(ctx, run, to);
+        followClients(ctx);
+        await flushed();
+        for (const sequence of sent()) {
+          asked.push(ms);
+          ack(sequence, session);
+          expect(run.visit).toBe(undefined);
+        }
       }
-      move();
-      expect(session).toMatchObject({ address: "10.0.0.1", port: 1 });
-      expect(await tick(1)).toEqual([0, 1, 2, 3, 4]);
+      mono.mockRestore();
+      expect(asked).toEqual([0, 500, 1000, 1500]);
+    });
+
+    test("is not given up before the client could be asked", async () => {
+      const run = ctx.runs.get(session.key);
+      session.fleet.flushing = true;
+      noteHeardFrom(ctx, run, to);
+      session.fleet.flushing = false;
+      run.visit.since -= 2000;
+      run.askAt -= 500;
+      followClients(ctx);
+      await flushed();
+      expect(sent()).toEqual([4]);
+      expect(session.port).toBe(1);
+      session.fleet.awaiting.since -= 2000;
+      followClients(ctx);
+      expect(session.port).toBe(2);
     });
 
     test("ends with the session of the client, also when it is being sent", async () => {

@@ -15,7 +15,8 @@ const {
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
 const {
   followClients,
-  noteCopyFrom
+  noteCopyFrom,
+  noteHeardFrom
 } = require("../../lib/transport/pipeline/reliable-server/runs");
 const { RecentPackets } = require("../../lib/transport/reliability/recent-packets");
 const { PacketBuilder, PacketFlags } = require("../../lib/packet");
@@ -635,102 +636,133 @@ describe("H3 anti-replay", () => {
       expect(epochAt(ctx, client)).toBe(9000);
     });
 
-    test("have no more sessions at an address that they move to than others", async () => {
+    test("are at an address in the order in which they were heard there", async () => {
       const ctx = makeCtx(makeApp());
-      /** Those that have a session at an address. */
-      const thoseAt = ({ address, port }) =>
-        [...ctx.clientSessions.values()]
-          .filter((session) => session.address === address && session.port === port)
-          .map(({ key }) => ctx.runs.get(key).epoch);
-      /** Let a run move to there. Returns those that have a session there then. */
-      const move = async (run) => {
-        await receivePacket(ctx, hello(run), SECRET, place(run));
-        runsAt(ctx, place(run))[0].visit = { ...client, since: performance.now() - 2000 };
-        followClients(ctx);
-        return thoseAt(client);
-      };
-      await move(1);
-      const [first] = ctx.clientSessions.values();
-      const readings = { rtt: { value: 40, at: 1 } };
-      first.readings = readings;
-      expect(await move(2)).toEqual([1001, 1002]);
-      // Somebody else can have sent what looks like the move.
-      expect(first.readings).toBe(readings);
-      // They can be there, and the client that moves can be elsewhere: it has to wait.
-      expect(await move(3)).toEqual([1001, 1002]);
-      expect(thoseAt(place(3))).toEqual([1003]);
-      const third = await dataPacket(3_000_000, 3);
-      await receivePacket(ctx, third, SECRET, client);
-      expect([thoseAt(client), thoseAt(place(3))]).toEqual([[1001, 1002], [1003]]);
-      ctx.mut.telemetryOwnerSessionKey = first.key;
-      first.lastPacketTime -= 61_000;
-      followClients(ctx);
-      expect([thoseAt(client), thoseAt(place(3))]).toEqual([[1002, 1003], []]);
-      expect(ctx.mut.telemetryOwnerSessionKey).toBe(null);
+      const there = () => runsAt(ctx, client).map(({ epoch }) => epoch);
+      await receivePacket(ctx, hello(1), SECRET, client);
+      await receivePacket(ctx, hello(2), SECRET, client);
+      const [, second] = ctx.runs.values();
+      // Somebody who is faster sends what the second one sends.
+      noteHeardFrom(ctx, second, place(9));
+      expect(there()).toEqual([1002, 1001]);
+      await receivePacket(ctx, hello(3), SECRET, client);
+      noteHeardFrom(ctx, second, place(9));
+      expect(there()).toEqual([1003, 1002, 1001]);
+      expect(runsAt(ctx, place(9))).toEqual([second]);
     });
 
-    test("leave their place at once to one that comes there if they have not said hello", async () => {
+    test("and so where one of them went, also when it is heard elsewhere then", async () => {
       const ctx = makeCtx(makeApp());
       await receivePacket(ctx, hello(1), SECRET, client);
-      await receivePacket(ctx, hello(2), SECRET, place(2));
-      const [, moving] = ctx.runs.values();
-      moving.visit = { ...client, since: performance.now() - 2000 };
-      await receivePacket(ctx, await dataPacket(9_000_000, 9), SECRET, client);
-      expect(ctx.clientSessions.size).toBe(3);
+      await receivePacket(ctx, hello(2), SECRET, place(9));
+      const [first, second] = ctx.runs.values();
+      noteHeardFrom(ctx, first, place(9));
+      first.visit.since -= 2000;
       followClients(ctx);
-      const left = [...ctx.clientSessions.keys()].map((key) => ctx.runs.get(key).epoch);
-      expect(left).toEqual([1001, 1002]);
+      noteHeardFrom(ctx, first, client);
+      expect(runsAt(ctx, place(9))).toEqual([first, second]);
+      // Copies come last: anybody can send them.
+      second.visit = { ...client, since: 0 };
+      expect(runsAt(ctx, client)).toEqual([first, second]);
     });
 
-    test.each([
-      ["later than they", 3, [1002, 1003]],
-      ["before them", 0, [1001, 1002]]
-    ])("have gone when one comes to their address that said hello %s", async (_, run, there) => {
-      const ctx = makeCtx(makeApp());
-      for (const other of [1, 2]) {
-        await receivePacket(ctx, hello(other), SECRET, client);
-      }
-      await receivePacket(ctx, hello(run), SECRET, place(9));
-      // Nothing new has come from them since.
-      const mono = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 5000);
-      runsAt(ctx, place(9))[0].visit = { ...client, since: performance.now() - 2000 };
-      followClients(ctx);
-      mono.mockRestore();
-      const sessions = [...ctx.clientSessions.values()].filter(({ port }) => port === client.port);
-      expect(sessions.map(({ key }) => ctx.runs.get(key).epoch)).toEqual(there);
-    });
-
-    describe("have as many sessions at an IP address as the server keeps", () => {
-      const at = (address, port) => ({ address, port });
-      const sessionsAt = (ctx, address) =>
-        [...ctx.clientSessions.values()]
-          .filter((session) => session.address === address)
-          .map(({ key }) => ctx.runs.get(key).epoch - 1000);
+    describe("have a session each", () => {
+      const at = (port) => ({ address: "10.0.0.6", port });
+      const sessionsOf = (ctx) => [...ctx.clientSessions.keys()].map((key) => ctx.runs.get(key));
       let ctx;
 
-      beforeEach(async () => {
+      beforeEach(() => {
         ctx = makeCtx(makeApp());
-        for (let run = 1; run <= 10; run++) {
-          await receivePacket(ctx, hello(run), SECRET, at(run <= 5 ? "10.0.0.6" : "10.0.0.7", run));
+      });
+
+      test("also if there are many at one IP address, or at one address and port", async () => {
+        for (let run = 1; run <= 20; run++) {
+          await receivePacket(ctx, hello(run), SECRET, at(run % 10));
         }
-        [...ctx.clientSessions.values()].forEach((session, i) => {
-          session.lastPacketTime -= i === 2 ? 5000 : 1000;
-        });
+        expect(ctx.clientSessions.size).toBe(20);
       });
 
-      test("another client takes the place of the one that nothing came from for longest", async () => {
-        await receivePacket(ctx, hello(11), SECRET, at("10.0.0.6", 11));
-        expect(sessionsAt(ctx, "10.0.0.6")).toEqual([1, 2, 4, 5, 11]);
+      test("but without a HELLO only five at one IP address, which take none from others", async () => {
+        await receivePacket(ctx, hello(1), SECRET, at(1));
+        for (let port = 2; port <= 8; port++) {
+          await receivePacket(ctx, await dataPacket(port * 10_000_000, port), SECRET, at(port));
+        }
+        await receivePacket(ctx, hello(2), SECRET, at(9));
+        expect(sessionsOf(ctx).map(({ port }) => port)).toEqual([1, 4, 5, 6, 7, 8, 9]);
+        await receivePacket(ctx, await dataPacket(5, 9), SECRET, client);
+        expect(ctx.clientSessions.size).toBe(8);
       });
 
-      test("two that change places do not wait for each other", () => {
-        const since = performance.now() - 2000;
-        const [first, last] = [...ctx.runs.values()].filter((_, i) => i === 0 || i === 9);
-        first.visit = { ...at("10.0.0.7", 21), since };
-        last.visit = { ...at("10.0.0.6", 30), since };
-        followClients(ctx);
-        expect(sessionsAt(ctx, "10.0.0.6")).toEqual([2, 3, 4, 5, 10]);
-        expect(sessionsAt(ctx, "10.0.0.7")).toEqual([1, 6, 7, 8, 9]);
+      test("also of those that come there from elsewhere", async () => {
+        const signed = { authenticatedHeaders: true };
+        ctx = makeCtx(makeApp(), signed);
+        const data = async (sequence, from) =>
+          receivePacket(ctx, await dataPacket(sequence, 1, signed), SECRET, from);
+        const goOn = () => {
+          ctx.runs.forEach(({ visit }) => visit && (visit.since -= 2000));
+          followClients(ctx);
+        };
+        for (let i = 1; i <= 8; i++) {
+          await data(i * 10_000_000, { address: `10.0.1.${i}`, port: 1 });
+          await data(i * 10_000_000 + 1, at(i));
+        }
+        expect(ctx.clientSessions.size).toBe(8);
+        goOn();
+        expect(sessionsOf(ctx)).toMatchObject([4, 5, 6, 7, 8].map(at));
+        // One that only gets another port there does not need more room.
+        await data(80_000_002, at(9));
+        goOn();
+        expect(sessionsOf(ctx)).toMatchObject([4, 5, 6, 7, 9].map(at));
+      });
+
+      test("until there are too many: those go first whose client is gone", async () => {
+        // The first two are alone at their addresses. Of the others only the last one is there.
+        await receivePacket(ctx, await dataPacket(1, 1), SECRET, { ...client, port: 1 });
+        await receivePacket(ctx, hello(1), SECRET, client);
+        for (let run = 2; run <= MAX_CLIENT_SESSIONS + 10; run++) {
+          await receivePacket(ctx, hello(run), SECRET, at(1));
+        }
+        expect(ctx.clientSessions.size).toBe(MAX_CLIENT_SESSIONS);
+        const epochs = sessionsOf(ctx).map(({ epoch }) => epoch);
+        expect([...epochs.slice(0, 3), epochs.pop()]).toEqual([0, 1001, 1013, 1110]);
+      });
+
+      test("which copies of a HELLO without an epoch do not take from them", async () => {
+        for (let run = 1; run <= 10; run++) {
+          await receivePacket(ctx, hello(run), SECRET, at(run));
+        }
+        const copy = helloPacket(undefined, 0, { at: 20_000 });
+        for (let i = 1; i <= MAX_CLIENT_SESSIONS; i++) {
+          await receivePacket(ctx, copy, SECRET, { address: `10.0.1.${i}`, port: 1 });
+        }
+        expect(ctx.clientSessions.size).toBe(MAX_CLIENT_SESSIONS);
+        expect(sessionsOf(ctx)[9].epoch).toBe(1010);
+      });
+
+      test("until there are too many: then the one goes that was silent for the longest", async () => {
+        const another = (port) => ({ ...client, port });
+        for (let run = 1; run <= MAX_CLIENT_SESSIONS; run++) {
+          await receivePacket(ctx, hello(run), SECRET, at(run));
+        }
+        const [first, second, third, fourth] = ctx.clientSessions.values();
+        const isThere = ({ key }) => ctx.clientSessions.has(key);
+        third.lastPacketTime -= 1000;
+        await receivePacket(ctx, hello(300), SECRET, client);
+        expect([first, second, third, fourth].map(isThere)).toEqual([true, true, false, true]);
+        // Its client is gone after a minute. Else it is needed more than one without a HELLO.
+        fourth.lastPacketTime -= 59_000;
+        await receivePacket(ctx, await dataPacket(1, 1), SECRET, another(1));
+        const [unnamed] = [...ctx.clientSessions.values()].slice(-1);
+        expect([first, second, fourth, unnamed].map(isThere)).toEqual([true, true, false, true]);
+        second.lastPacketTime -= 59_000;
+        await receivePacket(ctx, hello(301), SECRET, another(2));
+        expect([first, second, unnamed].map(isThere)).toEqual([true, true, false]);
+        await receivePacket(ctx, await dataPacket(1, 2), SECRET, another(1));
+        const [next] = [...ctx.clientSessions.values()].slice(-1);
+        expect([first, second, next].map(isThere)).toEqual([true, false, true]);
+        first.lastPacketTime -= 61_000;
+        await receivePacket(ctx, hello(302), SECRET, another(3));
+        expect([first, next].map(isThere)).toEqual([false, true]);
       });
     });
 
@@ -1032,19 +1064,6 @@ describe("METADATA anti-replay", () => {
     await receivePacket(ctx, pkt, SECRET, client);
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
     expect(ctx.metrics.replayedPackets).toBe(1);
-  });
-
-  test("META of a client that the server does not know takes no session of another", async () => {
-    const ctx = makeCtx(makeApp());
-    for (let i = 0; i < MAX_CLIENT_SESSIONS; i++) {
-      const place = { address: `10.1.${i}.1`, port: 1 };
-      await receivePacket(ctx, helloPacket(1000 + i, i * 1_000_000), SECRET, place);
-    }
-    const sessions = [...ctx.clientSessions.keys()];
-    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    await receivePacket(ctx, await metaPacket(builder, 0), SECRET, client);
-    expect(ctx.app.handleMessage).toHaveBeenCalledTimes(1);
-    expect([...ctx.clientSessions.keys()]).toEqual(sessions);
   });
 
   test("accepts META from a legitimately restarted peer (higher epoch)", async () => {

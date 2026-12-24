@@ -25,7 +25,7 @@ import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
-import { awaitReport, isConfirmationDue, unconfirmedHeld } from "./fleet-confirm";
+import { awaitReport, isConfirmationDue, isHeld } from "./fleet-confirm";
 import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
@@ -213,7 +213,7 @@ async function sendChunk(
       `[fleet] ${values[0].context} ${values[0].path} needs ${packet.length} bytes; sent alone`
     );
   }
-  if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
+  if (isHeld(fleetSession)) {
     // Until the client proves it receives here: one FLEET_DATA in flight,
     // and a new one at most once per keepalive interval, so a lost first
     // packet cannot stall the stream and a spoofed address gets a trickle.
@@ -254,27 +254,28 @@ async function transmitFleetData(
   metrics.valuesSent += valueCount;
 }
 
-/** Whether there are values to send, or a packet without any that confirms an address. */
-const isFlushDue = (fleetSession: FleetSessionState): boolean =>
-  fleetSession.pending.size > 0 || isConfirmationDue(fleetSession);
-
-/** Send as much of one session's pending values as its byte budget allows. */
-async function flushSession(ctx: ServerContext, session: ClientSession): Promise<void> {
+/**
+ * Send as much of one session's pending values as its byte budget allows.
+ *
+ * @param isAsked - whether the client is to report a packet, if need be one without values
+ */
+export async function flushSession(
+  ctx: ServerContext,
+  session: ClientSession,
+  isAsked = !!session.fleet && isConfirmationDue(session.fleet)
+): Promise<void> {
   const fleetSession = session.fleet;
   if (!fleetSession || fleetSession.flushing || !ctx.state.options) {
-    return;
-  }
-  if (!isFlushDue(fleetSession)) {
     return;
   }
   fleetSession.flushing = true;
   try {
     refillTokens(fleetSession, Date.now());
-    if (fleetSession.pending.size === 0) {
+    if (isAsked && fleetSession.pending.size === 0) {
       await sendChunk(ctx, session, fleetSession, []);
     }
     while (fleetSession.pending.size > 0) {
-      if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
+      if (isHeld(fleetSession)) {
         // Nothing can go out yet; do not encode values only to put them back.
         return;
       }

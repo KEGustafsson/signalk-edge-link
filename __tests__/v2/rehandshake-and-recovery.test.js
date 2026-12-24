@@ -91,11 +91,11 @@ describe("per-IP session cap evicts rather than locking a client out", () => {
     // recovered its socket several times inside the idle TTL would produce.
     for (let port = 6000; port <= 6005; port++) {
       const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
+      // Without an epoch, as before 3.0: the server cannot tell it from others.
       const hello = builder.buildHelloPacket({
         protocolVersion: 3,
         clientId: "c",
-        instanceId: "c",
-        epoch: 1000 + port
+        instanceId: "c"
       });
       await server.receivePacket(hello, SECRET_KEY, { address, port });
     }

@@ -273,7 +273,7 @@ function handleHelloPacket(
   applyHello(ctx, session, info, run, sequence);
   const { clientId, sourceClientInstanceId, sender } = session;
   run.identity = { clientId, sourceClientInstanceId, sender };
-  forgetReplaced(ctx, run);
+  forgetReplaced(ctx, rinfo);
   primeSessionRequests(ctx, session, secretKey);
   handleFleetHello(ctx, session, info);
   if (!isSamePlace(session, rinfo)) {
@@ -355,10 +355,10 @@ async function dispatchByType(
       }
       return;
     case PacketType.FLEET_ACK:
-      handleFleetAck(ctx, parsed, rinfo);
+      handleFleetAck(ctx, parsed, rinfo, verified);
       return;
     case PacketType.FLEET_NAK:
-      await handleFleetNak(ctx, parsed, rinfo);
+      await handleFleetNak(ctx, parsed, rinfo, verified);
       return;
     case PacketType.DATA:
       handleDataPacket(ctx, packet, parsed, secretKey, rinfo, verified);

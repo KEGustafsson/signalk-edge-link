@@ -100,9 +100,9 @@ What remains possible:
 
 - **A recorded packet that has not arrived** counts as new: an attacker can hold one back, or record one that gets lost. Such DATA or HELLO from another address draws the server's answers there while the client sends nothing, and until 2 s after its next DATA. The fleet data goes there only if the client does not answer at its own address. Such a HELLO also shows its sender as connected. Such METADATA from the client's address can make its own look stale until its next HELLO.
 - **An earlier run can have the numbers that the client gets to next**, by chance. DATA recorded from it then counts as the client's if the server does not know that run. If the server gets a HELLO of that run later, the same DATA can count a second time, after 10,000 other packets. It takes the place of the client's own packet with the same number only if 10,000 others come between the two. More than 16,000 such packets, each apart from the others, can stop the client's data until its next HELLO. If another client that is there has such numbers, DATA that this one sends from a new address after a loss can count as the other's, also until its next HELLO.
-- **A packet repeated from the address that a client has just left** can keep its fleet data there a few seconds longer: until the server has had no report of new FLEET_DATA for 2 s. What was sent meanwhile is sent again at the new address.
 - **A restart of the server** empties its memory, so recorded packets count once more.
 - **256 runs** are remembered. Those with a session are never forgotten. Of the others, those without a HELLO go first, then those heard the longest ago.
+- **100 sessions** are kept for a server connection. Recorded HELLOs of runs that the server does not know can use them up. A client that loses its session gets a new one with its next packet, but fleet data only after its next HELLO, up to 60 s later.
 
 ### Epoch-bound packet authentication (`epochBoundAuth`)
 

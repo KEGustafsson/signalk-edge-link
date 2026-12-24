@@ -24,19 +24,17 @@ import {
 import { serialDistance } from "../../../foundation/serial";
 import { HALF, ReceivedSequences } from "../../reliability/received-sequences";
 import {
-  hasLeft,
   isSamePlace,
   peerKeyOf,
-  QUIET_MS,
   runsAt,
   type ClientRun,
   type Place,
   type ServerContext
 } from "./context";
-import { sendHelloAck } from "./fleet";
 import { confirmAnew } from "./fleet-confirm";
+import { flushSession } from "./fleet-sender";
 import { helloNewer, type HelloOrder } from "./fleet-replay";
-import { moveSession, removeSession } from "./sessions";
+import { makeRoomAt, removeSession } from "./sessions";
 
 /** After an outage of more packets than this, only the next HELLO tells whose they are. */
 const MAX_UNHEARD = 2 ** 16;
@@ -197,7 +195,8 @@ function addRun(ctx: ServerContext, { address, port }: Place): ClientRun {
     next: null,
     resent: WINDOW,
     lastHello: null,
-    heard: 0
+    heard: 0,
+    heardHere: 0
   };
   runs.set(key, run);
   return run;
@@ -297,24 +296,20 @@ export function runOfHello(
   return run;
 }
 
-/** Until it is given up, a client with fleet sharing is asked at its old address this often. */
+/** The old address of a client is given up after this long. */
+const QUIET_MS = 2000;
+
+/** Until then, a client that reports its fleet data is asked there this often. */
 const ASK_MS = 500;
 
-/** Whether the fleet data that the server sends to a client does not arrive. */
-function isOutOfReach(ctx: ServerContext, run: ClientRun): boolean {
-  const awaiting = ctx.clientSessions.get(run.key)?.fleet?.awaiting;
-  return !!awaiting && awaiting.since <= performance.now() - QUIET_MS;
-}
+/** Whether a client has reported fleet data from the address that the server sends to. */
+const isReporting = ({ clientSessions }: ServerContext, { key }: ClientRun): boolean =>
+  !!clientSessions.get(key)?.fleet?.confirmed;
 
-/**
- * A packet of a run came from the address that the server sends to, so it has not moved.
- *
- * With copies, they can come from two: somebody is faster than the client itself, or
- * goes on at an address that the client has left. Then it is where the fleet data of the
- * server arrives.
- */
-function noteStillThere(ctx: ServerContext, run: ClientRun): void {
-  if (!isOutOfReach(ctx, run)) run.visit = undefined;
+/** Whether the fleet data that the server sends to a client does not arrive. */
+function isOutOfReach({ clientSessions }: ServerContext, { key }: ClientRun): boolean {
+  const awaiting = clientSessions.get(key)?.fleet?.awaiting;
+  return !!awaiting && awaiting.since <= performance.now() - QUIET_MS;
 }
 
 /** New DATA or a newer HELLO of a run came from `place`. */
@@ -324,7 +319,9 @@ export function noteHeardFrom(ctx: ServerContext, run: ClientRun, place: Place):
   run.heard = ctx.mut.lastHeard;
   run.from = { address: place.address, port: place.port };
   if (isSamePlace(run, place)) {
-    noteStillThere(ctx, run);
+    run.heardHere = run.heard;
+    // If nothing arrives there, somebody who is faster sends what the client sends.
+    if (!isOutOfReach(ctx, run)) run.visit = undefined;
   } else if (!ctx.clientSessions.has(run.key)) {
     move(ctx, run, place);
   } else if (!run.visit || !isSamePlace(run.visit, place)) {
@@ -332,12 +329,13 @@ export function noteHeardFrom(ctx: ServerContext, run: ClientRun, place: Place):
   }
 }
 
-/** A packet of a run that is no news came from `place`: a copy, or an answer to fleet data. */
+/** A packet of a run came from `place` that has come before. Anybody can have sent it. */
 export function noteCopyFrom(ctx: ServerContext, run: ClientRun, place: Place): void {
-  if (isSamePlace(run, place)) {
-    noteStillThere(ctx, run);
-  } else if (!run.visit && isOutOfReach(ctx, run)) {
-    noteVisit(ctx, run, place);
+  const isLost = isOutOfReach(ctx, run);
+  if (!isSamePlace(run, place)) {
+    if (isLost && !run.visit) noteVisit(ctx, run, place);
+  } else if (!isLost && !isReporting(ctx, run)) {
+    run.visit = undefined;
   }
 }
 
@@ -347,34 +345,40 @@ function noteVisit(ctx: ServerContext, run: ClientRun, { address, port }: Place)
   askWhetherThere(ctx, run);
 }
 
-/**
- * A client with fleet sharing answers this with a FLEET_ACK, also if it has no data to
- * send. Where it has not confirmed its address, somebody else can be.
- */
-function askWhetherThere(ctx: ServerContext, { key, visit }: ClientRun): void {
-  const session = ctx.clientSessions.get(key);
+/** Send fleet data to the old address, if need be without values. noteArrival gets the answer. */
+function askWhetherThere(ctx: ServerContext, run: ClientRun): void {
+  const { key, visit, askAt = 0 } = run;
   const now = performance.now();
-  if (!visit || !session?.fleet?.confirmed || now < (visit.askAt ?? 0)) return;
-  visit.askAt = now + ASK_MS;
-  sendHelloAck(ctx, session, true, session.fleet.nonce).catch((err: unknown) => {
-    ctx.app.debug(`[fleet] ${key} not asked: ${err instanceof Error ? err.message : String(err)}`);
-  });
+  if (!visit || !isReporting(ctx, run) || now < askAt) return;
+  run.askAt = now + ASK_MS;
+  void flushSession(ctx, ctx.clientSessions.get(key)!, true);
+}
+
+/**
+ * Whether a client has gone from the address that the server sends to. If it reports what
+ * it gets there, that has not arrived for a while. Else nothing has come from there.
+ */
+function hasLeft(ctx: ServerContext, run: ClientRun): boolean {
+  if (!run.visit || run.visit.since > performance.now() - QUIET_MS) return false;
+  return !isReporting(ctx, run) || isOutOfReach(ctx, run);
 }
 
 /** Go on at the new address of each client that is no more at the old one. */
 export function followClients(ctx: ServerContext): void {
   for (const run of ctx.runs.values()) {
-    if (hasLeft(run)) move(ctx, run, run.visit!);
+    if (hasLeft(ctx, run)) move(ctx, run, run.visit!);
     else askWhetherThere(ctx, run);
   }
 }
 
-/** Until there is room for its session, a client stays at the old address. */
 function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
-  const session = ctx.clientSessions.get(run.key);
-  if (session && !moveSession(ctx, session, { address, port })) return;
-  // Somebody else can have sent a packet of the client from there.
-  if (session?.fleet) confirmAnew(session, run);
   ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
-  Object.assign(run, { address, port, visit: undefined });
+  const session = ctx.clientSessions.get(run.key);
+  if (session) {
+    makeRoomAt(ctx, address, run);
+    Object.assign(session, { address, port });
+    // Somebody else can have sent a packet of the client from there.
+    if (session.fleet) confirmAnew(session, run);
+  }
+  Object.assign(run, { address, port, visit: undefined, heardHere: run.heard });
 }
