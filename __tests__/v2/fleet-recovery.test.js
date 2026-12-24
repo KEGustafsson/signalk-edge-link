@@ -18,6 +18,7 @@ const {
   makeHub,
   makeClient,
   pump,
+  pumpUntil,
   sog,
   lastSog,
   deliverToHub,
@@ -189,9 +190,7 @@ describe("fleet client recovery", () => {
   test("a new pipeline of the same instance keeps the vessels learned by the previous one", async () => {
     const { a, b } = await connect();
     await b.client.sendDelta([sog(b.self, 4.4)], secretKey, HUB_ADDR, HUB_PORT);
-    await pump(hub, clients);
-    await wait(250);
-    await pump(hub, clients);
+    await pumpUntil(hub, clients, () => a.state.fleetLearnedContexts.has(b.self));
     expect(a.state.fleetLearnedContexts.has(b.self)).toBe(true);
     // Socket recovery or a connection restart builds a new runtime on the
     // same instance state; the local tree still holds vessel b.

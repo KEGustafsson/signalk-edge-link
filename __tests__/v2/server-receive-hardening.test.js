@@ -96,6 +96,10 @@ const dispatchedValues = (app) =>
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Timers run when told: on a busy machine, a wait can end before two in a row have run. */
+const useFakeTimers = () =>
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "performance"] });
+
 function acksTo(ctx, port) {
   const parser = new PacketParser({ secretKey: SECRET });
   return ctx.sent
@@ -321,11 +325,12 @@ test("a client before 3.0 that has restarted is asked for a lost packet", async 
   await sleep(2);
   await receivePacket(ctx, helloPacket(0), SECRET, client);
   ctx.sent.length = 0;
+  useFakeTimers();
   for (const seq of [0, 1, 2, 4, 5]) {
     await receivePacket(ctx, await dataPacket(seq, `new ${seq}`), SECRET, client);
   }
   await sendPeriodicACKs(ctx);
-  await sleep(20);
+  jest.advanceTimersByTime(20);
   // An ACK of a later one would tell the client that it has arrived.
   expect(acksTo(ctx, client.port).map(({ payload }) => payload.readUInt32BE(0))).toEqual([2]);
   const [nak] = ctx.sent.filter(({ data }) => data[3] === PacketType.NAK);
@@ -663,11 +668,12 @@ describe("a client whose HELLO can have got lost gets no answer that would end i
 
   /** Two packets with a gap between them, and how much later which kinds of answers go out. */
   const answers = async (ms) => {
+    useFakeTimers();
     for (const seq of [900_000, 900_002]) {
       await receivePacket(ctx, await dataPacket(seq, seq), SECRET, restarted);
     }
     clock.mockReturnValue(1000 + ms);
-    await sleep(40);
+    jest.advanceTimersByTime(40);
     await receivePacket(ctx, await dataPacket(900_003, 1), SECRET, restarted);
     await sendPeriodicACKs(ctx);
     const kinds = ctx.sent.filter(({ port }) => port === 6001).map(({ data }) => data[3]);
@@ -685,7 +691,7 @@ describe("a client whose HELLO can have got lost gets no answer that would end i
 
   test("and what is missing is asked for after it, however long that takes", async () => {
     await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
-    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "performance"] });
+    useFakeTimers();
     const packets = await Promise.all([900_000, 900_002].map((seq) => dataPacket(seq, seq)));
     for (const packet of packets) {
       await receivePacket(ctx, packet, SECRET, restarted);
