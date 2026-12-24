@@ -52,7 +52,7 @@ Client, in order:
 7. AES-256-GCM encryption: `[12-byte IV][ciphertext][16-byte tag]`.
 8. Advanced (v3): 15-byte header, copy kept in the retransmit queue (default 5000 entries), then UDP send.
 
-Server, for each data packet (a DATA packet in Advanced mode, the whole datagram in Basic mode): an Advanced (v3) server checks its header and applies the rate limit; every server then decrypts and decompresses it; an Advanced server tracks its sequence, asks for gaps and acknowledges it; finally the server decodes the deltas, restores `source` references (Advanced) and writes them into its local tree. In Advanced mode, control and METADATA packets are handled separately. The exact order, with each step's checks, limits and what it drops: [Server inbound (v3)](architecture-overview.md#server-inbound-v3).
+Server, for each data packet (a DATA packet in Advanced mode, the whole datagram in Basic mode): an Advanced (v3) server checks its header and applies the rate limit; every server then decrypts it; an Advanced server refuses it if it has arrived before, tracks its sequence, asks for gaps and acknowledges it; finally the server decompresses it, decodes the deltas, restores `source` references (Advanced) and writes them into its local tree. In Advanced mode, control and METADATA packets are handled separately. The exact order, with each step's checks, limits and what it drops: [Server inbound (v3)](architecture-overview.md#server-inbound-v3).
 
 Diagrams and module responsibilities: [architecture-overview.md](architecture-overview.md). Wire format: [protocol-v3-spec.md](protocol-v3-spec.md).
 
@@ -202,7 +202,7 @@ Several clients send to one shore server connection. All of them use that connec
   [Vessel C] ──┘
 ```
 
-- An Advanced (v3) server connection caps its client sessions, in total and per source IP, and rate-limits each session's DATA and METADATA ([limits](architecture-overview.md#server-inbound-v3)).
+- An Advanced (v3) server connection caps its client sessions, and per source IP those of clients that send no `epoch` or have not said HELLO, and rate-limits each session's DATA and METADATA ([limits](architecture-overview.md#server-inbound-v3)).
 - To give vessels different keys, add one server connection per key, each on its own port.
 
 An Advanced (v3) server keeps a registry of the data sources seen across its clients, from normal DATA ingest (`update.source` / `$source`; it does not need metadata streaming). The full registry is `GET /sources`; merge counters are under `sourceReplication.metrics` in `GET /metrics`. Record fields: [metrics.md](metrics.md). Registry rules:

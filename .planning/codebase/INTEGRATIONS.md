@@ -60,7 +60,7 @@ scope: full repo
 
 - Instance registry - `src/index.ts` owns a `Map` of active instances.
 - Per-instance mutable state - `src/app/connection.ts` owns sockets, timers, watchers, metrics, and subscriptions.
-- Client sessions - `src/transport/pipeline/reliable-server.ts` tracks remote clients by address and port.
+- Client sessions - `src/transport/pipeline/reliable-server.ts` tracks remote clients by run (the `epoch` in their HELLO), wherever their packets come from.
 - Source registry - `src/source-replication.ts` tracks source identities observed from incoming deltas.
 
 ## Authentication & Identity

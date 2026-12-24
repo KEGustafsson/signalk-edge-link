@@ -76,7 +76,7 @@ Every v3 packet starts with a 15-byte header: magic `SK`, version `0x03`, packet
 | 0x0B | FLEET_ACK           | Client → Server | Acknowledges FLEET_DATA                                         |
 | 0x0C | FLEET_NAK           | Client → Server | Missing FLEET_DATA sequences                                    |
 
-The server sends HELLO_ACK (`0x09`) in reply to a HELLO that offers fleet sharing, accepted or declined, and after acceptance also as a periodic keepalive while the fleet session is idle. FLEET_DATA, FLEET_ACK and FLEET_NAK (`0x0A`–`0x0C`) are sent only after the server accepts it. Peers that predate fleet sharing never receive any of them ([spec §15](protocol-v3-spec.md#15-fleet-sharing-capability-fleet-v1)).
+The server sends HELLO_ACK (`0x09`) in reply to a HELLO that offers fleet sharing, accepted or declined. After acceptance it also sends it as a periodic keepalive while the fleet session is idle, and once more when the address of a client changes that has not confirmed its stream. FLEET_DATA, FLEET_ACK and FLEET_NAK (`0x0A`–`0x0C`) are sent only after the server accepts it. Peers that predate fleet sharing never receive any of them ([spec §15](protocol-v3-spec.md#15-fleet-sharing-capability-fleet-v1)).
 
 ### Delivery
 

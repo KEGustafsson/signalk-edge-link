@@ -87,7 +87,7 @@ Under `reliability` on a server connection.
 | `ackInterval`       | number | `100`   | 20–5000 ms   | How often the server sends a cumulative ACK.                                                                                                                                                                                                                                                             |
 | `ackResendInterval` | number | `1000`  | 100–10000 ms | Resends the last ACK after this much silence, to recover from a lost ACK.                                                                                                                                                                                                                                |
 | `nakTimeout`        | number | `100`   | 20–5000 ms   | Delay before sending a NAK for a detected gap. Later NAKs for the same gap wait max(`nakTimeout`, the client's reported RTT), doubling each round, at most 2000 ms.                                                                                                                                      |
-| `maxNakRounds`      | number | `5`     | 1–25         | NAKs per missing packet before the window moves past it (about 3.2 s with the defaults and no RTT report). Keep above the client's `maxRetransmits`; a lost NAK still uses a round. A packet that arrives after the window moved past it is still delivered if it is within 1024 of the newest sequence. |
+| `maxNakRounds`      | number | `5`     | 1–25         | NAKs per missing packet before the window moves past it (about 3.2 s with the defaults and no RTT report). Keep above the client's `maxRetransmits`; a lost NAK still uses a round. A packet that arrives after the window moved past it is still delivered, but only once, however late it does arrive. |
 
 ---
 
@@ -180,7 +180,7 @@ Server connections reject `congestionControl`, `bonding`, `alertThresholds` and 
 
 `fleetSharing` sends every client of one server the other clients' vessel data, over the link the client already opened. The server replies to the address and port the client's packets come from, so a vessel behind NAT needs no inbound port. A client never receives its own vessel. Both ends must enable it; with either end off, the link works as if the field were absent. Wire format: [protocol-v3-spec.md §15](protocol-v3-spec.md).
 
-**NAT keepalive.** Fleet data reaches a vessel behind NAT only while the client's outbound packets keep its NAT mapping open. On an idle uplink those packets are the client's HEARTBEATs, so `heartbeatInterval` (default 25000 ms) must be shorter than the NAT's UDP mapping timeout. If the mapping moves to a new port, fleet data resumes a few seconds after the client's next data, or once the client sends a HELLO, after 60 s without a fleet packet.
+**NAT keepalive.** Fleet data reaches a vessel behind NAT only while the client's outbound packets keep its NAT mapping open. On an idle uplink those packets are the client's HEARTBEATs, so `heartbeatInterval` (default 25000 ms) must be shorter than the NAT's UDP mapping timeout. If the mapping moves to a new port, fleet data resumes a few seconds after the client's next data, or once the client sends a HELLO, after 60 s without a fleet packet. With `authenticatedHeaders: false`, only the HELLO counts.
 
 | Field                 | Mode   | Type    | Default                    | Range       | Notes                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------- | ------ | ------- | -------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -195,7 +195,7 @@ Validation rejects `enabled: true` on `protocolVersion: 1`, on a client with `bo
 
 Metadata (units, zones, display names) is sent with each path the first time a vessel receives it, and again when it changes.
 
-Each client's own vessel ID (its `vessels.urn:…` context) is sent to the server encrypted inside HELLO. Data for that vessel is never sent back to it, and while fleet sharing is on, the server accepts a member's vessel only from that member's own session.
+Each client's own vessel ID (its `vessels.urn:…` context) is sent to the server encrypted inside HELLO. Data for that vessel is never sent back to it, and while fleet sharing is on, the server accepts data for a member's vessel only from that member.
 
 ```json
 {
