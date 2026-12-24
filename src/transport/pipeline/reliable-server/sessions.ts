@@ -73,10 +73,14 @@ const MAX_SESSIONS_AT_PLACE = 2;
  * Refusing outright punished the ordinary case: a client that is restarted a few times
  * inside SESSION_IDLE_TTL_MS would be rejected, silently, until an old session aged out
  * up to five minutes later.
+ *
+ * @param moving - the session that is to come there, if it exists already
  */
-function makeRoomAt(ctx: ServerContext, place: Place): void {
+function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): void {
   const { app, clientSessions, MAX_SESSIONS_PER_IP } = ctx;
-  const sessions = [...clientSessions.values()].filter((s) => s.address === place.address);
+  const sessions = [...clientSessions.values()].filter(
+    (s) => s.address === place.address && s !== moving
+  );
   const there = sessions.filter((s) => isSamePlace(s, place));
   there.forEach((session) => forgetTelemetry(ctx, session));
   if (there.length >= MAX_SESSIONS_AT_PLACE) {
@@ -176,7 +180,12 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
 }
 
 /** The client of a run sends from another address now. */
-export function moveSession(session: ClientSession, { address, port }: Place): void {
+export function moveSession(
+  ctx: ServerContext,
+  session: ClientSession,
+  { address, port }: Place
+): void {
+  makeRoomAt(ctx, { address, port }, session);
   Object.assign(session, { address, port });
   // Somebody else can have sent a packet of the client from there.
   const { fleet } = session;
@@ -260,8 +269,10 @@ async function sendToClient(
   { key, address, port }: Place & { key: string }
 ): Promise<void> {
   const from = ctx.runs.get(key)?.from;
-  await sendUDP(ctx, packet, { address, port });
-  if (from && !isSamePlace(from, { address, port })) await sendUDP(ctx, packet, from);
+  const places = [{ address, port }];
+  if (from && !isSamePlace(from, places[0])) places.push(from);
+  // All at once: one that cannot be reached does not keep it from the other.
+  await Promise.all(places.map((place) => sendUDP(ctx, packet, place)));
 }
 
 /**

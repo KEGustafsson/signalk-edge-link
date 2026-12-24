@@ -39,7 +39,7 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 - Risk: After a server restart, a captured DATA, METADATA or HELLO packet is accepted once more. So is, at any time, one that never reached the server.
 - Current mitigation: What has arrived is refused from any address, for each run of a client (`reliable-server/runs.ts`, `received-sequences.ts`, `recent-packets.ts`).
-- Residual: `epochBoundAuth` (4.0.0) limits this to packets whose HELLO was captured as well. It is **opt-in and off by default** — both peers must enable it and both must run 4.0.0+.
+- Residual: after a restart, `epochBoundAuth` (4.0.0) limits this to packets whose HELLO was captured as well. It is **opt-in and off by default** — both peers must enable it and both must run 4.0.0+.
 
 **Management API can remain open by default for backward compatibility:**
 

@@ -15,7 +15,7 @@ import * as crypto from "node:crypto";
 import { normalizeKey } from "../../../codec/crypto";
 import { createSourceRefCache, type SourceRefCache } from "../../../codec/source-elision";
 import { PacketBuilder, PacketParser } from "../../../codec/packet-codec";
-import { SequenceTracker } from "../../reliability/sequence";
+import { ClientWindow } from "../../reliability/client-window";
 import { ReceivedSequences } from "../../reliability/received-sequences";
 import { RecentPackets } from "../../reliability/recent-packets";
 import { MetricsPublisher } from "../../metrics/publisher";
@@ -24,6 +24,7 @@ import type { ValueDedupState } from "../../../codec/value-dedup";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/types";
 import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
+import { helloNewer } from "./fleet-replay";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -59,7 +60,7 @@ export interface ClientSession {
   clientId: string | null;
   address: string;
   port: number;
-  sequenceTracker: SequenceTracker;
+  sequenceTracker: ClientWindow;
   lastAckSeq: number | null;
   lastAckSentAt: number;
   hasReceivedData: boolean;
@@ -206,6 +207,7 @@ export interface ServerContext {
   protocolVersion: number;
   stretchAsciiKey: boolean;
   authenticatedHeaders: boolean;
+  epochBoundAuth: boolean;
   packetParser: PacketParser;
   packetBuilder: PacketBuilder;
   metricsPublisher: MetricsPublisher;
@@ -285,6 +287,14 @@ export const isCurrent = (ctx: ServerContext, session: ClientSession): boolean =
 export const currentSessions = (ctx: ServerContext): ClientSession[] =>
   [...ctx.clientSessions.values()].filter((session) => isCurrent(ctx, session));
 
+/** Whether the client of one run said hello later than that of another one. */
+function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
+  const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
+  const [vessel, otherVessel] = [run, other].map(({ identity }) => identity?.sender?.vessel);
+  // A client's clock can be set back when it restarts, but its epoch only goes up.
+  return vessel && vessel.context === otherVessel?.context ? helloNewer(a, b) : a.ts > b.ts;
+}
+
 /**
  * Whether another client has the address of a session by now: it was heard there later,
  * and said hello later as well. Recorded packets are of runs that did so before.
@@ -292,9 +302,8 @@ export const currentSessions = (ctx: ServerContext): ClientSession[] =>
 export function isReplaced({ runs }: ServerContext, session: ClientSession): boolean {
   const run = runs.get(session.key);
   if (!run) return false;
-  const helloOf = ({ lastHello }: ClientRun) => lastHello?.ts ?? 0;
   for (const other of runs.values()) {
-    if (other.heard > run.heard && helloOf(other) > helloOf(run) && isSamePlace(other, session)) {
+    if (other.heard > run.heard && saidHelloLater(other, run) && isSamePlace(other, session)) {
       return true;
     }
   }
@@ -376,6 +385,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     protocolVersion,
     stretchAsciiKey,
     authenticatedHeaders,
+    epochBoundAuth,
     packetParser,
     packetBuilder,
     metricsPublisher,

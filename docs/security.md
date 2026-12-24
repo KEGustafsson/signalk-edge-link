@@ -107,7 +107,7 @@ What remains possible:
 
 `epochBoundAuth` appends the sender's connection epoch to the HMAC input as a big-endian uint64 ([protocol-v3-spec.md §5.1](protocol-v3-spec.md#51-epoch-bound-authentication-optional)), so a packet authenticates only as part of its run. It limits what is left above:
 
-- After a restart, the server refuses recorded packets until it has a HELLO of their run. Once the client has greeted it again, it also refuses what the client sent before that HELLO, except the last 1024 packets.
+- After a restart, the server refuses recorded packets until it has a HELLO of their run. Once the client has greeted it again, it also refuses what the client sent before that HELLO, except the packets that the client can send again ([protocol-v3-spec.md §3](protocol-v3-spec.md#hello-packet)).
 - DATA and METADATA count only for their own run, so those of another one neither take a number of the client's nor make its metadata look stale.
 - The client refuses control packets from before its last start.
 

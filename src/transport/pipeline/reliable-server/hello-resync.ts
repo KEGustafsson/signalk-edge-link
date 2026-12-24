@@ -57,6 +57,6 @@ export function placeWindow(
     session.valueDedupState = null;
   }
   if (isPast || (expectedSeq === null && !hasReceivedData)) {
-    sequenceTracker.seed(sequence);
+    sequenceTracker.goOnAt(sequence);
   }
 }

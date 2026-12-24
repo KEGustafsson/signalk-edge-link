@@ -272,9 +272,10 @@ application level by:
 - Sender-restart detection: `seq` starts at 0 again. The run of a restarted
   client has a session of its own. A receiver MUST also take an envelope with
   `seq == 0` for a restart when the last `seq` was 8 or more, and clear its
-  `lastMetaEnvSeq` / chunk state rather than dropping the envelope as stale. The
-  server clears that state at every HELLO that it does not ignore as well, so one
-  recorded envelope with a high `seq` does not hide the client's own for good.
+  `lastMetaEnvSeq` / chunk state rather than dropping the envelope as stale. If
+  METADATA is not bound to an epoch (§5.1), the server clears that state at every
+  HELLO that it does not ignore as well, so one recorded envelope with a high `seq`
+  does not hide the client's own for good.
 - Anti-replay: the server refuses a copy of one of the last 10,000 METADATA
   packets, from any address and also after the session has expired. The header
   sequence cannot tell a copy: it starts at 0 in every run.
@@ -537,7 +538,7 @@ frame. Use v1 (Basic, no reliability layer) only on trusted/private links.
 
 The receiver maintains a `SequenceTracker` that:
 
-1. Takes its baseline from the HELLO sequence, or from the first DATA when no HELLO has set one. A never-seen sequence before that initial baseline is still accepted as new while it is at most 100 (`maxOutOfOrder`) behind the next expected sequence: it was sent before the HELLO or overtaken by the first DATA. The bound moves with the stream: with baseline 1000, once DATA 1000 has arrived DATA 900 is 101 behind and is dropped as late.
+1. Takes its baseline from the HELLO sequence, or from the first DATA when no HELLO has set one. It decides what is acknowledged and asked for, not what is delivered: DATA from before it is new if it has not arrived (§3, HELLO).
 2. Detects gaps when a higher-than-expected sequence arrives, and NAKs each missing sequence after `nakTimeout`. On the server, later NAKs for the same gap wait max(`nakTimeout`, the client's reported RTT), doubling each round up to 2000 ms; after `maxNakRounds` NAKs (about 3.2 s with the defaults) the gap is given up and the cumulative ACK moves past it (`abandonedSequences`).
 3. Delivers a given-up sequence that arrives later, once.
 4. Handles out-of-order delivery by buffering and advancing when contiguous

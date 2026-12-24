@@ -321,6 +321,14 @@ describe("ClientWindow", () => {
     expect(window.expectedSeq).toBe(10);
   });
 
+  test("takes one from before it was placed and one from after for two, not for a row", () => {
+    window.seed(2001);
+    arrive(50);
+    window.seed(100);
+    expect(arrive(51).resynced).toBe(false);
+    expect(window.expectedSeq).toBe(100);
+  });
+
   test("goes on right after the last one if what follows has arrived", () => {
     arrive(1, 2, 5);
     jest.advanceTimersByTime(100);

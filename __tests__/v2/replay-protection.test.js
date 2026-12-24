@@ -13,12 +13,16 @@ const {
   runsAt
 } = require("../../lib/transport/pipeline/reliable-server/context");
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
-const { noteCopyFrom } = require("../../lib/transport/pipeline/reliable-server/runs");
+const {
+  followClients,
+  noteCopyFrom
+} = require("../../lib/transport/pipeline/reliable-server/runs");
 const { RecentPackets } = require("../../lib/transport/reliability/recent-packets");
 const { PacketBuilder, PacketFlags } = require("../../lib/packet");
 const { crc16 } = require("../../lib/codec/packet/constants");
 const { encryptBinary } = require("../../lib/crypto");
 const createMetrics = require("../../lib/metrics");
+const { MAX_CLIENT_RUNS } = require("../../lib/foundation/constants");
 
 const SECRET = "12345678901234567890123456789012";
 const brotliCompress = promisify(zlib.brotliCompress);
@@ -616,6 +620,32 @@ describe("H3 anti-replay", () => {
       expect(known).not.toContain(1002);
     });
 
+    test("still have the one of a HELLO that names it when there is no more room", async () => {
+      const ctx = makeCtx(makeApp());
+      // The HELLO gives it the second one only.
+      for (const seq of [100, 3000]) {
+        await receivePacket(ctx, await dataPacket(seq, seq), SECRET, client);
+      }
+      ctx.clientSessions.clear();
+      for (let run = 1; run < MAX_CLIENT_RUNS; run++) {
+        await receivePacket(ctx, hello(run), SECRET, { address: "10.1.0.1", port: run });
+      }
+      expect(ctx.runs.size).toBe(MAX_CLIENT_RUNS);
+      await receivePacket(ctx, helloPacket(9000, 3001), SECRET, client);
+      expect(epochAt(ctx, client)).toBe(9000);
+    });
+
+    test("have no more sessions at an address that they move to than others", async () => {
+      const ctx = makeCtx(makeApp());
+      for (let run = 1; run <= 4; run++) {
+        await receivePacket(ctx, hello(run), SECRET, place(run));
+        runsAt(ctx, place(run))[0].visit = { ...client, since: performance.now() - 2000 };
+        followClients(ctx);
+      }
+      const epochs = [...ctx.clientSessions.keys()].map((key) => ctx.runs.get(key).epoch);
+      expect(epochs).toEqual([1003, 1004]);
+    });
+
     test("are tried for a bound packet, but only a few", async () => {
       const bound = { authenticatedHeaders: true, epochBoundAuth: true };
       const app = makeApp();
@@ -720,6 +750,23 @@ describe("H3 anti-replay", () => {
     // session has no record of (see the post-expiry tests).
     expect(ctx.metrics.duplicatePackets).toBe(1);
     expect(ctx.metrics.replayedPackets ?? 0).toBe(0);
+  });
+
+  test("a HELLO that was late makes no gap of what has arrived", async () => {
+    const ctx = makeCtx(makeApp(), { reliability: { nakTimeout: 1, maxNakRounds: 1 } });
+    await receivePacket(ctx, helloPacket(1000, 99, { at: 5000 }), SECRET, client);
+    for (const seq of [99, 101]) {
+      await receivePacket(ctx, await dataPacket(seq, seq), SECRET, client);
+    }
+    const [{ sequenceTracker }] = ctx.clientSessions.values();
+    while (sequenceTracker.expectedSeq !== 102) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    // From before the lost one.
+    await receivePacket(ctx, helloPacket(1000, 100, { at: 6000 }), SECRET, client);
+    expect(sequenceTracker.expectedSeq).toBe(100);
+    await receivePacket(ctx, await dataPacket(102, 102), SECRET, client);
+    expect(sequenceTracker.getMissingSequences()).toEqual([100]);
   });
 
   test("rejects a replay from a rotated source port while the session is live", async () => {
@@ -865,8 +912,8 @@ describe("METADATA anti-replay", () => {
   test("rejects a META replay after the live session is gone (idle/eviction)", async () => {
     // Regression: envelope dedup lives in the evictable session, so a captured
     // METADATA datagram replayed after session expiry re-injected stale meta
-    // (and a replayed seq-0 chunk reset restart detection). The per-peer guard
-    // must cover the META channel like it covers DATA.
+    // (and a replayed seq-0 chunk reset restart detection). The last packets are
+    // known by their content, also without a session.
     const app = makeApp();
     const ctx = makeCtx(app);
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
@@ -890,15 +937,14 @@ describe("METADATA anti-replay", () => {
 
     await receivePacket(ctx, helloPacket(1000), SECRET, client);
     const oldBuilder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    // Advance the old process's META sequence past META_RESTART_THRESHOLD so
-    // the session-level restart detection accepts the post-restart envSeq 0.
+    // The old process has numbered more of them than the new one will.
     for (let i = 0; i < 10; i++) {
       await receivePacket(ctx, await metaPacket(oldBuilder, i), SECRET, client);
     }
     const dispatchedBefore = app.handleMessage.mock.calls.length;
 
-    // Peer restarts: higher epoch resets the guard windows, and its fresh
-    // builder restarts the META header sequence at 0.
+    // Peer restarts: the higher epoch starts a new run, which has a session of its
+    // own, and its fresh builder restarts the META header sequence at 0.
     await receivePacket(ctx, helloPacket(2000), SECRET, client);
     const newBuilder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
     await receivePacket(ctx, await metaPacket(newBuilder, 0), SECRET, client);

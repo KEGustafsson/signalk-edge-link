@@ -62,8 +62,9 @@ All notable changes to signalk-edge-link are documented here.
   client, could make the server refuse all data of that client until the client was
   restarted. The same could happen without an attacker, when a network gave a
   client an address that another one had used before. The server now keeps that
-  record for each client, wherever its packets come from, and refuses only what
-  has arrived. Servers from 3.0.0 to 4.5.0 are affected. Clients need no update.
+  record for each client, wherever its packets come from (what recorded packets
+  can still do: `docs/security.md`). Servers from 3.0.0 to 4.5.0 are affected.
+  Clients need no update.
 
 ## [4.5.0] - 2026-12-09
 

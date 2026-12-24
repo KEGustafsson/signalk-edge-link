@@ -6,6 +6,16 @@
  * Real client and server pipelines; the "network" decides who has an address.
  */
 
+// The time is simulated, so it does not wait for what another thread does.
+jest.mock("zlib", () => {
+  const zlib = jest.requireActual("zlib");
+  return {
+    ...zlib,
+    brotliCompress: (data, options, done) =>
+      setImmediate(done, null, zlib.brotliCompressSync(data, options))
+  };
+});
+
 const createMetrics = require("../../lib/metrics");
 const { HELLO_REHANDSHAKE_ACK_IDLE_MS } = require("../../lib/foundation/constants");
 const { PacketType } = require("../../lib/packet");
@@ -35,6 +45,8 @@ let server;
 let deaf;
 /** While true, a copy of each packet of the boats comes from FAR before the packet itself. */
 let outrun;
+/** Where the server cannot send anything to. */
+let unreachable;
 /** What the server sent, and where to. */
 let answers;
 
@@ -87,6 +99,10 @@ function startServer(options = {}) {
       const boat = Object.values(boats).find(
         ({ at }) => at && at.address === address && at.port === port
       );
+      if (`${address}:${port}` === unreachable) {
+        done?.(new Error("EHOSTUNREACH"));
+        return;
+      }
       if (boat && !deaf) {
         inFlight.push(boat.pipeline.handleControlPacket(Buffer.from(packet), HUB));
       }
@@ -228,6 +244,7 @@ beforeEach(() => {
   boats = {};
   inFlight = [];
   answers = [];
+  unreachable = null;
   deaf = false;
   outrun = false;
 });
@@ -460,6 +477,27 @@ describe("when the network gives an address to another boat", () => {
     expect(addresses()).toEqual(["10.0.0.1:1001", "10.0.0.1:1000"]);
     await pass(6 * 60);
     expect(addresses()).toEqual([]);
+  });
+
+  test("boats that move behind one IP address have as many sessions there as others", async () => {
+    for (let run = 0; run < 7; run++) {
+      await start("aurora", 1000 + run, { ...ELSEWHERE, port: 2000 + run });
+      boats.aurora.at = { ...SPOT, port: 1000 + run };
+      await sail("aurora", 4);
+      expect(expectedFrom(boats.aurora.at)).toBe(nextOf("aurora"));
+      leave("aurora");
+    }
+    expect(addresses()).toEqual([1002, 1003, 1004, 1005, 1006].map((port) => `10.0.0.1:${port}`));
+  });
+
+  test("a boat that only gets another port takes no session from the others there", async () => {
+    for (let run = 0; run < 5; run++) {
+      boats.aurora?.pipeline.stop();
+      await start("aurora", 1000 + run, { ...SPOT, port: 1000 + run });
+    }
+    boats.aurora.at = { ...SPOT, port: 2000 };
+    await sail("aurora", 4);
+    expect(addresses()).toEqual([1000, 1001, 1002, 1003, 2000].map((port) => `10.0.0.1:${port}`));
   });
 
   test("it does not get the fleet data meant for the last boat", async () => {
@@ -840,14 +878,21 @@ describe("a recorded packet that the server never got", () => {
     expect(described()).toEqual(["new.0", "old.19", "new.1"]);
   });
 
-  test("does not put older metadata in place of newer", async () => {
-    startServer();
-    await start("aurora", 2000, SPOT);
+  test.each([
+    ["", {}, 0],
+    [" after a HELLO when packets are bound to a run", { epochBoundAuth: true }, 1]
+  ])("does not put older metadata in place of newer%s", async (_, options, hellos) => {
+    startServer(options);
+    await start("aurora", 2000, SPOT, options);
     await describePaths("aurora", ["depth"], "ft");
     boats.aurora.at = null;
     await describePaths("aurora", ["depth"], "fathom");
     boats.aurora.at = SPOT;
     await describePaths("aurora", ["depth"], "m");
+    for (let i = 0; i < hellos; i++) {
+      await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+    }
+    await settle();
     arriveAt(SPOT, recorded("aurora", PacketType.METADATA)[1]);
     await settle();
     expect(unitsOf("depth")).toBe("m");
@@ -1110,6 +1155,36 @@ describe("a boat", () => {
     expect(expectedFrom(ELSEWHERE)).toBe(nextOf("borealis"));
   });
 
+  test("is not taken for another one there after somebody else has used its number", async () => {
+    startServer();
+    const old = await unheard("cumulus", 1000, { initialSequence: 1500 }, 1);
+    await start("borealis", 3000, ELSEWHERE, { initialSequence: 1000 });
+    await start("aurora", 2000, SPOT, { initialSequence: 1500 });
+    arriveAt(
+      FAR,
+      old.find((packet) => packet[3] === PacketType.DATA)
+    );
+    await sail("aurora", 3);
+    expect(expectedFrom(SPOT)).toBe(nextOf("aurora"));
+    expect(expectedFrom(ELSEWHERE)).toBe(nextOf("borealis"));
+  });
+
+  test("is not taken for the one that has got as far as it when it is at its address", async () => {
+    const third = { ...ELSEWHERE, port: 2001 };
+    startServer();
+    await start("borealis", 3000, ELSEWHERE, { initialSequence: 1000 });
+    await sail("borealis", 10);
+    await start("aurora", 2000, SPOT, { initialSequence: 1000 });
+    await start("cumulus", 4000, third, { initialSequence: 1003 });
+    boats.aurora.at = null;
+    await sail("aurora", 3);
+    boats.aurora.at = SPOT;
+    await sail("aurora", 2);
+    expect(received("aurora")).toHaveLength(5);
+    expect(expectedFrom(SPOT)).toBe(nextOf("aurora"));
+    expect(expectedFrom(third)).toBe(nextOf("cumulus"));
+  });
+
   test("keeps its session at a new address, also for what it sends besides its data", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -1189,10 +1264,14 @@ describe("a boat", () => {
     expect(received("aurora")).toHaveLength(60);
   });
 
-  test("is asked for what got lost right after its address changed", async () => {
+  test.each([
+    ["", null],
+    [", also if nothing can be sent to the old one", "10.0.0.1:1000"]
+  ])("is asked for what got lost right after its address changed%s", async (_, place) => {
     startServer();
     await start("aurora", 2000, SPOT);
     await sail("aurora", 2);
+    unreachable = place;
     for (const at of [ELSEWHERE, null, ELSEWHERE]) {
       boats.aurora.at = at;
       await sendValue("aurora");
@@ -1201,6 +1280,8 @@ describe("a boat", () => {
     await pass(1);
     expect(received("aurora")).toHaveLength(5);
     expect(addresses()).toEqual(["10.0.0.1:1000"]);
+    const errors = server.app.error.mock.calls.flat().join();
+    expect(errors.includes("NAK chunk to 10.0.0.1:1000: EHOSTUNREACH")).toBe(place !== null);
   });
 
   describe("after an outage of many packets", () => {
@@ -1283,6 +1364,38 @@ describe("a boat", () => {
     await start("aurora", 2000, SPOT);
     await sail("aurora", 5);
     expect(received("aurora")).toHaveLength(8);
+  });
+
+  test("gets no more fleet data then, also if its clock was set back", async () => {
+    const fleet = { fleetSharing: { enabled: true } };
+    startServer(fleet);
+    await start("cumulus", 3000, ELSEWHERE, fleet);
+    await start("aurora", 1000, SPOT, fleet);
+    await sail("cumulus", 2);
+    await fleetDelivers("cumulus", "aurora");
+    leave("aurora");
+    const now = Date.now();
+    jest.setSystemTime(now - 3600 * SECOND);
+    await start("aurora", 2000, SPOT);
+    jest.setSystemTime(now);
+    await sail("aurora", 1);
+    answers = [];
+    await sail("cumulus", 5);
+    const fleetData = answers.filter(({ type }) => type === PacketType.FLEET_DATA);
+    expect(fleetData.filter(({ to }) => to === "10.0.0.1:1000")).toEqual([]);
+  });
+
+  test("is not taken for another one that had its numbers when its address changes", async () => {
+    startServer();
+    await start("borealis", 3000, ELSEWHERE, { initialSequence: 1000 });
+    await sail("borealis", 20);
+    await start("aurora", 2000, SPOT, { initialSequence: 1000 });
+    await sail("aurora", 5);
+    boats.aurora.at = { ...SPOT, port: 1001 };
+    await sail("aurora", 5);
+    expect(received("aurora")).toHaveLength(10);
+    expect(addresses()).toEqual(["10.0.0.2:2000", "10.0.0.1:1001"]);
+    expect(expectedFrom(boats.aurora.at)).toBe(nextOf("aurora"));
   });
 
   test("can start in the same millisecond as another one", async () => {

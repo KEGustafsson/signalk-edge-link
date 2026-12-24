@@ -193,7 +193,8 @@ function applyHello(
     epoch: helloOrder(info).epoch
   });
   noteHeard(ctx, session);
-  resetMetadataOrder(session);
+  // Bound to an epoch, METADATA is of this run, so nothing else has moved its order.
+  if (!ctx.epochBoundAuth) resetMetadataOrder(session);
   if (info.resync === true) {
     resetDedupBaseline(session);
     ctx.app.debug(`v2 resync HELLO from ${session.key}; dedup state reset`);

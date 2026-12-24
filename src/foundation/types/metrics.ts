@@ -163,11 +163,11 @@ export interface Metrics {
   naksSent?: number;
   duplicatePackets?: number;
   dataPacketsReceived?: number;
-  /** DATA, METADATA and HELLO packets refused as copies (H3). */
+  /** DATA, METADATA and HELLO packets refused because they have arrived before, or may have (H3). */
   replayedPackets?: number;
   /** Packets refused because the peers disagree about `epochBoundAuth`. */
   epochAuthMismatches?: number;
-  /** Packets refused because no HELLO has established this peer's epoch yet. */
+  /** Packets refused because the server does not know the epoch of their sender yet. */
   epochAuthPending?: number;
   /** Control packets dropped because their source was not a configured peer. */
   rejectedControlPackets?: number;

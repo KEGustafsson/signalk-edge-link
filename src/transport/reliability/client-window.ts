@@ -17,6 +17,11 @@ export class ClientWindow extends SequenceTracker {
   /** The last packet, if it was from behind the window. */
   private behind: number | null = null;
 
+  reset(): void {
+    super.reset();
+    this.behind = null;
+  }
+
   processSequence(sequence: number): ReturnType<SequenceTracker["processSequence"]> {
     const isBehind = this.expectedSeq !== null && serialAhead(this.expectedSeq, sequence);
     const result = super.processSequence(sequence);
@@ -28,7 +33,7 @@ export class ClientWindow extends SequenceTracker {
     // (RFC 3550, A.1).
     if (this.behind !== null && serialDistance(this.behind, sequence) === 1) {
       // Who had these sequences has sent what arrived after them as well.
-      this.goOnAfter(sequence, result.duplicate ? [sequence] : [...this.receivedSeqs]);
+      this.goOnAt(sequence, result.duplicate ? [sequence] : undefined);
       result.resynced = true;
     }
     this.behind = sequence;
@@ -36,7 +41,7 @@ export class ClientWindow extends SequenceTracker {
   }
 
   /** What was given up after it can still arrive, and what has arrived is not missing. */
-  private goOnAfter(sequence: number, received: number[]): void {
+  goOnAt(sequence: number, received = [...this.receivedSeqs]): void {
     const ahead = new Set(
       received.filter(
         (seq) => this.isDelivered(seq) && serialDistance(sequence, seq) <= this.maxGapTracking

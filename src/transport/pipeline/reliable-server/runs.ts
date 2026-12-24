@@ -105,10 +105,16 @@ export function runOfData(ctx: ServerContext, place: Place, sequence: number): C
   const known = [...here, ...(ctx.authenticatedHeaders ? ctx.runs.values() : [])];
   const runs = known.filter((run) => !isOfOldClient(run));
   if (runs.some(has)) {
-    const missing = here.filter((run) => !has(run));
+    const goesOn = (among: ClientRun[]) =>
+      nearest(
+        among.filter((run) => !has(run)),
+        (run) => fromClient(run, sequence)
+      );
     // The contents of the last packets are known: this is not the one that had it.
-    const wasTaken = (run: ClientRun) => ctx.recent.data.hasLabel(labelOf(run, sequence));
-    return nearest(missing, (run) => fromClient(run, sequence)) ?? runs.find(wasTaken) ?? null;
+    const taken = runs.find((run) => ctx.recent.data.hasLabel(labelOf(run, sequence)));
+    // Another client can have these sequences too, and a new address.
+    const other = taken && !here.includes(taken) ? goesOn(runs) : undefined;
+    return goesOn(here) ?? other ?? taken ?? null;
   }
   const distanceOf = (run: ClientRun) => fromRun(run, sequence);
   const named = runs.filter(isNamed);
@@ -173,8 +179,10 @@ function forgetOne({ runs, clientSessions }: ServerContext): void {
 /** Start a run at an address. */
 function addRun(ctx: ServerContext, { address, port }: Place): ClientRun {
   const { runs } = ctx;
-  if (runs.size >= MAX_CLIENT_RUNS) forgetOne(ctx);
-  const peerKey = peerKeyOf({ address, port });
+  const place = { address, port };
+  // The one for nobody comes on top: the run that it takes something from has to stay.
+  if (runs.size >= MAX_CLIENT_RUNS && !isSamePlace(place, NOWHERE)) forgetOne(ctx);
+  const peerKey = peerKeyOf(place);
   let key = peerKey;
   for (let n = 2; runs.has(key); n++) key = `${peerKey}#${n}`;
   const run: ClientRun = {
@@ -361,6 +369,6 @@ export function followClients(ctx: ServerContext): void {
 function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
   ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
   const session = ctx.clientSessions.get(run.key);
-  if (session) moveSession(session, { address, port });
+  if (session) moveSession(ctx, session, { address, port });
   Object.assign(run, { address, port, visit: undefined });
 }

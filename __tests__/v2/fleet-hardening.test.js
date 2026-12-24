@@ -6,7 +6,10 @@
  * with a mocked clock so rate and ordering checks do not depend on CI speed.
  */
 
-const { createServerContext } = require("../../src/transport/pipeline/reliable-server/context");
+const {
+  createServerContext,
+  isReplaced
+} = require("../../src/transport/pipeline/reliable-server/context");
 const {
   followClients,
   unnamedRunAt
@@ -392,7 +395,13 @@ describe("fleet return routability", () => {
       "FLEET_NAK that shows that one after it arrived",
       (b, s) => b.buildFleetNakPacket(s, [4]),
       true
-    ]
+    ],
+    [
+      "FLEET_NAK that shows that, with some from before the number went round",
+      (b, s) => b.buildFleetNakPacket(s, [0xffffffff, 4]),
+      true
+    ],
+    ["FLEET_NAK of none", (b, s) => b.buildFleetNakPacket(s, []), false]
   ])("after a change of address, a %s confirms the new one: %#", async (_, build, isProof) => {
     const { ctx, session } = makeServer();
     const to = { address: "10.0.0.2", port: 2 };
@@ -447,6 +456,45 @@ describe("fleet return routability", () => {
     handleFleetAck(ctx, ack, { address: session.address, port: session.port });
     expect(session.fleet.confirmed).toBe(false);
     expect(ctx.metrics.fleet.staleStreamPackets).toBe(1);
+  });
+});
+
+describe("a client that is heard at the address of a session", () => {
+  const place = { address: "10.0.0.1", port: 1 };
+  const run = (key, heard, vessel, epoch, ts) => ({
+    ...place,
+    key,
+    heard,
+    lastHello: { epoch, ts },
+    identity: { sender: { vessel: vessel && { context: vessel } } }
+  });
+
+  // The run of the session has started at 2000 and said hello at 5000.
+  test.each([
+    ["another vessel that said hello later", "a", "b", 1000, 6000, true],
+    ["another vessel that said hello before", "a", "b", 3000, 4000, false],
+    ["the same vessel after a restart that set its clock back", "a", "a", 3000, 1000, true],
+    ["an earlier run of the same vessel", "a", "a", 1000, 6000, false],
+    [
+      "one that does not say its vessel, and said hello later",
+      undefined,
+      undefined,
+      1000,
+      6000,
+      true
+    ],
+    [
+      "one that does not say its vessel, and said hello before",
+      undefined,
+      undefined,
+      3000,
+      4000,
+      false
+    ]
+  ])("%s", (_, vessel, other, epoch, ts, isReplacement) => {
+    const runs = [run("known", 1, vessel, 2000, 5000), run("new", 2, other, epoch, ts)];
+    const ctx = { runs: new Map(runs.map((entry) => [entry.key, entry])) };
+    expect(isReplaced(ctx, { ...place, key: "known" })).toBe(isReplacement);
   });
 });
 

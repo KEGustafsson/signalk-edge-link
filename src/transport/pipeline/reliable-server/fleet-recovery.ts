@@ -227,12 +227,13 @@ export async function handleFleetNak(
 ): Promise<void> {
   const { stream, missing } = ctx.packetParser.parseFleetNakPayload(parsed.payload);
   const session = sessionOfStream(ctx, stream, rinfo);
-  if (!session) {
+  if (!session || missing.length === 0) {
     return;
   }
   const fleetSession = session.fleet;
+  const latest = missing.reduce((a, b) => (serialAhead(b, a) ? b : a));
   // It noticed the gap when a later one arrived.
-  confirm(fleetSession, Math.max(...missing) + 1);
+  confirm(fleetSession, latest + 1);
   const queue = fleetSession.retransmitQueue;
   const now = Date.now();
   // A NAK sent before a packet arrived can reach the server after an ACK
