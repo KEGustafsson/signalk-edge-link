@@ -146,6 +146,10 @@ export interface Place {
 export interface ClientRun extends Place {
   /** Also the key of its session: the address it was first heard from, made unique. */
   readonly key: string;
+  /** Another run can have the key once this one is forgotten, but not the number. */
+  readonly id: number;
+  /** Without a HELLO, it gets no answer before this performance.now() ({@link mayAnswer}). */
+  readonly answerAt: number;
   /** The connection epoch in its HELLO; 0 before that, or if it has none. */
   epoch: number;
   /** The DATA that arrived, from whichever address. */
@@ -197,6 +201,8 @@ export interface ServerMutableState {
   telemetryOwnerLastSeen: number;
   /** The newest {@link ClientRun.heard}. */
   lastHeard: number;
+  /** The last {@link ClientRun.id}. */
+  lastRunId: number;
 }
 
 export interface ServerContext {
@@ -323,6 +329,27 @@ export function isReplaced({ runs }: ServerContext, session: ClientSession): boo
     if ((heardAt(other, session) ?? 0) > last && saidHelloLater(other, run)) return true;
   }
   return false;
+}
+
+/**
+ * Whether the server answers the client of a session. A client repeats its HELLO only until
+ * it gets an answer, of whichever kind. So one whose HELLO can have got lost gets none yet.
+ */
+export function mayAnswer({ runs }: ServerContext, { key }: Pick<ClientRun, "key">): boolean {
+  const run = runs.get(key);
+  return !run || !!run.lastHello || performance.now() >= run.answerAt;
+}
+
+/**
+ * Whether a run goes on for the one that owns a vessel, because the client has restarted: the
+ * fleet has accepted it for the vessel, or its packets come from where the last ones of the
+ * owner came from. Not if it says that it is on another vessel, or its HELLO is the older one.
+ */
+export function goesOnFor(owner: ClientRun, run: ClientRun, context: string): boolean {
+  const { from = run, identity, lastHello, vessel = identity?.sender?.vessel?.context } = run;
+  if (vessel && vessel !== context) return false;
+  if (lastHello && owner.lastHello && !helloNewer(lastHello, owner.lastHello)) return false;
+  return run.vessel === context || isSamePlace(from, owner.from ?? owner);
 }
 
 /**
@@ -468,7 +495,8 @@ function createMutableState(): ServerMutableState {
     lastAuthHeaderMismatchWarnAt: 0,
     telemetryOwnerSessionKey: null,
     telemetryOwnerLastSeen: 0,
-    lastHeard: 0
+    lastHeard: 0,
+    lastRunId: 0
   };
 }
 

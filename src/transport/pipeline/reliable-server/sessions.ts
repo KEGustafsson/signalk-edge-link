@@ -19,6 +19,7 @@ import {
   isCurrent,
   isReplaced,
   isSamePlace,
+  mayAnswer,
   peerKeyOf,
   preAuthRateLimited,
   runsAt,
@@ -106,8 +107,10 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
       // gap is not abandoned while the retransmit is still on its way.
       nakBackoff: true,
       onLossDetected: (missing: number[]) => {
+        if (!mayAnswer(ctx, session)) return false;
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
-        sendNAK(ctx, missing, session);
+        void sendNAK(ctx, missing, session);
+        return true;
       },
       onGapAbandoned: (sequence: number) => {
         // The sender never produced this packet within its retransmit budget.
@@ -349,7 +352,7 @@ export async function sendAck(
 ): Promise<void> {
   const { app, metrics } = ctx;
   const { expectedSeq } = session.sequenceTracker;
-  if (expectedSeq === null) {
+  if (expectedSeq === null || !mayAnswer(ctx, session)) {
     return;
   }
   const ackSeq = (expectedSeq - 1) >>> 0;
@@ -398,6 +401,7 @@ export async function sendFullStatusRequest(
   session: ClientSession,
   secretKey: string
 ): Promise<void> {
+  if (!mayAnswer(ctx, session)) return;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
   await sendToClient(ctx, packet, session);

@@ -354,6 +354,17 @@ describe.each(CASES)("clients%s", (_, options) => {
     expect(received("aurora")).toHaveLength(8);
   });
 
+  test("a boat's first HELLO comes again if it got lost, also behind the same router", async () => {
+    await start("aurora", 2000, SPOT, options);
+    await start("borealis", 3000, null, options);
+    boats.borealis.at = { ...SPOT, port: 1001 };
+    await sail("borealis", 4);
+    expect(recorded("borealis", PacketType.HELLO)).toHaveLength(2);
+    // A bound packet from before it cannot be verified.
+    expect(received("borealis").slice(-3)).toEqual([1, 2, 3].map((i) => `borealis-${i}`));
+    expect(boats.borealis.metrics.queueDepth).toBe(0);
+  });
+
   test("the server goes on where the boat is, though copies come from where it was", async () => {
     await start("aurora", 2000, SPOT, options);
     await sail("aurora", 3);
@@ -415,15 +426,15 @@ describe("when the network gives an address to another boat", () => {
     leave("aurora");
     await start("borealis", 1000, null);
     boats.borealis.at = SPOT;
-    await sail("borealis", 10);
-    expect(received("borealis")).toHaveLength(10);
+    await sendValue("borealis");
+    await settle();
     // Its data does not count as that of the last boat.
     expect(peers()).toEqual([null, "Aurora"]);
-    await boats.borealis.pipeline.sendHello(HUB.address, HUB.port);
-    await settle();
+    // Without an answer, its HELLO comes again.
+    await sail("borealis", 10);
     expect(peers()).toEqual(["Borealis", "Aurora"]);
-    await sail("borealis", 5);
-    expect(received("borealis")).toHaveLength(15);
+    expect(received("borealis")).toHaveLength(11);
+    expect(recorded("borealis", PacketType.HELLO)).toHaveLength(2);
   });
 
   test("it can be a boat with a version before 3.0, whose HELLO names no run", async () => {
@@ -995,6 +1006,40 @@ describe("the fleet", () => {
     outrun = FAR;
     await describePaths("aurora", ["depth"], "m", "vessels.urn:mrn:imo:mmsi:230000011");
     expect(described()).toEqual(["depth"]);
+  });
+
+  test("takes the data of a boat that restarts, also if its first HELLO gets lost", async () => {
+    leave("aurora");
+    server.app.handleMessage.mockClear();
+    await start("aurora", 2001, null, fleet);
+    // A client has another port at every start.
+    boats.aurora.at = { ...SPOT, port: 1001 };
+    await sail("aurora", 10);
+    // Until the server has its HELLO, the vessel belongs to the last run.
+    expect(received("aurora").length).toBeGreaterThanOrEqual(8);
+    expect(recorded("aurora", PacketType.HELLO)).toHaveLength(2);
+    await sail("borealis", 1);
+    await fleetDelivers("aurora", "borealis");
+    await fleetDelivers("borealis", "aurora");
+  });
+
+  test("does not take a boat's metadata from before its restart", async () => {
+    server.pipeline.stop();
+    const bound = { ...fleet, epochBoundAuth: true };
+    const context = "vessels.urn:mrn:imo:mmsi:230000011";
+    startServer(bound);
+    leave("aurora");
+    await start("aurora", 2000, SPOT, bound);
+    await sail("aurora", 1);
+    boats.aurora.at = null;
+    await describePaths("aurora", ["depth"], "ft", context);
+    const late = recorded("aurora", PacketType.METADATA).pop();
+    leave("aurora");
+    await start("aurora", 2001, SPOT, bound);
+    await describePaths("aurora", ["depth"], "m", context);
+    arriveAt(SPOT, late);
+    await settle();
+    expect(unitsOf("depth")).toBe("m");
   });
 
   test("goes on when the network gives the boat another port", async () => {

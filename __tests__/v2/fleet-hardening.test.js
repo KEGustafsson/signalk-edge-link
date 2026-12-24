@@ -935,6 +935,38 @@ test.each([
   expect(ctx.metrics.fleet.originDrops).toBe(1);
 });
 
+const HERE = { address: "10.0.0.1", port: 1 };
+const THERE = { address: "10.0.0.2", port: 2 };
+const NEWER = { epoch: 3, ts: 3000 };
+const OLDER = { epoch: 1, ts: 1000 };
+const on = (context) => ({ identity: { sender: { vessel: { context } } } });
+
+// The last packet of the owner came from there. The server still sends to it here.
+test.each([
+  ["its client has not said hello again, and sends from there", {}, THERE, false],
+  ["it has not said hello, and sends from elsewhere", {}, HERE, true],
+  ["it does not say its vessel, and sends from there", { lastHello: NEWER }, THERE, false],
+  ["it does not say its vessel, and did so before the owner", { lastHello: OLDER }, THERE, true],
+  ["it is on the vessel", { lastHello: NEWER, ...on("vessels.me") }, THERE, false],
+  ["it is on the vessel, and elsewhere", { lastHello: NEWER, ...on("vessels.me") }, HERE, true],
+  ["it is on another vessel", { lastHello: NEWER, ...on("vessels.you") }, THERE, true],
+  ["the fleet has it for the vessel", { lastHello: NEWER, vessel: "vessels.me" }, HERE, false],
+  ["the fleet had it before", { lastHello: OLDER, vessel: "vessels.me" }, THERE, true],
+  ["the fleet has it for another one", { lastHello: NEWER, vessel: "vessels.you" }, THERE, true]
+])("what a client sends for the vessel of a member: %s", (_, sender, from, isRejected) => {
+  const { ctx, session } = makeServer({});
+  Object.assign(ctx.runs.get(session.key), { from: THERE, lastHello: { epoch: 2, ts: 2000 } });
+  // Both have the same address for the answers.
+  const run = unnamedRunAt(ctx, HERE);
+  Object.assign(run, { from, ...sender });
+  const reject = () => fleetOriginRejected(ctx, { context: "vessels.me", updates: [] }, run);
+  expect(reject()).toBe(isRejected);
+  // Its session can just have made room for that of the other one.
+  removeSession(ctx, session.key);
+  expect(reject()).toBe(isRejected);
+  expect(ctx.metrics.fleet.originDrops).toBe(isRejected ? 2 : 0);
+});
+
 describe("a client that is heard at the address of a session", () => {
   const place = { address: "10.0.0.1", port: 1 };
   const run = (key, heard, vessel, epoch, ts) => ({

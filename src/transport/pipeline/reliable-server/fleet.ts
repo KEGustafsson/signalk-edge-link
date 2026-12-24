@@ -20,7 +20,7 @@
  * @module transport/pipeline/reliable-server/fleet
  */
 
-import { isNewerRun, rememberSnapshot, type HelloOrder, type VesselMark } from "./fleet-replay";
+import { rememberSnapshot, type HelloOrder, type VesselMark } from "./fleet-replay";
 import * as crypto from "node:crypto";
 import { RetransmitQueue } from "../../reliability/retransmit-queue";
 import type { FleetIdentity } from "../../../codec/fleet-identity";
@@ -39,7 +39,7 @@ import {
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
-import { bindBuilderEpochForPeer, isReplaced, isSamePlace } from "./context";
+import { bindBuilderEpochForPeer, goesOnFor, isReplaced } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
 import {
@@ -536,18 +536,15 @@ export function queueJoinSnapshots(
 
 /** §15.7 origin authority: true when an uplink delta must be dropped. */
 export function fleetOriginRejected(
-  ctx: ServerContext,
-  delta: Delta,
-  sender: ClientSession | ClientRun | null
+  { fleet, runs, metrics }: ServerContext,
+  { context }: Delta,
+  sender: Pick<ClientRun, "key"> | null
 ): boolean {
-  if (!ctx.fleet || !sender || typeof delta.context !== "string") {
-    return false;
-  }
-  const owner = memberSession(ctx, delta.context);
-  // At the same address, its client has restarted. An old HELLO can have come from another.
-  if (!owner || isSamePlace(owner, sender) || isNewerRun(ctx, sender, owner)) {
-    return false;
-  }
-  ensureFleetMetrics(ctx.metrics).originDrops++;
+  if (!fleet || !sender || typeof context !== "string") return false;
+  // The run, because the session of the owner can just have made room for the sender's.
+  const owner = runs.get(fleet.members.get(context) ?? "");
+  const run = runs.get(sender.key);
+  if (!owner || !run || run === owner || goesOnFor(owner, run, context)) return false;
+  ensureFleetMetrics(metrics).originDrops++;
   return true;
 }

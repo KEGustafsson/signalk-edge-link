@@ -41,6 +41,7 @@ import {
 import { noteUplink } from "./fleet-relay";
 import {
   isSamePlace,
+  mayAnswer,
   type ClientRun,
   type ClientSession,
   type Place,
@@ -243,7 +244,8 @@ function trackDataSequence(
     session.heardAt = metrics.lastHeardAt;
   }
   // On first DATA from a new session, request full-status replay if enabled.
-  if (session && !session.statusRequested && state.options?.requestFullStatusOnRestart) {
+  const isWanted = state.options?.requestFullStatusOnRestart;
+  if (session && !session.statusRequested && isWanted && mayAnswer(ctx, session)) {
     session.statusRequested = true;
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
       app.debug(
@@ -334,7 +336,8 @@ function makeMissingBaselineHandler(
     // an earlier packet was lost for good stays unusable until the sender
     // re-baselines, which only a full-status replay makes it do.
     const now = Date.now();
-    if (now - (session.dedupResyncRequestedAt ?? 0) < DEDUP_RESYNC_REQUEST_INTERVAL_MS) {
+    const isRecent = now - (session.dedupResyncRequestedAt ?? 0) < DEDUP_RESYNC_REQUEST_INTERVAL_MS;
+    if (isRecent || !mayAnswer(ctx, session)) {
       return;
     }
     session.dedupResyncRequestedAt = now;

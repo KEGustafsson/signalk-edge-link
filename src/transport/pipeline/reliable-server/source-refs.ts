@@ -18,7 +18,7 @@ import {
 } from "../../../codec/source-elision";
 import { SOURCE_REF_RESEND_REQUEST_INTERVAL_MS } from "../../../foundation/constants";
 import type { Delta } from "../../../foundation/types";
-import type { ServerContext, ClientSession } from "./context";
+import { mayAnswer, type ServerContext, type ClientSession } from "./context";
 import { sendFullStatusRequest } from "./sessions";
 
 /** The stable id a client's sources are filed under: its HELLO identity,
@@ -108,6 +108,7 @@ export function makeUnknownSourceRefHandler(
     if (!session || now - session.lastSourceRefRequestAt < SOURCE_REF_RESEND_REQUEST_INTERVAL_MS) {
       return;
     }
+    if (!mayAnswer(ctx, session)) return;
     session.lastSourceRefRequestAt = now;
     ctx.app.debug(
       `[v2-server] unknown source reference from ${session.key} — requesting its sources again`

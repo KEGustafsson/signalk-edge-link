@@ -16,6 +16,7 @@ const {
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
 const {
   expireIdleSessions,
+  sendFullStatusRequest,
   sendPeriodicACKs
 } = require("../../lib/transport/pipeline/reliable-server/sessions");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
@@ -68,8 +69,8 @@ function helloPacket(seq, info = {}) {
   }).buildHelloPacket({ clientId: "c", instanceId: "c", ...info }, { secretKey: SECRET });
 }
 
-async function dataPacket(seq, value, path = "navigation.speedOverGround") {
-  const delta = [{ context: "vessels.self", updates: [{ values: [{ path, value }] }] }];
+async function dataPacket(seq, value, path = "navigation.speedOverGround", more = {}) {
+  const delta = [{ context: "vessels.self", updates: [{ ...more, values: [{ path, value }] }] }];
   const compressed = await brotliCompress(Buffer.from(JSON.stringify(delta)));
   return new PacketBuilder({
     initialSequence: seq,
@@ -369,6 +370,17 @@ describe("an ACK goes to its own client only", () => {
     expect(acksAt(ctx, from)).toEqual(acks);
   });
 
+  test("not for a copy of an earlier run that the server has forgotten", async () => {
+    ctx.runs.clear();
+    ctx.clientSessions.clear();
+    await receivePacket(ctx, helloPacket(1000, { epoch: 3 }), SECRET, other);
+    await receivePacket(ctx, await dataPacket(1000, 77), SECRET, other);
+    ctx.sent.length = 0;
+    await receivePacket(ctx, packets[0], SECRET, elsewhere);
+    expect(ctx.metrics.replayedPackets).toBe(1);
+    expect(ctx.sent).toEqual([]);
+  });
+
   test("for a copy that is not known by its content, from its address", async () => {
     const { payload } = ctx.packetParser.parseHeader(packets[3], { secretKey: SECRET });
     ctx.recent.data.forget(payload);
@@ -406,6 +418,95 @@ describe("an ACK goes to its own client only", () => {
     await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
     await sendPeriodicACKs(ctx);
     expect(acksAt(ctx, other)).toEqual([]);
+  });
+});
+
+describe("a client whose HELLO can have got lost gets no answer that would end its repeats", () => {
+  const restarted = { ...client, port: 6001 };
+  let ctx;
+  let clock;
+
+  beforeEach(async () => {
+    clock = jest.spyOn(performance, "now").mockReturnValue(1000);
+    ctx = makeCtx(makeApp());
+    ctx.state.options.requestFullStatusOnRestart = true;
+  });
+
+  afterEach(() => clock.mockRestore());
+
+  /** Two packets with a gap between them, and how much later which kinds of answers go out. */
+  const answers = async (ms) => {
+    for (const seq of [900_000, 900_002]) {
+      await receivePacket(ctx, await dataPacket(seq, seq), SECRET, restarted);
+    }
+    clock.mockReturnValue(1000 + ms);
+    await sleep(40);
+    await receivePacket(ctx, await dataPacket(900_003, 1), SECRET, restarted);
+    await sendPeriodicACKs(ctx);
+    const kinds = ctx.sent.filter(({ port }) => port === 6001).map(({ data }) => data[3]);
+    return [...new Set(kinds)].sort();
+  };
+  const all = [PacketType.ACK, PacketType.NAK, PacketType.FULL_STATUS_REQUEST].sort();
+
+  test("if another one has said hello from its IP address", async () => {
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
+    expect(await answers(9999)).toEqual([]);
+    await receivePacket(ctx, helloPacket(900_004, { epoch: 2 }), SECRET, restarted);
+    await sendPeriodicACKs(ctx);
+    expect(acksTo(ctx, 6001)).toHaveLength(1);
+  });
+
+  test("and what is missing is asked for after it, however long that takes", async () => {
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "performance"] });
+    const packets = await Promise.all([900_000, 900_002].map((seq) => dataPacket(seq, seq)));
+    for (const packet of packets) {
+      await receivePacket(ctx, packet, SECRET, restarted);
+    }
+    jest.advanceTimersByTime(9000);
+    expect(ctx.metrics.abandonedSequences ?? 0).toBe(0);
+    await receivePacket(ctx, helloPacket(900_003, { epoch: 2 }), SECRET, restarted);
+    ctx.sent.length = 0;
+    jest.advanceTimersByTime(100);
+    expect(ctx.sent.length).toBeGreaterThan(0);
+    expect(ctx.sent.filter(({ data }) => data[3] !== PacketType.NAK)).toEqual([]);
+  });
+
+  test("but not for longer than 10 s, because not every client repeats it", async () => {
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
+    expect(await answers(10_000)).toEqual(all);
+  });
+
+  test.each([
+    ["the source of a value", [1, "a.b", { source: "#abcdefghijkl" }]],
+    ["the value that has not changed", [{ $$: "dup" }, "a.b"]],
+    ["all, for a gap that was given up", null]
+  ])("and is asked for %s once it has said it", async (_, unknown) => {
+    ctx.state.options.requestFullStatusOnRestart = false;
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
+    const requests = () => ctx.sent.filter(({ data }) => data[3] === 8).length;
+    const ask = async (seq) => {
+      const packet = await dataPacket(seq, ...(unknown ?? [seq]));
+      await receivePacket(ctx, packet, SECRET, restarted);
+      if (!unknown) {
+        await sendFullStatusRequest(ctx, sessionAt(ctx, restarted), SECRET);
+      }
+    };
+    await ask(900_000);
+    expect(requests()).toBe(0);
+    await receivePacket(ctx, helloPacket(900_001, { epoch: 2 }), SECRET, restarted);
+    await ask(900_001);
+    expect(requests()).toBe(1);
+  });
+
+  test("but it does if others there have not said hello either: the server has restarted", async () => {
+    await receivePacket(ctx, await dataPacket(100, 1), SECRET, client);
+    expect(await answers(0)).toEqual(all);
+  });
+
+  test("but it does if nobody has said hello from there: the server has restarted", async () => {
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, { ...client, address: "x" });
+    expect(await answers(0)).toEqual(all);
   });
 });
 

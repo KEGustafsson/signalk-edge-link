@@ -40,17 +40,6 @@ export function helloNewer(a: HelloOrder, b: HelloOrder): boolean {
   return a.epoch !== b.epoch ? a.epoch > b.epoch : a.ts > b.ts;
 }
 
-/** Whether a client is of a newer run of the vessel than the one that is its member now. */
-export function isNewerRun(
-  { runs }: ServerContext,
-  { key }: { key: string },
-  member: ClientSession
-): boolean {
-  const { vessel, lastHello } = runs.get(key) ?? {};
-  const { self, lastHello: hello } = member.fleet!;
-  return vessel === self && !!lastHello && helloNewer(lastHello, hello);
-}
-
 /** What the server remembers of a vessel, also without a session. */
 export interface VesselMark extends HelloOrder {
   /** When it was last sent a snapshot: a restart does not entitle it to another. */

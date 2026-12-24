@@ -205,6 +205,12 @@ export const HELLO_RETRY_BASE_MS = 1000;
 export const HELLO_RETRY_MAX_MS = 30000;
 
 /**
+ * How long a server does not answer a new client that has not said HELLO, if that can have
+ * got lost. Without an answer it comes again, after 1, 3 and 7 s.
+ */
+export const HELLO_WAIT_MS = 10000;
+
+/**
  * ACK silence after which a confirmed handshake is treated as stale and the
  * client re-HELLOs.
  *

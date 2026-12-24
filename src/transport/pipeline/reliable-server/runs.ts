@@ -17,6 +17,7 @@
  */
 
 import {
+  HELLO_WAIT_MS,
   MAX_CLIENT_RUNS,
   MAX_RESENT_PACKETS,
   REPLAY_WINDOW_SIZE as WINDOW
@@ -69,7 +70,7 @@ function nearest(
   return best;
 }
 
-export const labelOf = ({ key }: ClientRun, sequence: number): string => `${key} ${sequence}`;
+export const labelOf = ({ id }: ClientRun, sequence: number): string => `${id} ${sequence}`;
 
 /** The place of the run for what is of nobody that the server knows. */
 const NOWHERE = { address: "", port: 0 };
@@ -177,6 +178,16 @@ function forgetOne({ runs, clientSessions }: ServerContext): void {
   runs.delete(others.reduce((a, b) => (b.heard < a.heard ? b : a), first).key);
 }
 
+/**
+ * When the server answers a new run at an IP address, if that does not say hello. Where one
+ * has said hello before, the client has probably restarted, and its HELLO got lost. Else the
+ * server has, and the client goes on.
+ */
+function answerAtFrom({ runs }: ServerContext, address: string): number {
+  const isKnown = [...runs.values()].some((run) => run.lastHello && run.address === address);
+  return isKnown ? performance.now() + HELLO_WAIT_MS : 0;
+}
+
 /** Start a run at an address. */
 function addRun(ctx: ServerContext, { address, port }: Place): ClientRun {
   const { runs } = ctx;
@@ -188,6 +199,8 @@ function addRun(ctx: ServerContext, { address, port }: Place): ClientRun {
   for (let n = 2; runs.has(key); n++) key = `${peerKey}#${n}`;
   const run: ClientRun = {
     key,
+    id: ++ctx.mut.lastRunId,
+    answerAt: answerAtFrom(ctx, address),
     address,
     port,
     epoch: 0,
