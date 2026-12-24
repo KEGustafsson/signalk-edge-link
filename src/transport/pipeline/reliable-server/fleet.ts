@@ -107,7 +107,8 @@ export interface FleetSessionState {
   lastHello: HelloOrder;
   /**
    * A FLEET_ACK or FLEET_NAK naming this stream has arrived, so the client
-   * receives at its source address. Until then the stream has at most one
+   * receives at its source address. After a change of address, it has to report a
+   * packet that was sent there. Until then the stream has at most one
    * FLEET_DATA in flight and starts a new one at most once per keepalive
    * interval (§15.1), so a HELLO replayed with a spoofed source cannot make
    * the server stream fleet data to that address.
@@ -125,7 +126,7 @@ export interface FleetSessionState {
   awaiting?: { sequence: number; since: number };
   /** The address that the client has left, if it had confirmed it. */
   confirmedAt?: Place;
-  /** When the last new FLEET_DATA went out while unconfirmed (0 = none since it confirmed). */
+  /** When the last new FLEET_DATA went out while unconfirmed (0: the next one need not wait). */
   unconfirmedSentAt: number;
   /** Highest sequence counted as lost on this stream, by NAK or timeout. */
   highestLost: number | null;

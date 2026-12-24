@@ -72,7 +72,11 @@ function updateLossWindow(
     ctx.app.debug(`v2 sequence resync at seq=${dataSeq} for ${session.key}`);
   } else {
     session.lossReceivedCount++;
-    if (isAhead(dataSeq, session.lossHighestSeq ?? 0)) {
+    const highest = session.lossHighestSeq ?? 0;
+    if (isAhead(dataSeq, highest)) {
+      // Some of those between can have arrived before: the window has gone back, or has taken
+      // over what came to another session.
+      session.lossReceivedCount += session.sequenceTracker.arrivedBetween(highest, dataSeq);
       session.lossHighestSeq = dataSeq;
     }
   }
@@ -248,6 +252,7 @@ function trackDataSequence(
   if (session && !session.statusRequested && isWanted && mayAnswer(ctx, session)) {
     session.statusRequested = true;
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+      session.statusRequested = false;
       app.debug(
         `[v2-server] FULL_STATUS_REQUEST (data trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
       );

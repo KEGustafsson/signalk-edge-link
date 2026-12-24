@@ -241,6 +241,14 @@ describe("ReceivedSequences", () => {
       const rest = run.keep(0, 100_000);
       expect([run.hasClosedGaps, rest.hasClosedGaps]).toEqual([false, true]);
     });
+
+    test("and tells that of the rest of it if a part from the middle makes one more", () => {
+      const run = new ReceivedSequences();
+      add(run, [...range(0, 16_383).map((i) => i * 10), ...range(1_000_000, 100)]);
+      expect(run.hasClosedGaps).toBe(false);
+      const rest = run.keep(1_000_050, 1);
+      expect([run.hasClosedGaps, rest.hasClosedGaps]).toEqual([false, true]);
+    });
   });
 
   describe("a part of it", () => {
@@ -321,6 +329,27 @@ describe("ClientWindow", () => {
     expect(window.expectedSeq).toBe(10);
   });
 
+  // Up to 1024 back it knows what has arrived.
+  test.each([
+    ["stays when two in a row were late and nothing else is missing", [3, 4], false, 901],
+    ["goes back if another one is missing, however much has come after it", [3, 4, 5], true, 5]
+  ])("%s", (_, lost, resynced, expected) => {
+    const all = Array.from({ length: 900 }, (_, i) => 1 + i);
+    arrive(...all.filter((seq) => !lost.includes(seq)));
+    jest.advanceTimersByTime(100);
+    expect([missing, window.expectedSeq]).toEqual([lost, 901]);
+    expect(arrive(3, 4)).toMatchObject({ recovered: true, resynced });
+    expect(window.expectedSeq).toBe(expected);
+    arrive(...lost.slice(2));
+    expect(window.expectedSeq).toBe(901);
+  });
+
+  test("stays for the two right before it", () => {
+    window.seed(100);
+    expect(arrive(98, 99).resynced).toBe(false);
+    expect(window.expectedSeq).toBe(100);
+  });
+
   test("takes one from before it was placed and one from after for two, not for a row", () => {
     window.seed(2001);
     arrive(50);
@@ -381,6 +410,17 @@ describe("RecentPackets", () => {
     recent.add(packet(10_001), "label 10001");
     expect(known("label 0", "label 1", "label 10001")).toEqual(["label 1", "label 10001"]);
   });
+});
+
+test("RecentPackets knows a label until the last packet with it is gone", () => {
+  const recent = new RecentPackets();
+  const [first, second] = ["first", "second"].map((text) => Buffer.from(text));
+  recent.add(first, "label");
+  recent.add(second, "label");
+  recent.forget(first);
+  expect(recent.hasLabel("label")).toBe(true);
+  recent.forget(second);
+  expect(recent.hasLabel("label")).toBe(false);
 });
 
 describe("undedupDelta gap guard (F5)", () => {

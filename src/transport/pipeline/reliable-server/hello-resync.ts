@@ -13,7 +13,8 @@
  */
 
 import { serialAhead } from "../../../foundation/serial";
-import type { ClientRun, ClientSession } from "./context";
+import type { ClientRun, ClientSession, ServerContext } from "./context";
+import { removeSession } from "./sessions";
 
 /**
  * Drop the value-dedup cache of a session. The one-per-session full-status requests are
@@ -38,6 +39,25 @@ export function resetMetadataOrder(session: ClientSession): void {
 }
 
 /**
+ * Go on with one session if a HELLO tells that a client's packets came from its new address
+ * in a run without a name. What arrived there is not missing. The client has to send its
+ * values again: nothing tells which of its last ones came to which session.
+ */
+export function joinSessions(ctx: ServerContext, run: ClientRun, unnamed: ClientRun): void {
+  const session = ctx.clientSessions.get(run.key);
+  const own = session?.sequenceTracker;
+  const arrived = ctx.clientSessions.get(unnamed.key)?.sequenceTracker.arrived() ?? [];
+  const next = own?.expectedSeq ?? null;
+  // It can also be from before.
+  if (session && own && next !== null && arrived.some((seq) => !serialAhead(next, seq))) {
+    own.goOnAt(next, [...own.arrived(), ...arrived]);
+    session.hasReceivedData = true;
+    resetDedupBaseline(session);
+  }
+  removeSession(ctx, unnamed.key);
+}
+
+/**
  * Put the window where the DATA after this HELLO goes on.
  *
  * Else the first DATA is taken as the baseline whatever its sequence. And packets of
@@ -55,6 +75,8 @@ export function placeWindow(
     expectedSeq !== null && serialAhead(expectedSeq, sequence) && !received.has(sequence);
   if (isPast) {
     session.valueDedupState = null;
+    // Else nothing counts as lost until the client gets to where the window was.
+    session.lossBaseSeq = null;
   }
   if (isPast || (expectedSeq === null && !hasReceivedData)) {
     sequenceTracker.goOnAt(sequence);

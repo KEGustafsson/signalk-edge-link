@@ -26,7 +26,7 @@ import {
 } from "./context";
 import type { FleetSessionState } from "./fleet";
 import { mayRepeat, noteArrival } from "./fleet-confirm";
-import { sendUDP } from "./sessions";
+import { noteHeard, sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
 import { serialAhead, serialDistance } from "../../../foundation/serial";
 
@@ -178,8 +178,7 @@ function sessionOfStream(
     return null;
   }
   const session = ctx.clientSessions.get(run.key)!;
-  session.lastPacketTime = Date.now();
-  session.heardAt = performance.now();
+  noteHeard(ctx, session);
   return session as ClientSession & { fleet: FleetSessionState };
 }
 
@@ -241,5 +240,9 @@ export async function handleFleetNak(
       !!entry && (entry.attempts === 0 || now - entry.timestamp >= FLEET_NAK_RETRANSMIT_MIN_MS)
     );
   });
-  await retransmit(ctx, session, due);
+  await retransmit(ctx, session, due).catch((err: unknown) => {
+    ctx.app.debug(
+      `[fleet] resend to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  });
 }

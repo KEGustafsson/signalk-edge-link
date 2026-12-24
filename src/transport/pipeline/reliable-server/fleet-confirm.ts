@@ -4,9 +4,9 @@
  * Signal K Edge Link - Reliable Server Pipeline: whether the client of a fleet stream
  * receives at its address (protocol-v3-spec §15.1, rule 4).
  *
- * Anybody can have sent the packet that the address is from. Until the client reports a
- * FLEET_DATA that was sent there, only one at a time goes to it, without values if the
- * stream has had another address before.
+ * Anybody can have sent the packet that the address is from. Until a FLEET_ACK or FLEET_NAK
+ * shows that the client gets what is sent there, only one FLEET_DATA at a time goes to it,
+ * without values if the stream has had another address before.
  *
  * @module transport/pipeline/reliable-server/fleet-confirm
  */
@@ -48,7 +48,7 @@ export function noteArrival(ctx: ServerContext, session: ClientSession, arrived:
 
 /**
  * The client of a session has come from another address. It has to confirm the new one. Where
- * it did so last, it is asked at once.
+ * it did so last, it is asked at once, and at the first new one if it has confirmed none.
  */
 export function confirmAnew(session: ClientSession, { address, port }: Place): void {
   const fleetSession = session.fleet!;
@@ -57,7 +57,9 @@ export function confirmAnew(session: ClientSession, { address, port }: Place): v
   const { confirmedAt } = fleetSession;
   fleetSession.awaiting = undefined;
   fleetSession.confirmed = false;
-  if (confirmedAt && isSamePlace(confirmedAt, session)) fleetSession.unconfirmedSentAt = 0;
+  if (confirmedAt ? isSamePlace(confirmedAt, session) : fleetSession.confirmFrom === null) {
+    fleetSession.unconfirmedSentAt = 0;
+  }
   // A stream starts at 0, so without a FLEET_ACK its client waits for that.
   if (serialDistance(sack?.base ?? 0xffffffff, nextSeq) > REPORTED_AHEAD) {
     // It could miss so many that it cannot report the next one. One much further ahead is
@@ -67,6 +69,8 @@ export function confirmAnew(session: ClientSession, { address, port }: Place): v
     fleetSession.retransmitQueue.expireOld(-1);
   }
   fleetSession.confirmFrom = fleetSession.nextSeq;
+  // What went to the old address does not say that the new one loses packets.
+  fleetSession.highestLost = (fleetSession.nextSeq - 1) >>> 0;
 }
 
 /** Whether a packet was sent since the client has its address. */

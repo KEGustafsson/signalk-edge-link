@@ -18,8 +18,9 @@ const {
   noteCopyFrom,
   noteHeardFrom
 } = require("../../lib/transport/pipeline/reliable-server/runs");
+const { sendPeriodicACKs } = require("../../lib/transport/pipeline/reliable-server/sessions");
 const { RecentPackets } = require("../../lib/transport/reliability/recent-packets");
-const { PacketBuilder, PacketFlags } = require("../../lib/packet");
+const { PacketBuilder, PacketFlags, PacketType } = require("../../lib/packet");
 const { crc16 } = require("../../lib/codec/packet/constants");
 const { encryptBinary } = require("../../lib/crypto");
 const createMetrics = require("../../lib/metrics");
@@ -808,7 +809,7 @@ describe("H3 anti-replay", () => {
         await receivePacket(ctx, hello(202), SECRET, at(202));
         const now = sessionsOf(ctx).map(({ epoch }) => epoch);
         expect(now).toEqual([...theirs.slice(1), ...epochs.slice(40), 1202]);
-        ctx.clientSessions.values().next().value.lastPacketTime -= 60_001;
+        ctx.clientSessions.values().next().value.lastPacketTime -= 150_001;
         await receivePacket(ctx, hello(203), SECRET, at(203));
         expect(sessionsOf(ctx)[0].epoch).toBe(1003);
       });
@@ -842,18 +843,18 @@ describe("H3 anti-replay", () => {
         third.lastPacketTime -= 1000;
         await start(101, client, ninth);
         expect([first, second, third, fourth].map(isThere)).toEqual([true, true, false, true]);
-        // Its client is gone after a minute. Else it is needed more than one without a HELLO.
-        fourth.lastPacketTime -= 59_000;
+        // An idle client can be silent for two minutes, with the longest heartbeatInterval.
+        fourth.lastPacketTime -= 149_000;
         await receivePacket(ctx, await dataPacket(1, 1), SECRET, another(1));
         const [unnamed] = [...ctx.clientSessions.values()].slice(-1);
         expect([first, second, fourth, unnamed].map(isThere)).toEqual([true, true, false, true]);
-        second.lastPacketTime -= 60_000;
+        second.lastPacketTime -= 150_000;
         await start(102, another(2), tenth);
         expect([first, second, unnamed].map(isThere)).toEqual([true, true, false]);
         await receivePacket(ctx, await dataPacket(1, 2), SECRET, another(1));
         const [next] = [...ctx.clientSessions.values()].slice(-1);
         expect([first, second, next].map(isThere)).toEqual([true, false, true]);
-        first.lastPacketTime -= 60_001;
+        first.lastPacketTime -= 150_001;
         await receivePacket(ctx, last, SECRET, another(3));
         expect([first, next].map(isThere)).toEqual([false, true]);
       });
@@ -964,7 +965,7 @@ describe("H3 anti-replay", () => {
     expect(ctx.metrics.replayedPackets).toBe(2);
   });
 
-  test("rejects an in-session replay (window catches it before resync)", async () => {
+  test("rejects an in-session replay", async () => {
     const app = makeApp();
     const ctx = makeCtx(app);
 
@@ -1048,11 +1049,53 @@ describe("H3 anti-replay", () => {
 
     expect(app.handleMessage).toHaveBeenCalledTimes(2);
     expect(ctx.clientSessions.size).toBe(sessions);
-    await receivePacket(ctx, helloPacket(1000, 502, { at: Date.now() + 1000 }), SECRET, {
-      address: client.address,
-      port: 55555
-    });
+    const there = { address: client.address, port: 55555 };
+    const hello = helloPacket(1000, 502, { at: Date.now() + 1000 });
+    await receivePacket(ctx, hello, SECRET, there);
     expect(ctx.clientSessions.size).toBe(1);
+    // The value is the same as the last one. If that came to another session, the server asks.
+    const { send } = ctx.state.socketUdp;
+    send.mockClear();
+    await receivePacket(ctx, await dataPacket(502, { $$: "dup" }, options), SECRET, there);
+    const values = app.handleMessage.mock.calls.map(
+      ([, { updates }]) => updates[0].values[0].value
+    );
+    const isAsked = send.mock.calls.some(
+      ([packet]) => packet[3] === PacketType.FULL_STATUS_REQUEST
+    );
+    expect([values, isAsked]).toEqual(sessions === 1 ? [[1, 2, 2], false] : [[1, 2], true]);
+  });
+
+  test("a client whose first DATA came from another port gets its ACK again if that is lost", async () => {
+    const ctx = makeCtx(makeApp());
+    const there = { address: client.address, port: 55555 };
+    await receivePacket(ctx, helloPacket(1000, 500), SECRET, client);
+    // Without authenticated headers, only the next HELLO tells that this is of the same client.
+    await receivePacket(ctx, await dataPacket(500, 1), SECRET, there);
+    await receivePacket(ctx, helloPacket(1000, 501, { at: Date.now() + 1000 }), SECRET, there);
+    expect(ctx.clientSessions.size).toBe(1);
+    const clock = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 3000);
+    followClients(ctx);
+    const { send } = ctx.state.socketUdp;
+    send.mockClear();
+    await sendPeriodicACKs(ctx);
+    clock.mockRestore();
+    const acks = send.mock.calls.filter(([packet]) => packet[3] === PacketType.ACK);
+    expect(acks.map(([, port]) => port)).toEqual([55555]);
+  });
+
+  test("a HELLO tells also of packets whose place in the sequence was not next there", async () => {
+    // Without authenticated headers, the packets from another port are of a run without a name.
+    const ctx = makeCtx(makeApp());
+    const there = { address: client.address, port: 55555 };
+    await receivePacket(ctx, await dataPacket(500, 1), SECRET, client);
+    await receivePacket(ctx, helloPacket(1000, 501), SECRET, there);
+    await receivePacket(ctx, await dataPacket(501, 2), SECRET, there);
+    await receivePacket(ctx, await dataPacket(502, 3), SECRET, client);
+    await receivePacket(ctx, helloPacket(1000, 503, { at: Date.now() + 1000 }), SECRET, client);
+    const [session, ...others] = ctx.clientSessions.values();
+    expect(others).toEqual([]);
+    expect(session.sequenceTracker.expectedSeq).toBe(503);
   });
 
   test("accepts a legitimate reconnect from a new port once it handshakes", async () => {
@@ -1071,6 +1114,9 @@ describe("H3 anti-replay", () => {
 
     expect(app.handleMessage).toHaveBeenCalledTimes(2);
     expect(ctx.metrics.replayedPackets).toBe(0);
+    // The DATA is of the run that the HELLO has started.
+    expect(epochAt(ctx, reconnected)).toBe(2000);
+    expect(ctx.runs.size).toBe(2);
   });
 
   // Regression: the session's sequence tracker outlived an epoch increase. A restarted
@@ -1082,18 +1128,22 @@ describe("H3 anti-replay", () => {
     const app = makeApp();
     const ctx = makeCtx(app);
 
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
+    await receivePacket(ctx, helloPacket(1000, 500), SECRET, client);
     await receivePacket(ctx, await dataPacket(500, 1), SECRET, client);
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
 
     // Restart: higher epoch, new base only moderately lower than 500 — far
     // inside the behind-resync threshold, so nothing else would rescue it.
-    await receivePacket(ctx, helloPacket(2000), SECRET, client);
+    await receivePacket(ctx, helloPacket(2000, 50), SECRET, client);
     await receivePacket(ctx, await dataPacket(50, 2), SECRET, client);
     await receivePacket(ctx, await dataPacket(51, 3), SECRET, client);
 
     expect(app.handleMessage).toHaveBeenCalledTimes(3);
     expect(ctx.metrics.replayedPackets).toBe(0);
+    // Each run has a session with a window of its own.
+    const sessions = [...ctx.clientSessions.values()];
+    expect(sessions.map(({ sequenceTracker }) => sequenceTracker.expectedSeq)).toEqual([501, 52]);
+    expect(epochAt(ctx, client)).toBe(2000);
   });
 
   test("accepts a pre-H3 peer sharing a NAT address with an H3 peer", async () => {

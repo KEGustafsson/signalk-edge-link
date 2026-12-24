@@ -37,8 +37,8 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
-/** A client that gets no ACK for 30 s says hello again, so it needs its session no more. */
-const SILENT_MS = 60_000;
+/** Longer than the longest heartbeatInterval: a client that is there has sent something. */
+const SILENT_MS = 150_000;
 
 /**
  * How much a session is needed: 1, but -1 if its client is gone. And 0 without an epoch or
@@ -184,6 +184,17 @@ export function removeSession(ctx: ServerContext, key: string): void {
   rememberDeparted(ctx, session);
 }
 
+/** An authenticated packet arrived: its sender is there, whatever happens to its data. */
+export function noteHeard(ctx: ServerContext, session: ClientSession | null | undefined): void {
+  const now = performance.now();
+  ctx.metrics.lastHeardAt = now;
+  if (!session) return;
+  session.heardAt = now;
+  // An idle client sends nothing but heartbeats. It is still there, so its
+  // session must not expire.
+  session.lastPacketTime = Date.now();
+}
+
 /**
  * Remove sessions that have been idle longer than SESSION_IDLE_TTL_MS.
  */
@@ -258,12 +269,12 @@ function placesOf(ctx: ServerContext, { key, address, port }: Place & { key: str
   return free.length > 0 ? free : [from];
 }
 
-/** Send to a client, wherever it can be. It fails only if that fails at each of these places. */
+/** Send to a client, wherever it can be. Returns where that worked, and fails if it did nowhere. */
 async function sendToClient(
   ctx: ServerContext,
   packet: Buffer,
   client: Place & { key: string }
-): Promise<void> {
+): Promise<string> {
   const places = placesOf(ctx, client);
   // All at once: one that cannot be reached does not keep it from the other.
   const results = await Promise.allSettled(places.map((place) => sendUDP(ctx, packet, place)));
@@ -276,6 +287,8 @@ async function sendToClient(
   });
   if (failures.length === places.length) throw new Error(failures.join(", "));
   for (const failure of failures) ctx.app.debug(`[v2-server] cannot send to ${failure}`);
+  const reached = places.filter((_, i) => results[i].status === "fulfilled");
+  return reached.map(peerKeyOf).join(" and ");
 }
 
 /**
@@ -307,12 +320,10 @@ export async function sendNAK(
     try {
       bindBuilderEpochForPeer(ctx, key);
       const nakPacket = packetBuilder.buildNAKPacket(chunk);
-      await sendToClient(ctx, nakPacket, destination);
+      const places = await sendToClient(ctx, nakPacket, destination);
 
       metrics.naksSent = (metrics.naksSent ?? 0) + 1;
-      app.debug(
-        `Sent NAK to ${destination.address}:${destination.port}: missing=${chunk.join(", ")}`
-      );
+      app.debug(`Sent NAK to ${places}: missing=${chunk.join(", ")}`);
     } catch (err: unknown) {
       app.error(`Failed to send NAK chunk: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -437,8 +448,8 @@ export async function sendFullStatusRequest(
   if (!mayAnswer(ctx, session)) return;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  await sendToClient(ctx, packet, session);
-  ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${session.key}`);
+  const places = await sendToClient(ctx, packet, session);
+  ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${places}`);
 }
 
 /**
@@ -486,8 +497,8 @@ export async function sendMetaRequest(
   // Errors propagate to the caller's .catch() so they are recorded once.
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildMetaRequestPacket({ secretKey });
-  await sendToClient(ctx, packet, session);
-  ctx.app.debug(`[v2-server] META_REQUEST sent to ${session.key}`);
+  const places = await sendToClient(ctx, packet, session);
+  ctx.app.debug(`[v2-server] META_REQUEST sent to ${places}`);
 }
 
 /**

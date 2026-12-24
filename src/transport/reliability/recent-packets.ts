@@ -18,7 +18,8 @@ const digestOf = (packet: Buffer): string => hash("sha256", packet, "base64");
 export class RecentPackets {
   /** The label of each packet, by its digest. */
   private readonly packets = new Map<string, string>();
-  private readonly labels = new Set<string>();
+  /** The digest of the last packet with each label. */
+  private readonly labels = new Map<string, string>();
 
   has(packet: Buffer): boolean {
     return this.packets.has(digestOf(packet));
@@ -38,7 +39,7 @@ export class RecentPackets {
     const digest = digestOf(packet);
     if (this.packets.has(digest)) return false;
     this.packets.set(digest, label);
-    this.labels.add(label);
+    this.labels.set(label, digest);
     if (this.packets.size > MAX_REMEMBERED) this.delete(this.packets.keys().next().value!);
     return true;
   }
@@ -49,7 +50,7 @@ export class RecentPackets {
 
   private delete(digest: string): void {
     const label = this.packets.get(digest);
-    if (label !== undefined) this.labels.delete(label);
+    if (label !== undefined && this.labels.get(label) === digest) this.labels.delete(label);
     this.packets.delete(digest);
   }
 }

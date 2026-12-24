@@ -301,6 +301,25 @@ export async function flushSession(
   }
 }
 
+/**
+ * Go on with the stream of a client at its new address. The sooner it confirms that, the
+ * sooner it gets the values that wait.
+ */
+export async function goOnAtNewAddress(ctx: ServerContext, session: ClientSession): Promise<void> {
+  const { fleet } = session;
+  if (fleet && !fleet.confirmedAt && fleet.unconfirmedSentAt === 0) {
+    // It has changed its address for the first time and may not know the stream: the answer
+    // to its HELLO went to the old one. Later, if a newer HELLO of it got lost, an answer to
+    // the older one would only delay the next.
+    await sendHelloAck(ctx, session, true, fleet.nonce).catch((err: unknown) => {
+      ctx.app.debug(
+        `[fleet] HELLO_ACK to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
+  }
+  await flushSession(ctx, session);
+}
+
 /** One fleet tick: retransmit, flush, keepalive, member bookkeeping. */
 export async function fleetTick(ctx: ServerContext): Promise<void> {
   if (!ctx.fleet || ctx.fleet.ticking) {
@@ -333,6 +352,8 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
           resumeSnapshot(ctx, session);
         } else if (
           session.fleet.snapshotDue &&
+          // Its values would have to wait. Those for the others need not.
+          (session.fleet.fanOutDue || !isHeld(session.fleet)) &&
           now - session.fleet.lastSnapshotAt >= FLEET_SNAPSHOT_MIN_INTERVAL_MS
         ) {
           queueJoinSnapshots(ctx, session, session.fleet.self, session.fleet.fanOutDue);
@@ -370,9 +391,10 @@ export function startFleet(ctx: ServerContext): void {
   // stopped growing, so a join served from it would send pre-stop values.
   fleet.snapshotCache = null;
   // Sessions that kept their stream across a stop (socket recovery) missed
-  // every live delta while unsubscribed; resend current values.
-  for (const session of acceptedSessions(ctx)) {
-    session.fleet!.snapshotDue = true;
+  // every live delta while unsubscribed; resend current values. Also one at whose
+  // address another client is by now: it can be moving.
+  for (const { fleet: fleetSession } of ctx.clientSessions.values()) {
+    if (fleetSession) fleetSession.snapshotDue = true;
   }
   const manager = ctx.app.subscriptionmanager;
   if (manager && typeof manager.subscribe === "function") {

@@ -33,10 +33,10 @@ import {
   type ServerContext
 } from "./context";
 import { confirmAnew } from "./fleet-confirm";
-import { flushSession } from "./fleet-sender";
+import { flushSession, goOnAtNewAddress } from "./fleet-sender";
 import { helloNewer, type HelloOrder } from "./fleet-replay";
-import { resetMetadataOrder } from "./hello-resync";
-import { makeRoomAt, removeSession } from "./sessions";
+import { joinSessions, resetMetadataOrder } from "./hello-resync";
+import { makeRoomAt } from "./sessions";
 
 /** After an outage of more packets than this, only the next HELLO tells whose they are. */
 const MAX_UNHEARD = 2 ** 16;
@@ -216,13 +216,13 @@ function addRun(ctx: ServerContext, { address, port }: Place): ClientRun {
   return run;
 }
 
-/** There is one for each address. */
-const unnamedRun = (ctx: ServerContext, place: Place): ClientRun | undefined =>
-  [...ctx.runs.values()].find((run) => isUnnamed(run) && isSamePlace(run, place));
+/** There is one for each address, or more if others have moved there. */
+const unnamedRunsAt = (ctx: ServerContext, place: Place): ClientRun[] =>
+  [...ctx.runs.values()].filter((run) => isUnnamed(run) && isSamePlace(run, place));
 
 /** The run at an address for packets of a client that the server does not know. */
 export const unnamedRunAt = (ctx: ServerContext, place: Place): ClientRun =>
-  unnamedRun(ctx, place) ?? addRun(ctx, place);
+  unnamedRunsAt(ctx, place)[0] ?? addRun(ctx, place);
 
 /**
  * Whether a HELLO is of a run with the same epoch. Two clients can start in the same
@@ -293,12 +293,12 @@ export function runOfHello(
     return null;
   }
   // Its DATA can have come before: after a restart of the server, or after a long outage.
-  const found = unnamedRun(ctx, place);
-  const unnamed = found && fromRun(found, sequence) <= reachOf(found) ? found : undefined;
+  const distanceOf = (other: ClientRun) => fromRun(other, sequence);
+  const unnamed = nearest(unnamedRunsAt(ctx, place), distanceOf, reachOf);
   const run = known ?? unnamed ?? addRun(ctx, place);
   run.resent = resync ? MAX_RESENT_PACKETS : WINDOW;
   if (order.epoch > 0) claim(ctx, run, sequence, unnamed);
-  if (unnamed && unnamed !== run) removeSession(ctx, unnamed.key);
+  if (unnamed && unnamed !== run) joinSessions(ctx, run, unnamed);
   run.next = sequence;
   if (run.epoch !== order.epoch) {
     run.epoch = order.epoch;
@@ -412,6 +412,5 @@ function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): voi
     if (!ctx.epochBoundAuth) resetMetadataOrder(session);
   }
   Object.assign(run, { address, port, visit: undefined, heardHere: run.heard });
-  // The sooner it confirms the new address, the sooner it gets the values that wait.
-  if (session) void flushSession(ctx, session);
+  if (session) void goOnAtNewAddress(ctx, session);
 }

@@ -89,7 +89,7 @@ export class ReceivedSequences {
     this.hasClosedGaps ||= others.hasClosedGaps;
   }
 
-  /** The same, but only of `count` sequences from the first one on. */
+  /** Only `count` sequences from the first one on. Some of them can be in closed gaps. */
   takeOverPart(first: number, count: number, others: ReceivedSequences): void {
     this.addRanges(others.part(first, count));
   }
@@ -100,7 +100,7 @@ export class ReceivedSequences {
     const end = first + count;
     rest.addRanges([...this.part(end, HALF), ...this.part(end + HALF, HALF - count)]);
     const own = this.part(first, count);
-    rest.hasClosedGaps = this.hasClosedGaps;
+    rest.hasClosedGaps ||= this.hasClosedGaps;
     this.hasClosedGaps = false;
     this.ranges.length = 0;
     this.arrived = 0;

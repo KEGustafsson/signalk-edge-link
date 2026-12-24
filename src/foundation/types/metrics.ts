@@ -163,7 +163,8 @@ export interface Metrics {
   naksSent?: number;
   duplicatePackets?: number;
   dataPacketsReceived?: number;
-  /** DATA, METADATA and HELLO packets refused because they have arrived before, or may have (H3). */
+  /** DATA, METADATA and HELLO packets refused because they have arrived before, or may have (H3).
+   *  DATA that its session has a record of counts in `duplicatePackets` instead. */
   replayedPackets?: number;
   /** Packets refused because the peers disagree about `epochBoundAuth`. */
   epochAuthMismatches?: number;
@@ -186,7 +187,7 @@ export interface Metrics {
   linkStatus?: ClientLinkStatus;
   /** Recent faults by cause (foundation/link-events.ts). */
   linkEvents?: Partial<Record<LinkEvent, LinkEventRecord>>;
-  /** Server: performance.now() of the last authenticated packet of any sender. */
+  /** Server: performance.now() of the last packet that shows that a sender is there. */
   lastHeardAt?: number;
   /** Server: performance.now() of the last data packet, or Basic keepalive, it could use. */
   lastAcceptedAt?: number;
@@ -251,7 +252,8 @@ export interface FleetMetrics {
   /** Uplink deltas and METADATA entries dropped because their context belongs
    *  to another member. */
   originDrops: number;
-  /** HELLOs whose vessel was already declared by another session (newest wins). */
+  /** HELLOs whose vessel was already declared by another session at another address
+   *  (newest wins). */
   identityConflicts: number;
   /** Fleet HELLOs refused: unreadable `fleet` field, or the server's own vessel. */
   identityRejected: number;
@@ -268,8 +270,8 @@ export interface FleetMetrics {
   snapshotsSent: number;
   /** FLEET_ACK/FLEET_NAK naming a stream the session no longer uses. */
   staleStreamPackets: number;
-  /** FLEET_DATA dropped after exhausting retransmits, evicted from the queue,
-   *  or too large for one UDP datagram. */
+  /** FLEET_DATA dropped after exhausting retransmits or a change of the client's
+   *  address, evicted from the queue, or too large for one UDP datagram. */
   packetsAbandoned: number;
   /** Loss-driven rate cuts across all sessions. */
   rateBackoffs: number;

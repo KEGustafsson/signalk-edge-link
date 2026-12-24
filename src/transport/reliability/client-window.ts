@@ -10,12 +10,18 @@
  * @module transport/reliability/client-window
  */
 
+import { REPLAY_WINDOW_SIZE } from "../../foundation/constants";
 import { serialAhead, serialDistance } from "../../foundation/serial";
 import { SequenceTracker } from "./sequence";
 
 export class ClientWindow extends SequenceTracker {
   /** The last packet, if it was from behind the window. */
   private behind: number | null = null;
+
+  constructor(config: ConstructorParameters<typeof SequenceTracker>[0]) {
+    // It remembers as many behind it as a client sends again, if that has not changed its link.
+    super({ maxOutOfOrder: REPLAY_WINDOW_SIZE, maxGapTracking: REPLAY_WINDOW_SIZE, ...config });
+  }
 
   reset(): void {
     super.reset();
@@ -29,23 +35,44 @@ export class ClientWindow extends SequenceTracker {
       this.behind = null;
       return result;
     }
+    const isInRow = this.behind !== null && serialDistance(this.behind, sequence) === 1;
+    this.behind = sequence;
     // One can be a late one, two in a row tell. RTP decides alike when a source jumps
-    // (RFC 3550, A.1).
-    if (this.behind !== null && serialDistance(this.behind, sequence) === 1) {
+    // (RFC 3550, A.1). If nothing is missing after them, there is nothing to go back for.
+    if (isInRow && (result.duplicate || !this.isCompleteAfter(sequence))) {
       // Who had these sequences has sent what arrived after them as well.
       this.goOnAt(sequence, result.duplicate ? [sequence] : undefined);
       result.resynced = true;
     }
-    this.behind = sequence;
     return result;
   }
 
+  /** Whether all has arrived between a sequence and the window. */
+  private isCompleteAfter(sequence: number): boolean {
+    const count = serialDistance(sequence, this.expectedSeq!) - 1;
+    return this.arrivedBetween(sequence, this.expectedSeq!) === count;
+  }
+
+  /** How many have arrived between two sequences. */
+  arrivedBetween(after: number, before: number): number {
+    // It remembers no more than that.
+    const count = Math.min(serialDistance(after, before) - 1, 2 * this.maxGapTracking);
+    let arrived = 0;
+    for (let i = 1; i <= count; i++) {
+      if (this.isDelivered((after + i) >>> 0)) arrived++;
+    }
+    return arrived;
+  }
+
+  /** The last sequences that have arrived. */
+  arrived(): number[] {
+    return [...this.receivedSeqs].filter((seq) => this.isDelivered(seq));
+  }
+
   /** What was given up after it can still arrive, and what has arrived is not missing. */
-  goOnAt(sequence: number, received = [...this.receivedSeqs]): void {
+  goOnAt(sequence: number, arrived = this.arrived()): void {
     const ahead = new Set(
-      received.filter(
-        (seq) => this.isDelivered(seq) && serialDistance(sequence, seq) <= this.maxGapTracking
-      )
+      arrived.filter((seq) => serialDistance(sequence, seq) <= this.maxGapTracking)
     );
     let next = sequence;
     while (ahead.has(next)) next = (next + 1) >>> 0;

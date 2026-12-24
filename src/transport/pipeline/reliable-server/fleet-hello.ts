@@ -66,7 +66,7 @@ function claimMembership(
   // Newest HELLO wins a duplicate vessel claim.
   const owner = memberSession(ctx, identity.self);
   if (owner && owner !== session) {
-    // Not when the client only restarted.
+    // Not when the client has restarted at its address.
     if (!isSamePlace(owner, session)) ensureFleetMetrics(ctx.metrics).identityConflicts++;
     ctx.app.debug(`[fleet] ${identity.self} moved from ${owner.key} to ${session.key}`);
     leaveFleet(ctx, owner);

@@ -53,7 +53,7 @@ export function rememberDeparted(
 }
 
 /**
- * Whether the sender that a HELLO names is the one known at its address. One that
+ * Whether the sender that a HELLO names is the one known in its session. One that
  * did not know its vessel yet is recognised by its connection and run.
  */
 function isSameClient(known: SenderId | null, sender: SenderId): known is SenderId {
@@ -63,7 +63,8 @@ function isSameClient(known: SenderId | null, sender: SenderId): known is Sender
 }
 
 /**
- * Take over from a HELLO who sends from this session's address now.
+ * Take over from a HELLO who sends in this session. Without an epoch, a client that gets
+ * the address of another one goes on in its session.
  *
  * This only decides what the dashboard shows. A HELLO can be a copy, so a name never
  * touches the data stream; that belongs to the run (runs.ts).

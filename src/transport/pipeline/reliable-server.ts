@@ -26,6 +26,7 @@ import type { SignalKApp, MetricsApi, InstanceState } from "../../foundation/typ
 import {
   createServerContext,
   currentSessions,
+  isReplaced,
   peerKeyOf,
   type ServerContext
 } from "./reliable-server/context";
@@ -131,7 +132,9 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
 function requestFullStatusFromAllClients(ctx: ServerContext): void {
   const { app, state } = ctx;
   const secretKey = state.options?.secretKey ?? "";
-  for (const session of currentSessions(ctx)) {
+  for (const session of ctx.clientSessions.values()) {
+    // Also if somebody else was heard last at its address: that can be a recorded packet.
+    if (isReplaced(ctx, session)) continue;
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
       app.debug(
         `[v2-server] cascade FULL_STATUS_REQUEST to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`

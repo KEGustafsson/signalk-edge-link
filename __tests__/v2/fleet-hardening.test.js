@@ -232,36 +232,35 @@ describe("fleet HELLO hardening", () => {
     const { ctx, session } = makeServer({});
     session.fleet.lastHello = { epoch: 100, ts: 5000 };
     // Captured earlier, before the client asked for fleet sharing.
-    handleFleetHello(ctx, session, { epoch: 100, timestamp: 4000 }, false);
+    handleFleetHello(ctx, session, { epoch: 100, timestamp: 4000 });
     expect(session.fleet).not.toBeNull();
     expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
     expect(ctx.metrics.fleet.replayedHellos).toBe(1);
     // A garbled identity in an old HELLO is ignored the same way.
-    handleFleetHello(
-      ctx,
-      session,
-      { capabilities: [FLEET_CAPABILITY], fleet: "not-an-identity", epoch: 100, timestamp: 4500 },
-      false
-    );
+    const garbled = { capabilities: [FLEET_CAPABILITY], fleet: "not-an-identity" };
+    handleFleetHello(ctx, session, { ...garbled, epoch: 100, timestamp: 4500 });
     expect(session.fleet).not.toBeNull();
     expect(ctx.metrics.fleet.identityRejected).toBe(0);
     // A newer HELLO without the request is the client turning sharing off.
-    handleFleetHello(ctx, session, { epoch: 100, timestamp: 6000 }, false);
+    handleFleetHello(ctx, session, { epoch: 100, timestamp: 6000 });
     expect(session.fleet).toBeNull();
     expect(ctx.fleet.members.has("vessels.me")).toBe(false);
   });
 
   test("a client restarted with its clock set back is accepted by its higher epoch", () => {
     const { ctx, session } = makeServer({});
-    session.fleet.lastHello = { epoch: 100, ts: 5000 };
+    const [last] = ctx.runs.values();
+    last.lastHello = { epoch: 100, ts: 5000 };
+    ctx.fleet.helloMarks.set("vessels.me", { epoch: 100, ts: 5000 });
+    const restarted = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.1", port: 1 }));
     // The epoch is persisted and raised on every restart; the clock is not.
-    handleFleetHello(ctx, session, fleetHelloInfoAt(101, 1000), true);
-    expect(ctx.metrics.fleet.replayedHellos).toBe(0);
-    expect(session.fleet.lastHello).toEqual({ epoch: 101, ts: 1000 });
+    handleFleetHello(ctx, restarted, fleetHelloInfoAt(101, 1000, "vessels.me"));
+    expect(ctx.metrics.fleet).toMatchObject({ replayedHellos: 0, identityConflicts: 0 });
+    expect(ctx.fleet.members.get("vessels.me")).toBe(restarted.key);
     // A HELLO captured in the previous run stays a replay.
-    handleFleetHello(ctx, session, fleetHelloInfoAt(100, 9000), false);
+    handleFleetHello(ctx, session, fleetHelloInfoAt(100, 9000, "vessels.me"));
     expect(ctx.metrics.fleet.replayedHellos).toBe(1);
-    expect(session.fleet.lastHello).toEqual({ epoch: 101, ts: 1000 });
+    expect(ctx.fleet.members.get("vessels.me")).toBe(restarted.key);
   });
 
   test("a restarted vessel on a new port takes over from its stale session by epoch", () => {
@@ -269,12 +268,14 @@ describe("fleet HELLO hardening", () => {
     ctx.fleet.helloMarks.set("vessels.me", { epoch: 100, ts: 5000 });
     const restarted = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.1", port: 2 }));
     // A replay of the old run from the new port is refused...
-    handleFleetHello(ctx, restarted, fleetHelloInfoAt(100, 4000, "vessels.me"), false);
+    handleFleetHello(ctx, restarted, fleetHelloInfoAt(100, 4000, "vessels.me"));
     expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
     expect(ctx.metrics.fleet.replayedHellos).toBe(1);
     // ...the restarted run, clock behind, is not.
-    handleFleetHello(ctx, restarted, fleetHelloInfoAt(101, 1000, "vessels.me"), false);
+    handleFleetHello(ctx, restarted, fleetHelloInfoAt(101, 1000, "vessels.me"));
     expect(ctx.fleet.members.get("vessels.me")).toBe(restarted.key);
+    // Another port looks like another client.
+    expect(ctx.metrics.fleet.identityConflicts).toBe(1);
   });
 
   test("an older HELLO does not keep out the values of the vessel's newest run", () => {
@@ -319,7 +320,7 @@ describe("fleet HELLO hardening", () => {
   test("a client cannot declare the server's own vessel", () => {
     const { ctx } = makeServer({}, { serverMmsi: "999000999" });
     const other = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.2", port: 2 }));
-    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000), false);
+    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000));
     expect(other.fleet).toBeNull();
     expect(ctx.fleet.members.has("vessels.urn:mrn:imo:mmsi:999000999")).toBe(false);
     expect(ctx.metrics.fleet.identityRejected).toBe(1);
@@ -337,8 +338,8 @@ describe("fleet HELLO hardening", () => {
       epoch: 1,
       timestamp
     });
-    handleFleetHello(ctx, session, helloAsking(4096, 1000), false);
-    handleFleetHello(ctx, session, helloAsking(1024, 2000), false);
+    handleFleetHello(ctx, session, helloAsking(4096, 1000));
+    handleFleetHello(ctx, session, helloAsking(1024, 2000));
     await new Promise((resolve) => setImmediate(resolve));
     expect(session.fleet.stream).toBe(stream);
     expect(session.fleet.bytesPerSec).toBe(1024);
@@ -353,7 +354,7 @@ describe("fleet HELLO hardening", () => {
   test("refusing the server's own vessel answers, so the client reports declined", async () => {
     const { ctx, packets } = makeServer({}, { serverMmsi: "999000999" });
     const other = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.2", port: 2 }));
-    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000), false);
+    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000));
     await new Promise((resolve) => setImmediate(resolve));
     const parser = new PacketParser({ secretKey });
     const acks = packets
@@ -412,7 +413,7 @@ describe("fleet return routability", () => {
     expect(session.fleet.confirmed).toBe(true);
     session.lastPacketTime = now;
     await fleetTick(ctx);
-    expect(fleetDataSent(packets).distinct).toBeGreaterThan(1);
+    expect(fleetDataSent(packets).distinct).toBeGreaterThan(2);
   });
 
   // Up to 4 it was sent to the last address, where the client can have got it.
@@ -468,6 +469,19 @@ describe("fleet return routability", () => {
     handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { epoch: 0 }), { ...session });
     expect(session.fleet.awaiting).toBe(undefined);
     expect(!!run.visit).toBe(isVisiting);
+  });
+
+  test.each([
+    ["FLEET_ACK", (builder, stream) => builder.buildFleetAckPacket(stream, 4)],
+    ["FLEET_NAK", (builder, stream) => builder.buildFleetNakPacket(stream, [3])]
+  ])("a %s shows contact with the client", async (_, build) => {
+    const { ctx, session } = makeServer();
+    session.lastPacketTime = 0;
+    const packet = build(ctx.packetBuilder, session.fleet.stream);
+    await receivePacket(ctx, packet, secretKey, { address: session.address, port: session.port });
+    expect(session.lastPacketTime).toBe(now);
+    expect(session.heardAt).toBeGreaterThan(0);
+    expect(ctx.metrics.lastHeardAt).toBe(session.heardAt);
   });
 
   test.each([
@@ -581,6 +595,34 @@ describe("fleet return routability", () => {
       ack(5);
       expect(await tick()).toEqual([6]);
       expect(await valuesOf(6)).toHaveLength(3);
+    });
+
+    test("does not count as lost there", async () => {
+      await move();
+      expect(await tick(1)).toEqual([4]);
+      const { rateBackoffs } = ctx.metrics.fleet;
+      await nak(0, 1, 2, 3);
+      expect(ctx.metrics.fleet.rateBackoffs).toBe(rateBackoffs);
+      await nak(4);
+      expect(ctx.metrics.fleet.rateBackoffs).toBe(rateBackoffs + 1);
+    });
+
+    test("is no reason for a snapshot before the client is there", async () => {
+      ctx.app.signalk = { retrieve: () => ({ vessels: {} }) };
+      await move();
+      const before = ctx.metrics.fleet.snapshotsSent;
+      for (let i = 0; i < 50; i++) {
+        await tick();
+      }
+      expect(ctx.metrics.fleet.snapshotsSent).toBe(before);
+      ack(session.fleet.nextSeq - 1);
+      await tick();
+      expect(ctx.metrics.fleet.snapshotsSent).toBe(before + 1);
+    });
+
+    test("that cannot be sent again is no error of the packet that asks for it", async () => {
+      ctx.state.socketUdp.send = (_packet, _port, _address, done) => done(new Error("EPERM"));
+      await expect(nakFrom(session, 0, 1)).resolves.toBe(undefined);
     });
 
     test("and values wait also that are just being encoded", async () => {

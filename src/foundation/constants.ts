@@ -102,7 +102,8 @@ export const MAX_NAK_SEQUENCES_PER_PACKET = 256;
 
 // Anti-replay (H3): how far from the next sequence of a client a packet can be to be told
 // as its own, when packets got lost or it is sent again. The server knows the client's
-// next sequence from its last HELLO and the DATA since.
+// next sequence from its last HELLO and the DATA since. The window of its session goes as
+// far back, and so does a client's window for FLEET_DATA.
 export const REPLAY_WINDOW_SIZE = 1024;
 // How many packets behind its newest one a client can still resend: a full
 // retransmit queue, whose configurable maximum is 50000.

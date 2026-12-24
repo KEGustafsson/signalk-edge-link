@@ -18,6 +18,7 @@ import { releaseSlotAt } from "./telemetry";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { PacketFlags, PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
+  noteHeard,
   sendAck,
   sendUDP,
   sendMetaRequest,
@@ -217,6 +218,7 @@ function primeSessionRequests(ctx: ServerContext, session: ClientSession, secret
   if (!session.metaRequested) {
     session.metaRequested = true;
     sendMetaRequest(ctx, session, secretKey).catch((err: unknown) => {
+      session.metaRequested = false;
       app.debug(
         `[v2-server] META_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -227,6 +229,7 @@ function primeSessionRequests(ctx: ServerContext, session: ClientSession, secret
   if (!session.statusRequested && state.options?.requestFullStatusOnRestart) {
     session.statusRequested = true;
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+      session.statusRequested = false;
       app.debug(
         `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -317,17 +320,6 @@ function parsePacket(
   }
   // Refused as well: there has been no HELLO, so no epoch to verify it with.
   return { parsed: parse(0) };
-}
-
-/** An authenticated packet arrived: its sender is there, whatever happens to its data. */
-function noteHeard(ctx: ServerContext, session: ClientSession | null | undefined): void {
-  const now = performance.now();
-  ctx.metrics.lastHeardAt = now;
-  if (!session) return;
-  session.heardAt = now;
-  // An idle client sends nothing but heartbeats. It is still there, so its
-  // session must not expire.
-  session.lastPacketTime = Date.now();
 }
 
 /** Route an accepted, authenticated packet to its type's handler. */

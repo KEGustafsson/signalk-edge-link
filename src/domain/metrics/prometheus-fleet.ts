@@ -35,7 +35,7 @@ function fleetCounters(fleet: NonNullable<Metrics["fleet"]>): Array<[string, str
     ],
     [
       "fleet_identity_conflicts_total",
-      "Vessel claims moved to a newer session",
+      "Vessel claims moved to a newer session at another address or port",
       fleet.identityConflicts
     ],
     [

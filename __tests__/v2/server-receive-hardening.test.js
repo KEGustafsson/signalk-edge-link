@@ -13,7 +13,11 @@ const {
   createServerContext,
   runsAt
 } = require("../../lib/transport/pipeline/reliable-server/context");
+const {
+  publishServerMetrics
+} = require("../../lib/transport/pipeline/reliable-server/metrics-publish");
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
+const { followClients } = require("../../lib/transport/pipeline/reliable-server/runs");
 const {
   expireIdleSessions,
   sendFullStatusRequest,
@@ -239,12 +243,140 @@ describe("F4: resync HELLO", () => {
   });
 });
 
+describe("when the server cannot send", () => {
+  let ctx;
+  const { META_REQUEST, FULL_STATUS_REQUEST } = PacketType;
+  const typesSent = () => ctx.sent.splice(0).map(({ data }) => data[3]);
+
+  // Else nobody would ask again.
+  test.each([
+    ["HELLO", () => helloPacket(0, { epoch: 1000 }), [META_REQUEST, FULL_STATUS_REQUEST]],
+    ["DATA", (seq) => dataPacket(seq, seq), [FULL_STATUS_REQUEST]]
+  ])(
+    "what it wants to know at a client's first %s, it asks at the next",
+    async (_, build, types) => {
+      ctx = makeCtx(makeApp());
+      ctx.state.options.requestFullStatusOnRestart = true;
+      const { socketUdp } = ctx.state;
+      ctx.state.socketUdp = { send: (_data, _port, _address, done) => done(new Error("no route")) };
+      await receivePacket(ctx, await build(0), SECRET, client);
+      await sleep(2);
+      ctx.state.socketUdp = socketUdp;
+      await receivePacket(ctx, await build(1), SECRET, client);
+      expect(typesSent()).toEqual(types);
+    }
+  );
+});
+
+describe("the share of lost packets", () => {
+  const lossAfter = async (ctx, sequences, place = client) => {
+    for (const seq of sequences) {
+      await receivePacket(ctx, await dataPacket(seq, seq), SECRET, place);
+    }
+    ctx.mut.lastMetricsTime -= 1000;
+    publishServerMetrics(ctx);
+    return ctx.metrics.packetLoss;
+  };
+  let ctx;
+
+  beforeEach(async () => {
+    ctx = makeCtx(makeApp(), { nakTimeout: 5, maxNakRounds: 1 });
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
+    expect(await lossAfter(ctx, [1000, 1001, 1002])).toBe(0);
+  });
+
+  afterEach(() => ctx.clientSessions.forEach(({ sequenceTracker }) => sequenceTracker.reset()));
+
+  test("counts from where the client is after somebody else's packet far ahead", async () => {
+    await receivePacket(ctx, await dataPacket(6000, 1), SECRET, client);
+    await sleep(2);
+    await receivePacket(ctx, helloPacket(1003, { epoch: 1 }), SECRET, client);
+    // Each second one gets lost.
+    expect(await lossAfter(ctx, [1003, 1005, 1007, 1009])).toBeCloseTo(3 / 7);
+  });
+
+  const range = (from, count) => Array.from({ length: count }, (_, i) => from + i);
+
+  test.each([
+    [3, 150],
+    [30, 20]
+  ])("does not rise when %i that were given up arrive after %i later ones", async (lost, since) => {
+    const next = 1003 + lost + since;
+    await lossAfter(ctx, range(1003 + lost, since));
+    await sleep(60);
+    expect(ctx.metrics.abandonedSequences).toBe(lost);
+    expect(await lossAfter(ctx, [...range(1003, lost), next])).toBe(0);
+    expect(sessionAt(ctx, client).sequenceTracker.expectedSeq).toBe(next + 1);
+  });
+});
+
+test("a client before 3.0 that has restarted is asked for a lost packet", async () => {
+  const ctx = makeCtx(makeApp(), { nakTimeout: 5 });
+  await receivePacket(ctx, helloPacket(0), SECRET, client);
+  // More than the window remembers.
+  for (let seq = 0; seq < 1100; seq++) {
+    ctx.clientSessions.forEach((session) => (session.rateLimitCount = 0));
+    await receivePacket(ctx, await dataPacket(seq, seq), SECRET, client);
+  }
+  await sleep(2);
+  await receivePacket(ctx, helloPacket(0), SECRET, client);
+  ctx.sent.length = 0;
+  for (const seq of [0, 1, 2, 4, 5]) {
+    await receivePacket(ctx, await dataPacket(seq, `new ${seq}`), SECRET, client);
+  }
+  await sendPeriodicACKs(ctx);
+  await sleep(20);
+  // An ACK of a later one would tell the client that it has arrived.
+  expect(acksTo(ctx, client.port).map(({ payload }) => payload.readUInt32BE(0))).toEqual([2]);
+  const [nak] = ctx.sent.filter(({ data }) => data[3] === PacketType.NAK);
+  const { payload } = ctx.packetParser.parseHeader(nak.data, { epoch: 0 });
+  expect(ctx.packetParser.parseNAKPayload(payload)).toEqual([3]);
+  ctx.clientSessions.forEach(({ sequenceTracker }) => sequenceTracker.reset());
+});
+
+test("a HELLO does not bring back values from before the client's address changed", async () => {
+  const app = makeApp();
+  const ctx = makeCtx(app);
+  const next = { address: client.address, port: 7000 };
+  // Its first HELLO gets lost, so this has no name.
+  await receivePacket(ctx, await dataPacket(1000, "old"), SECRET, client);
+  const clock = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 100);
+  await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, next);
+  await receivePacket(ctx, await dataPacket(1001, "new"), SECRET, next);
+  clock.mockRestore();
+  await sleep(2);
+  // It is back at its first port.
+  await receivePacket(ctx, helloPacket(1002, { epoch: 1000 }), SECRET, client);
+  await receivePacket(ctx, await dataPacket(1002, { $$: "dup" }), SECRET, client);
+  expect(dispatchedValues(app)).toEqual(["old", "new", "new"]);
+  expect(ctx.clientSessions.size).toBe(1);
+});
+
+test("a HELLO goes on with the run that it is of, also if another one is at the address", async () => {
+  const ctx = makeCtx(makeApp());
+  const next = { address: "10.0.0.6", port: 7000 };
+  // After a restart of the server, nothing tells it who they are.
+  await receivePacket(ctx, await dataPacket(3_000_000_000, 1), SECRET, next);
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+  const session = sessionAt(ctx, client);
+  await receivePacket(ctx, await dataPacket(1001, 2), SECRET, next);
+  const clock = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 3000);
+  followClients(ctx);
+  clock.mockRestore();
+  expect(session).toMatchObject(next);
+  await receivePacket(ctx, helloPacket(1002, { epoch: 1000 }), SECRET, next);
+  expect(sessionAt(ctx, next)).toBe(session);
+  expect(session.clientId).toBe("c");
+  expect(ctx.clientSessions.size).toBe(2);
+});
+
 describe("F15/F16: clients behind one address", () => {
   test("refused DATA does not evict a session at the per-address cap", async () => {
     const ctx = makeCtx(makeApp());
     const at = (port) => ({ address: client.address, port });
     for (let port = 1; port <= 5; port++) {
-      const hello = helloPacket(port * 100_000, { epoch: 1000 + port });
+      // Before 3.0. With an epoch there is no such cap.
+      const hello = helloPacket(port * 100_000, { epoch: undefined });
       await receivePacket(ctx, hello, SECRET, at(port));
     }
     const packet = await dataPacket(100_000, 1);
@@ -253,6 +385,9 @@ describe("F15/F16: clients behind one address", () => {
     expect(sessions).toHaveLength(5);
     await receivePacket(ctx, packet, SECRET, at(6));
     expect([...ctx.clientSessions.keys()]).toEqual(sessions);
+    // A new one does.
+    await receivePacket(ctx, await dataPacket(700_000, 1), SECRET, at(6));
+    expect([...ctx.clientSessions.keys()]).not.toEqual(sessions);
   });
 
   test("a silent client makes room for another one first", async () => {
@@ -464,16 +599,24 @@ describe("an ACK goes to its own client only", () => {
     });
 
     test.each([
-      ["first", other, "10.0.0.6:6001"],
-      ["second", elsewhere, "10.0.0.7:6002"]
-    ])("one is enough, if the %s cannot be reached", async (_, place, name) => {
+      ["first", other, "10.0.0.6:6001", "10.0.0.7:6002"],
+      ["second", elsewhere, "10.0.0.7:6002", "10.0.0.6:6001"]
+    ])("one is enough, if the %s cannot be reached", async (_, place, name, reached) => {
       const { naks, results } = await askAt(place);
       expect(naks).toBe(1);
       expect(results.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
       expect(ctx.app.error).not.toHaveBeenCalled();
       const said = ctx.app.debug.mock.calls.flat();
       const failure = `[v2-server] cannot send to ${name}: no route`;
-      expect(said.filter((text) => /cannot send/.test(text))).toEqual([failure, failure, failure]);
+      expect(said).toHaveLength(6);
+      expect(said.filter((text) => text === failure)).toHaveLength(3);
+      expect(said).toEqual(
+        expect.arrayContaining([
+          `Sent NAK to ${reached}: missing=1002`,
+          `[v2-server] META_REQUEST sent to ${reached}`,
+          `[v2-server] FULL_STATUS_REQUEST sent to ${reached}`
+        ])
+      );
     });
 
     test("it fails if none can be reached", async () => {

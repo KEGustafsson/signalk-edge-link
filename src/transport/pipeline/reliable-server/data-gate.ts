@@ -4,7 +4,7 @@
  * Signal K Edge Link - Reliable Server Pipeline: the gate for DATA
  *
  * It alone decides whether a packet is new, before that gets a session. A session's
- * window only serves the ACKs and NAKs: packets of somebody else can move it.
+ * window does not: packets of somebody else can move it.
  *
  * @module transport/pipeline/reliable-server/data-gate
  */

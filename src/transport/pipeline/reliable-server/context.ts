@@ -66,8 +66,8 @@ export interface ClientSession {
   hasReceivedData: boolean;
   lastPacketTime: number;
   /**
-   * performance.now() of the last packet that shows its sender is there: a
-   * HELLO, a heartbeat or new data. Null before the first one.
+   * performance.now() of the last packet that shows its sender is there: a HELLO,
+   * a heartbeat, a FLEET_ACK or FLEET_NAK, or new DATA. Null before the first one.
    */
   heardAt: number | null;
   /** Who sends here, for the dashboard. Null until a HELLO says so. */
