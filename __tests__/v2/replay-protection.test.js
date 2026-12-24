@@ -355,14 +355,21 @@ describe("H3 anti-replay", () => {
     await receivePacket(ctx, helloPacket(1000, 500), SECRET, client);
     const pkt = await dataPacket(500, 4);
     await receivePacket(ctx, pkt, SECRET, client);
-    await receivePacket(ctx, helloPacket(2000, 9_000_000), SECRET, client);
     // Without authenticated headers, anybody can change it.
-    pkt.writeUInt32BE(501, 5);
-    pkt.writeUInt16BE(crc16(pkt.subarray(0, 13)), 13);
+    const changeTo = (sequence) => {
+      pkt.writeUInt32BE(sequence, 5);
+      pkt.writeUInt16BE(crc16(pkt.subarray(0, 13)), 13);
+    };
+    await receivePacket(ctx, await dataPacket(502, 5), SECRET, client);
+    changeTo(502);
+    await receivePacket(ctx, pkt, SECRET, client);
+    expect(ctx.metrics.replayedPackets).toBe(1);
+    await receivePacket(ctx, helloPacket(2000, 9_000_000), SECRET, client);
+    changeTo(501);
     await receivePacket(ctx, pkt, SECRET, client);
     expect(epochAt(ctx, client)).toBe(2000);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-    expect(ctx.metrics.replayedPackets).toBe(1);
+    expect(app.handleMessage).toHaveBeenCalledTimes(2);
+    expect(ctx.metrics).toMatchObject({ replayedPackets: 2, duplicatePackets: 0 });
   });
 
   describe("bound packets from before the first HELLO", () => {
@@ -787,6 +794,22 @@ describe("H3 anti-replay", () => {
       const first = await dataPacket(1_000_000, 1, { ...bound, connectionEpoch: 1001 });
       await receivePacket(ctx, first, SECRET, client);
       expect(app.handleMessage).toHaveBeenCalledTimes(1);
+    });
+
+    test("tell whose a bound packet is, also when its content is forgotten", async () => {
+      const bound = { authenticatedHeaders: true, epochBoundAuth: true };
+      const ctx = makeCtx(makeApp(), bound);
+      await receivePacket(ctx, helloPacket(1, 5000), SECRET, client);
+      const packet = await dataPacket(5000, 1, { ...bound, connectionEpoch: 1 });
+      await receivePacket(ctx, packet, SECRET, client);
+      const parsed = ctx.packetParser.parseHeader(packet, { secretKey: SECRET, epoch: 1 });
+      ctx.recent.data.forget(parsed.payload);
+      const { send } = ctx.state.socketUdp;
+      send.mockClear();
+      await receivePacket(ctx, packet, SECRET, { ...client, port: 6001 });
+      expect(ctx.metrics.duplicatePackets).toBe(1);
+      // The ACK.
+      expect(send.mock.calls.map(([data, port]) => [data[3], port])).toEqual([[2, 6001]]);
     });
 
     test("are tried from the one on that misses the packet", async () => {

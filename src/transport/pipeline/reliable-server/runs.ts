@@ -341,22 +341,18 @@ export function noteCopyFrom(ctx: ServerContext, run: ClientRun, place: Place): 
 
 function noteVisit(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
   // Its packets can come from more than one, while nothing comes from the old address.
-  run.visit = { since: performance.now(), ...run.visit, address, port };
+  const { stream, nextSeq } = ctx.clientSessions.get(run.key)?.fleet ?? {};
+  run.visit = { since: performance.now(), stream, nextSeq, ...run.visit, address, port };
   askWhetherThere(ctx, run);
 }
 
 /** Send fleet data to the old address, if need be without values. noteArrival gets the answer. */
 function askWhetherThere(ctx: ServerContext, run: ClientRun): void {
   const { key, visit, askAt = 0 } = run;
-  const session = ctx.clientSessions.get(key);
-  if (!visit || !session?.fleet) return;
-  const { stream, nextSeq, confirmed } = session.fleet;
-  // The stream can have started since the client was heard elsewhere.
-  if (visit.stream !== stream) Object.assign(visit, { stream, nextSeq });
   const now = performance.now();
-  if (!confirmed || now < askAt) return;
+  if (!visit || !isReporting(ctx, run) || now < askAt) return;
   run.askAt = now + ASK_MS;
-  void flushSession(ctx, session, true);
+  void flushSession(ctx, ctx.clientSessions.get(key)!, true);
 }
 
 /**

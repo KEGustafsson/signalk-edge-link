@@ -24,6 +24,10 @@ export class RecentPackets {
     return this.packets.has(digestOf(packet));
   }
 
+  labelOf(packet: Buffer): string | undefined {
+    return this.packets.get(digestOf(packet));
+  }
+
   /** Whether a packet with this label is among them. */
   hasLabel(label: string): boolean {
     return this.labels.has(label);

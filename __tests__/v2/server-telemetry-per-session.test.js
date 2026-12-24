@@ -268,6 +268,14 @@ describe("when another client gets the address", () => {
     expect(metrics.remoteNetworkQuality).toEqual({});
   });
 
+  test("the last one keeps its readings if it goes on elsewhere", async () => {
+    await hello("alpha", 1);
+    await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
+    await hello("alpha", 1, {}, { address: "10.0.0.2", port: 2000 });
+    await hello("bravo", 2);
+    expect(metrics.remoteNetworkQuality.rtt).toBe(42);
+  });
+
   test("others report as soon as the session of the last one has made room", async () => {
     // Without an epoch, the server keeps five for an IP address.
     for (let i = 0; i < 6; i++) {

@@ -182,6 +182,16 @@ function isStaleOrDuplicateChunk(
   return false;
 }
 
+const chunkIndexOf = ({ idx }: { idx?: number }): number =>
+  typeof idx === "number" && Number.isFinite(idx) ? idx >>> 0 : 0;
+
+/** Let a chunk of metadata count that was refused, if it comes again. */
+function forgetChunk(session: ClientSession | null, env: MetaEnvelope): void {
+  if (!session || typeof env.seq !== "number" || !Number.isFinite(env.seq)) return;
+  const { window } = channelState(session, false);
+  window.get(env.seq >>> 0)?.delete(chunkIndexOf(env));
+}
+
 /**
  * Two-level envelope dedup for META / source-snapshot channels. Returns true
  * when the envelope chunk should be dropped (stale batch, exact-replay chunk,
@@ -199,7 +209,7 @@ export function shouldDropEnvelopeBySeq(
   }
 
   const envSeq = env.seq >>> 0;
-  const envIdx = typeof env.idx === "number" && Number.isFinite(env.idx) ? env.idx >>> 0 : 0;
+  const envIdx = chunkIndexOf(env);
   const isSource = channel === "source snapshot";
   const ch = channelState(session, isSource);
 
@@ -335,13 +345,13 @@ function decodeMetaItem(
   return { context, item: { path, value: entry.meta as Record<string, unknown> } };
 }
 
-/** Returns false if a part was refused because its vessel belongs to another session. */
+/** Returns for how many vessels it counted, and how many belong to another session. */
 function dispatchMetaEntries(
   ctx: ServerContext,
   parsed: ParsedPacket,
   env: MetaEnvelope,
   session: ClientSession | null
-): boolean {
+): { accepted: number; refused: number } {
   const { app } = ctx;
   const entries = Array.isArray(env.entries) ? env.entries : [];
   const nowIso = new Date().toISOString();
@@ -359,13 +369,13 @@ function dispatchMetaEntries(
     }
   }
 
-  let isComplete = true;
+  let refused = 0;
   for (const [context, metaItems] of byContext) {
     // Same origin rule as DATA (§15.7): a member's metadata enters the hub
     // only from that member, so a stale copy another client re-sends (e.g.
     // in its periodic snapshot) cannot overwrite it.
     if (fleetOriginRejected(ctx, { context, updates: [] } as Delta, session)) {
-      isComplete = false;
+      refused++;
       continue;
     }
     // Recorded like a DATA uplink, so a scope-all hub never sends this
@@ -390,15 +400,21 @@ function dispatchMetaEntries(
   app.debug(
     `v2 meta received: kind=${env.kind ?? "?"}, entries=${entries.length}, contexts=${byContext.size}, envSeq=${env.seq ?? "?"}`
   );
-  return isComplete;
+  return { accepted: byContext.size - refused, refused };
 }
 
 const hasSourceSnapshot = ({ kind, sources }: MetaEnvelope): boolean =>
   kind === "sources" && !!sources && typeof sources === "object" && !Array.isArray(sources);
 
-/** Refuse an envelope with nothing in it, before it starts a session. */
-function isEmptyEnvelope({ app, metrics, recordError }: ServerContext, env: MetaEnvelope): boolean {
-  if (hasSourceSnapshot(env) || (Array.isArray(env.entries) && env.entries.length > 0)) {
+/** Refuse an envelope with nothing in it that can be read, before it starts a session. */
+function isEmptyEnvelope(
+  { app, metrics, recordError }: ServerContext,
+  parsed: ParsedPacket,
+  env: MetaEnvelope
+): boolean {
+  const { entries } = env;
+  const isEntry = (entry: RawMetaEntry) => decodeMetaItem(parsed, entry) !== null;
+  if (hasSourceSnapshot(env) || (Array.isArray(entries) && entries.some(isEntry))) {
     return false;
   }
   metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
@@ -429,10 +445,12 @@ function processMetaEnvelope(
     return;
   }
 
-  if (!dispatchMetaEntries(ctx, parsed, env, session)) {
-    // A copy from elsewhere can be faster than the packet of the vessel's own session.
-    ctx.recent.metadata.forget(parsed.payload);
-  }
+  const { accepted, refused } = dispatchMetaEntries(ctx, parsed, env, session);
+  if (refused === 0) return;
+  // A copy from elsewhere can be faster than the packet of the vessel's own session.
+  ctx.recent.metadata.forget(parsed.payload);
+  // In the same session it counts only if nothing of it has: that must not count twice.
+  if (accepted === 0) forgetChunk(session, env);
 }
 
 /** Map a caught metadata error to the right log + recordError category. */
@@ -474,7 +492,7 @@ export function handleMetadataPacket(
     // Decode, and therefore authenticate, before any state changes, so that an
     // unauthenticated datagram cannot populate the session table.
     const env = decodeMetaEnvelope(ctx, parsed, secretKey);
-    if (!env || isEmptyEnvelope(ctx, env)) {
+    if (!env || isEmptyEnvelope(ctx, parsed, env)) {
       return;
     }
     if (rinfo && !ctx.recent.metadata.add(parsed.payload)) {

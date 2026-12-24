@@ -15,6 +15,7 @@ import { rememberDeparted } from "./senders";
 import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
+  canAckTo,
   isCurrent,
   isReplaced,
   isSamePlace,
@@ -374,10 +375,10 @@ function isAckDue(ctx: ServerContext, session: ClientSession): boolean {
     return false;
   }
   if ((expectedSeq - 1) >>> 0 !== session.lastAckSeq) {
-    return true;
+    return canAckTo(ctx, session, session);
   }
-  // In case it got lost. Another client that is there by now would take it for the
-  // answer to its own packets, and not notice that none of them arrive.
+  // In case it got lost. While another client is heard there, it would not notice that none
+  // of its own packets arrive.
   return Date.now() - session.lastAckSentAt >= ctx.ackResendInterval && isCurrent(ctx, session);
 }
 

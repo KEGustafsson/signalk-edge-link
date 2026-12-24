@@ -312,16 +312,29 @@ function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
 
 /**
  * Whether another client has the address of a session by now: it was heard there later,
- * and said hello later as well. Recorded packets are of runs that did so before.
+ * and said hello later as well. Recorded packets are of runs that did so before. But the
+ * client of the session is not gone if it is just moving to another address.
  */
 export function isReplaced({ runs }: ServerContext, session: ClientSession): boolean {
   const run = runs.get(session.key);
-  if (!run) return false;
+  if (!run || run.visit) return false;
   const last = heardAt(run, session) ?? 0;
   for (const other of runs.values()) {
     if ((heardAt(other, session) ?? 0) > last && saidHelloLater(other, run)) return true;
   }
   return false;
+}
+
+/**
+ * Whether an ACK of a session can go to `place`. Another client that is there by now would
+ * take it for the answer to its own packets, and not send again what did not arrive. But
+ * from the client's own address, somebody can have sent a recorded packet of another one.
+ */
+export function canAckTo(ctx: ServerContext, session: ClientSession, place: Place): boolean {
+  const run = ctx.runs.get(session.key);
+  const [there = run] = runsAt(ctx, place);
+  if (!run || !there || there === run) return true;
+  return isSamePlace(run.from ?? run, place) && !saidHelloLater(there, run);
 }
 
 /**

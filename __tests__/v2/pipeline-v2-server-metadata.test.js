@@ -106,10 +106,13 @@ describe("pipeline-v2-server METADATA handling", () => {
     expect(metricsApi.metrics.bandwidth.metaPacketsIn).toBe(1);
   });
 
-  test("ignores envelopes with no entries", async () => {
+  test.each([
+    ["no entries", []],
+    ["no valid entry", [null, { context: "vessels.self" }, { path: "b" }]]
+  ])("ignores envelopes with %s", async (_, entries) => {
     const { app, pipeline } = makeHarness();
     const packet = buildMetaPacket(
-      { v: 1, kind: "diff", seq: 0, idx: 0, total: 1, entries: [] },
+      { v: 1, kind: "diff", seq: 0, idx: 0, total: 1, entries },
       secretKey
     );
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 13001 });

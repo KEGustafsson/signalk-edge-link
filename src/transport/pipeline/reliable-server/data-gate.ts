@@ -11,24 +11,37 @@
 
 import { ParsedPacket } from "../../../codec/packet-codec";
 import { sendAck } from "./sessions";
-import { peerKeyOf, runsAt } from "./context";
+import { canAckTo, peerKeyOf, runsAt } from "./context";
 import type { ServerContext, ClientRun, Place } from "./context";
 import { labelOf, noteCopyFrom, noteData, noteHeardFrom, runOfData } from "./runs";
 
-/** The run in which a sequence has arrived, at this address or else at any. */
-function runThatHas(ctx: ServerContext, place: Place, sequence: number): ClientRun | undefined {
-  const has = ({ received }: ClientRun) => received.has(sequence);
-  return runsAt(ctx, place).find(has) ?? [...ctx.runs.values()].find(has);
+/**
+ * The run that a copy is of. Its content tells, if nobody has changed its sequence. Without
+ * that, only the runs at its address count: other clients can have the same sequence.
+ */
+function runOfCopy(
+  ctx: ServerContext,
+  { sequence, payload }: ParsedPacket,
+  place: Place,
+  verified?: ClientRun
+): ClientRun | undefined {
+  const label = ctx.recent.data.labelOf(payload);
+  if (label !== undefined) {
+    return [...ctx.runs.values()].find((run) => labelOf(run, sequence) === label);
+  }
+  return verified ?? runsAt(ctx, place).find(({ received }) => received.has(sequence));
 }
 
 /** Refuse DATA that has arrived before. */
 function refuseCopy(
   ctx: ServerContext,
-  sequence: number,
+  parsed: ParsedPacket,
   place: Place,
-  run = runThatHas(ctx, place, sequence)
+  verified?: ClientRun
 ): void {
   const { app, metrics } = ctx;
+  const { sequence } = parsed;
+  const run = runOfCopy(ctx, parsed, place, verified);
   const session = run && ctx.clientSessions.get(run.key);
   // Classify before counting: this runs ahead of processSequence, so an ordinary
   // duplicate (a retransmit crossing an ACK, still in the live session's seen-set) is
@@ -39,7 +52,7 @@ function refuseCopy(
     metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
     noteCopyFrom(ctx, run!, place);
     // The client stops sending it again. It can be at a new address by now.
-    void sendAck(ctx, session, place);
+    if (canAckTo(ctx, session, place)) void sendAck(ctx, session, place);
     return;
   }
   app.debug(`v2 replayed DATA rejected from ${peerKeyOf(place)}: seq=${sequence}`);
@@ -61,17 +74,18 @@ function refuseCopy(
  */
 export function admitData(
   ctx: ServerContext,
-  { sequence, payload }: ParsedPacket,
+  parsed: ParsedPacket,
   place: Place,
   verified?: ClientRun
 ): ClientRun | null {
+  const { sequence, payload } = parsed;
   const { received } = verified ?? {};
   // By its content first of all: without authenticated headers, a copy can have any sequence.
   const isCopy =
     ctx.recent.data.has(payload) || received?.has(sequence) || received?.isOld(sequence);
   const run = isCopy ? null : (verified ?? runOfData(ctx, place, sequence));
   if (!run) {
-    refuseCopy(ctx, sequence, place, verified);
+    refuseCopy(ctx, parsed, place, verified);
     return null;
   }
   noteData(run, sequence);

@@ -37,8 +37,12 @@ export function noteArrival(ctx: ServerContext, session: ClientSession, arrived:
   if (awaiting && serialAtOrAfter(arrived, awaiting.sequence)) fleetSession.awaiting = undefined;
   // It is still there if it was sent after the client was heard elsewhere.
   const run = ctx.runs.get(session.key);
-  const nextSeq = run?.visit?.nextSeq;
-  if (nextSeq !== undefined && serialAtOrAfter(arrived, nextSeq)) run!.visit = undefined;
+  if (!run?.visit) return;
+  const { stream, nextSeq = 0 } = run.visit;
+  // All packets of a stream that has started since then were.
+  if (serialAtOrAfter(arrived, stream === fleetSession.stream ? nextSeq : 0)) {
+    run.visit = undefined;
+  }
 }
 
 /**

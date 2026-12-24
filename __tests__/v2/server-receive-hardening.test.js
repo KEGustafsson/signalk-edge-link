@@ -325,6 +325,74 @@ describe("F15/F16: clients behind one address", () => {
   });
 });
 
+describe("an ACK goes to its own client only", () => {
+  const other = { address: "10.0.0.6", port: 6001 };
+  const elsewhere = { address: "10.0.0.7", port: 6002 };
+  const acksAt = (ctx, { port }) => acksTo(ctx, port).map(({ payload }) => payload.readUInt32BE(0));
+  let ctx;
+  /** What the second client has sent. The first one has sent 1000 only. */
+  let packets;
+
+  beforeEach(async () => {
+    ctx = makeCtx(makeApp());
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
+    await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+    await receivePacket(ctx, helloPacket(1000, { epoch: 2 }), SECRET, other);
+    packets = [];
+    for (let seq = 1000; seq < 1005; seq++) {
+      packets.push(await dataPacket(seq, seq));
+      await receivePacket(ctx, packets.at(-1), SECRET, other);
+    }
+    await sendPeriodicACKs(ctx);
+    ctx.sent.length = 0;
+  });
+
+  test("for a copy from a new address, though another one has the same sequence", async () => {
+    await receivePacket(ctx, packets[0], SECRET, elsewhere);
+    expect(acksAt(ctx, elsewhere)).toEqual([1004]);
+    expect(ctx.metrics.duplicatePackets).toBe(1);
+  });
+
+  test("for a copy that is not known by its content, from its address", async () => {
+    const { payload } = ctx.packetParser.parseHeader(packets[3], { secretKey: SECRET });
+    ctx.recent.data.forget(payload);
+    await receivePacket(ctx, packets[3], SECRET, elsewhere);
+    expect(ctx.sent).toEqual([]);
+    ctx.recent.data.forget(payload);
+    await receivePacket(ctx, packets[3], SECRET, other);
+    expect(acksAt(ctx, other)).toEqual([1004]);
+  });
+
+  test("not for a copy from the address of another one", async () => {
+    await receivePacket(ctx, packets[3], SECRET, client);
+    expect(ctx.metrics.duplicatePackets).toBe(1);
+    expect(ctx.sent).toEqual([]);
+  });
+
+  test.each([
+    ["also when somebody has sent a recorded HELLO from there", -1, [1004]],
+    ["not when another one is there by now", 1, []]
+  ])("for a copy from its address, %s", async (_, later, acks) => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now + later * 60_000);
+    const hello = helloPacket(9000, { epoch: 3 });
+    clock.mockRestore();
+    await receivePacket(ctx, hello, SECRET, other);
+    ctx.sent.length = 0;
+    await receivePacket(ctx, packets[0], SECRET, other);
+    expect(acksAt(ctx, other)).toEqual(acks);
+  });
+
+  test("for what it sends from a new address, while another one has the last one", async () => {
+    await receivePacket(ctx, await dataPacket(1005, 6), SECRET, elsewhere);
+    expect(acksAt(ctx, elsewhere)).toEqual([1005]);
+    await sleep(2);
+    await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
+    await sendPeriodicACKs(ctx);
+    expect(acksAt(ctx, other)).toEqual([]);
+  });
+});
+
 describe("F27: ackDelayMs", () => {
   test("the periodic ACK carries receiveWindow and the hold time", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });

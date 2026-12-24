@@ -41,6 +41,8 @@ const { decodeFleetPayload } = require("../../src/codec/fleet-payload");
 const { makeMetricsApi } = require("../helpers/metrics-fixture");
 
 const { randomBytes } = require("node:crypto");
+const { brotliCompressSync } = require("node:zlib");
+const { encryptBinary } = require("../../src/codec/crypto");
 
 const secretKey = "12345678901234567890123456789012";
 
@@ -690,20 +692,17 @@ describe("fleet return routability", () => {
     test.each([
       ["none", null],
       ["another one", { stream: 1, nextSeq: 500 }]
-    ])("is asked for also if there was %s when the doubt began", async (_, before) => {
+    ])("shows that the client is there also if there was %s before", async (_, before) => {
       const run = ctx.runs.get(session.key);
       const { fleet } = session;
       session.fleet = before && { ...fleet, ...before };
       noteHeardFrom(ctx, run, to);
       await flushed();
-      sent();
       session.fleet = fleet;
-      run.askAt = 0;
-      followClients(ctx);
-      await flushed();
-      expect(sent()).toEqual([4]);
+      // It knows the stream, but has not got anything yet.
+      ack(0xffffffff, session);
       expect(run.visit).toMatchObject(to);
-      ack(4, session);
+      ack(0, session);
       expect(run.visit).toBe(undefined);
     });
 
@@ -836,6 +835,27 @@ describe("fleet return routability", () => {
   });
 });
 
+test.each([
+  ["counts when it comes again and is allowed by then", ["vessels.me"], [0, 1, 1]],
+  ["does not count again if a part of it has", ["vessels.me", "vessels.other"], [1, 1, 1]]
+])("metadata that was refused %s", async (_, contexts, counts) => {
+  const { ctx } = makeServer();
+  ctx.app.handleMessage = jest.fn();
+  const entries = contexts.map((context) => ({ context, path: "a", meta: { units: "m" } }));
+  const envelope = { v: 1, kind: "snapshot", seq: 1, idx: 0, total: 1, entries };
+  const content = brotliCompressSync(Buffer.from(JSON.stringify(envelope)));
+  const packet = ctx.packetBuilder.buildMetadataPacket(encryptBinary(content, secretKey), {
+    compressed: true,
+    encrypted: true
+  });
+  for (const count of counts) {
+    await receivePacket(ctx, packet, secretKey, { address: "10.0.0.2", port: 2 });
+    expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
+    ctx.fleet.members.delete("vessels.me");
+  }
+  expect(ctx.metrics.fleet.originDrops).toBe(1);
+});
+
 describe("a client that is heard at the address of a session", () => {
   const place = { address: "10.0.0.1", port: 1 };
   const run = (key, heard, vessel, epoch, ts) => ({
@@ -872,6 +892,12 @@ describe("a client that is heard at the address of a session", () => {
     const runs = [run("known", 1, vessel, 2000, 5000), run("new", 2, other, epoch, ts)];
     const ctx = { runs: new Map(runs.map((entry) => [entry.key, entry])) };
     expect(isReplaced(ctx, { ...place, key: "known" })).toBe(isReplacement);
+    // The same if the last packet of the client came from elsewhere.
+    Object.assign(runs[0], { from: { ...place, port: 2 }, heardHere: 0.5 });
+    expect(isReplaced(ctx, { ...place, key: "known" })).toBe(isReplacement);
+    // But not while it is moving there.
+    runs[0].visit = { ...place, port: 2, since: 1 };
+    expect(isReplaced(ctx, { ...place, key: "known" })).toBe(false);
   });
 });
 
