@@ -8,10 +8,13 @@
 
 const {
   createServerContext,
-  isReplaced
+  isReplaced,
+  runsAt
 } = require("../../src/transport/pipeline/reliable-server/context");
 const {
   followClients,
+  noteCopyFrom,
+  noteHeardFrom,
   unnamedRunAt
 } = require("../../src/transport/pipeline/reliable-server/runs");
 const {
@@ -436,8 +439,8 @@ describe("fleet return routability", () => {
     let ctx;
     let session;
     let packets;
-    const move = () => {
-      ctx.runs.get(session.key).visit = { ...to, since: performance.now() - 2000 };
+    const move = (place = to) => {
+      ctx.runs.get(session.key).visit = { ...place, since: performance.now() - 2000 };
       followClients(ctx);
     };
     /** The sequences of the FLEET_DATA that was sent since the last call. */
@@ -479,14 +482,27 @@ describe("fleet return routability", () => {
     });
 
     test("waits until the client has got a new packet there", async () => {
-      // Not after the time since the one that confirmed the last address.
-      session.fleet.unconfirmedSentAt = now;
+      // It has just confirmed the last address.
+      Object.assign(session.fleet, { confirmed: false, unconfirmedSentAt: now });
+      ack(0xffffffff, session);
       move();
       expect(await tick(1)).toEqual([4]);
       expect(await tick(1)).toEqual([]);
       expect(await tick(1)).toEqual([4]);
       await nak(0, 1, 2, 3);
       expect(sent()).toEqual([0, 1, 2, 3]);
+    });
+
+    test("the client is there also if only its FLEET_NAKs arrive", async () => {
+      move();
+      await tick(1);
+      await nak(0, 1, 2, 3);
+      const [run] = runsAt(ctx, to);
+      const mono = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 3000);
+      // Somebody sends a packet again that the client has sent from the last address.
+      noteCopyFrom(ctx, run, { address: "10.0.0.1", port: 1 });
+      mono.mockRestore();
+      expect(run.visit).toBe(undefined);
     });
 
     test("does not keep the new packet from being sent again, however many wait", async () => {
@@ -552,21 +568,60 @@ describe("fleet return routability", () => {
       }
     );
 
-    test("goes nowhere when the client's session ends because others are at its address", async () => {
+    test("goes to one address after another, but a new packet only every 20 s", async () => {
+      const each = [];
+      for (let i = 0; i < 45; i++) {
+        if (i % 3 === 0) {
+          move({ ...to, port: 2 + (i % 2) });
+        }
+        each.push(...(await tick()));
+      }
+      expect([...new Set(each)]).toEqual([4, 5, 6]);
+    });
+
+    test("goes on at once when the client is back where it was", async () => {
+      move();
+      expect(await tick()).toEqual([4]);
+      // However many it can be missing.
+      session.fleet.nextSeq = 50;
+      move({ address: "10.0.0.1", port: 1 });
+      expect(await tick(1)).toEqual([0, 1, 2, 3, 50]);
+      // Away again, it has not confirmed anything since the last packet that asked it to.
+      move({ ...to, port: 3 });
+      expect(await tick(1)).toEqual([]);
+    });
+
+    test("does not make the server ask at an address that is not confirmed", async () => {
+      const run = ctx.runs.get(session.key);
+      const asked = () =>
+        packets
+          .splice(0)
+          .map((packet) => ctx.packetParser.parseHeader(packet, { epoch: 0 }))
+          .filter(({ type }) => type === PacketType.HELLO_ACK).length;
+      noteHeardFrom(ctx, run, to);
+      expect(asked()).toBe(1);
+      move();
+      noteHeardFrom(ctx, run, { ...to, port: 3 });
+      expect(asked()).toBe(0);
+    });
+
+    test("goes on at the last address while others are at the new one", async () => {
       for (const ts of [1000, 2000]) {
         const run = unnamedRunAt(ctx, to);
         run.lastHello = { epoch: ts, ts };
         sessionOf(ctx, run);
       }
-      enqueueValues(ctx, 1, now);
-      packets.length = 0;
-      const ticking = fleetTick(ctx);
-      // While the first packet of the batch is being sent.
       move();
-      await ticking;
-      expect(ctx.clientSessions.has(session.key)).toBe(false);
-      expect(sent()).toEqual([0]);
       expect(session).toMatchObject({ address: "10.0.0.1", port: 1 });
+      expect(await tick(1)).toEqual([0, 1, 2, 3, 4]);
+    });
+
+    test("ends with the session of the client, also when it is being sent", async () => {
+      enqueueValues(ctx, 1, now);
+      const ticking = fleetTick(ctx);
+      removeSession(ctx, session.key);
+      await ticking;
+      expect(sent()).toEqual([0]);
     });
 
     test("is not drawn there by a copy of an earlier FLEET_NAK", async () => {
@@ -591,7 +646,7 @@ describe("fleet return routability", () => {
     });
   });
 
-  test("the server waits for a report of what it has sent, first or again", async () => {
+  test("the server waits for a report of what is new, not of what it sends again", async () => {
     const { ctx, session } = makeServer({ scope: "all" });
     const mono = jest.spyOn(performance, "now").mockReturnValue(5000);
     const tick = async (at) => {
@@ -607,15 +662,17 @@ describe("fleet return routability", () => {
     const first = session.fleet.nextSeq;
     enqueueValues(ctx, 1, now);
     await tick(6000);
+    enqueueValues(ctx, 1, now);
+    await tick(7000);
     expect(session.fleet.awaiting).toEqual({ sequence: first, since: 6000 });
-    // As after a change of its address. It is sent again there.
-    session.fleet.awaiting = undefined;
-    await tick(9000);
-    expect(session.fleet.awaiting).toEqual({ sequence: first, since: 9000 });
-    report((first - 2) >>> 0);
+    report((first - 1) >>> 0);
     expect(session.fleet.awaiting).toBeDefined();
-    // Behind one that is missing.
-    report((first - 2) >>> 0, { received: 1 << 1 });
+    // The second one, behind the first one.
+    report((first - 1) >>> 0, { received: 1 << 1 });
+    expect(session.fleet.awaiting).toBe(undefined);
+    const { retransmits } = ctx.metrics.fleet;
+    await tick(10_000);
+    expect(ctx.metrics.fleet.retransmits).toBe(retransmits + 1);
     expect(session.fleet.awaiting).toBe(undefined);
     mono.mockRestore();
   });

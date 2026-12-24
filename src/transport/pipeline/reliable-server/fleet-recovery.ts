@@ -19,11 +19,11 @@ import {
 import { ensureFleetMetrics } from "../../fleet/common";
 import { runsAt, type ServerContext, type ClientSession, type Place } from "./context";
 import type { FleetSessionState } from "./fleet";
-import { confirm, mayRepeat } from "./fleet-confirm";
+import { mayRepeat, noteArrival } from "./fleet-confirm";
 import { noteCopyFrom } from "./runs";
 import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
-import { serialAhead, serialAtOrAfter, serialDistance } from "../../../foundation/serial";
+import { serialAhead, serialDistance } from "../../../foundation/serial";
 
 /** Send one fleet packet to a session and count it as link traffic. */
 export async function sendFleetPacket(
@@ -70,7 +70,6 @@ export async function retransmit(
     for (const item of fleetSession.retransmitQueue.retransmit([sequence])) {
       fleetSession.tokens -= item.packet.length;
       fleetSession.lastSentAt = Date.now();
-      awaitReport(fleetSession, sequence);
       await sendFleetPacket(ctx, session, item.packet);
       metrics.retransmits++;
     }
@@ -171,23 +170,6 @@ function sessionOfStream(
   return (session as ClientSession & { fleet: FleetSessionState }) ?? null;
 }
 
-/** A packet was sent. */
-export function awaitReport(fleetSession: FleetSessionState, sequence: number): void {
-  fleetSession.awaiting ??= { sequence, since: performance.now() };
-}
-
-/** Whether the client has reported the awaited packet, which no copy of an older ACK does. */
-function noteReport(fleetSession: FleetSessionState, acknowledged: number): void {
-  const { awaiting } = fleetSession;
-  if (
-    awaiting &&
-    (serialAtOrAfter(acknowledged, awaiting.sequence) ||
-      selectivelyAcked(fleetSession, awaiting.sequence))
-  ) {
-    fleetSession.awaiting = undefined;
-  }
-}
-
 /** FLEET_ACK from a client: release acknowledged packets. */
 export function handleFleetAck(
   ctx: ServerContext,
@@ -205,14 +187,13 @@ export function handleFleetAck(
   // Two ACKs with the same cumulative sequence are merged: the client reports
   // only sequences it received, so whichever arrives last, both sets hold.
   const bits = parsed.payload.length >= 12 ? parsed.payload.readUInt32BE(8) : 0;
-  confirm(session.fleet, sequence + 32 - Math.clz32(bits));
+  noteArrival(session.fleet, sequence + 32 - Math.clz32(bits));
   const sack = session.fleet.sack;
   if (!sack || serialAhead(sequence, sack.base)) {
     session.fleet.sack = { base: sequence >>> 0, bits };
   } else if (sack.base === sequence >>> 0) {
     sack.bits = (sack.bits | bits) >>> 0;
   }
-  noteReport(session.fleet, sequence);
   noteCopyFrom(ctx, ctx.runs.get(session.key)!, rinfo!);
 }
 
@@ -230,7 +211,7 @@ export async function handleFleetNak(
   const fleetSession = session.fleet;
   const latest = missing.reduce((a, b) => (serialAhead(b, a) ? b : a));
   // It noticed the gap when a later one arrived.
-  confirm(fleetSession, latest + 1);
+  noteArrival(fleetSession, latest + 1);
   const queue = fleetSession.retransmitQueue;
   const now = Date.now();
   // A NAK sent before a packet arrived can reach the server after an ACK

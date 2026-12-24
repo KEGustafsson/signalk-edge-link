@@ -13,7 +13,13 @@
  * @module transport/pipeline/reliable-server/telemetry
  */
 
-import type { ServerContext, ClientSession } from "./context";
+import {
+  isReplaced,
+  isSamePlace,
+  type ClientSession,
+  type Place,
+  type ServerContext
+} from "./context";
 import type { Delta, DeltaValue, MetricsApi } from "../../../foundation/types";
 
 type RemoteQuality = NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]>;
@@ -241,6 +247,13 @@ export function forgetTelemetry({ mut, metrics }: ServerContext, session: Client
   mut.telemetryOwnerSessionKey = null;
   mut.telemetryOwnerLastSeen = 0;
   adoptOwnerRecord(metrics.remoteNetworkQuality, metrics, {} as RemoteQuality);
+}
+
+/** A client has said hello from `place`: drop what one reported that had the address before. */
+export function forgetReplaced(ctx: ServerContext, place: Place): void {
+  for (const session of ctx.clientSessions.values()) {
+    if (isSamePlace(session, place) && isReplaced(ctx, session)) forgetTelemetry(ctx, session);
+  }
 }
 
 /** A report can lack a reading, so each has a time of its own. */

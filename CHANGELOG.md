@@ -47,7 +47,8 @@ All notable changes to signalk-edge-link are documented here.
   acknowledges data after 5 seconds or more without an answer.
 - When the network gave a client another address or port, an Advanced (v3) server
   lost 30 to 60 seconds of its data, until the client noticed and introduced itself
-  again. The server now follows the client at once.
+  again. The server now follows the client at once, unless `authenticatedHeaders`
+  is off.
 - An older value could replace a newer one when a small packet arrived right after
   a large one and was unpacked first. Each packet is now handled as it arrives,
   which also takes less computing time.

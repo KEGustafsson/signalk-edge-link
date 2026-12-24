@@ -12,21 +12,42 @@
 
 import { FLEET_KEEPALIVE_MS, FLEET_STREAM_SKIP } from "../../../foundation/constants";
 import { serialAtOrAfter, serialDistance } from "../../../foundation/serial";
+import { isSamePlace, type ClientSession, type Place } from "./context";
 import type { FleetSessionState } from "./fleet";
 
 /** A FLEET_ACK reports up to this many packets after its cumulative sequence (§15.5). */
 const REPORTED_AHEAD = 32;
 
-/** The client reports a packet that arrived. If it was sent to its address, it is there. */
-export function confirm(fleetSession: FleetSessionState, arrived: number): void {
-  if (wasSentThere(fleetSession, arrived)) {
-    fleetSession.confirmed = true;
-  }
+/** A new packet was sent. Its client should report that one, or a later one. */
+export function awaitReport(fleetSession: FleetSessionState, sequence: number): void {
+  fleetSession.awaiting ??= { sequence, since: performance.now() };
 }
 
-/** The client has another address, which it has to confirm. */
-export function confirmAnew(fleetSession: FleetSessionState): void {
+/**
+ * The client reports that a packet arrived. If it was sent to the client's address, the
+ * client is there. A copy of an earlier report cannot be about a packet sent since.
+ */
+export function noteArrival(fleetSession: FleetSessionState, arrived: number): void {
+  const { awaiting, confirmed } = fleetSession;
+  if (!confirmed && wasSentThere(fleetSession, arrived)) {
+    fleetSession.confirmed = true;
+    fleetSession.unconfirmedSentAt = 0;
+  }
+  if (awaiting && serialAtOrAfter(arrived, awaiting.sequence)) fleetSession.awaiting = undefined;
+}
+
+/**
+ * The client of a session has come from another address. It has to confirm the new one,
+ * unless that is where it did so last.
+ */
+export function confirmAnew(session: ClientSession, { address, port }: Place): void {
+  const fleetSession = session.fleet!;
   const { sack, nextSeq } = fleetSession;
+  if (fleetSession.confirmed) fleetSession.confirmedAt = { address, port };
+  const { confirmedAt } = fleetSession;
+  fleetSession.awaiting = undefined;
+  fleetSession.confirmed = !!confirmedAt && isSamePlace(confirmedAt, session);
+  if (fleetSession.confirmed) return;
   // A stream starts at 0, so without a FLEET_ACK its client waits for that.
   if (serialDistance(sack?.base ?? 0xffffffff, nextSeq) > REPORTED_AHEAD) {
     // It could miss so many that it cannot report the next one. One much further ahead is
@@ -35,10 +56,7 @@ export function confirmAnew(fleetSession: FleetSessionState): void {
     fleetSession.nextSeq = (nextSeq + FLEET_STREAM_SKIP) >>> 0;
     fleetSession.retransmitQueue.expireOld(-1);
   }
-  fleetSession.confirmed = false;
   fleetSession.confirmFrom = fleetSession.nextSeq;
-  fleetSession.unconfirmedSentAt = 0;
-  fleetSession.awaiting = undefined;
 }
 
 /** Whether a packet was sent since the client has its address. */

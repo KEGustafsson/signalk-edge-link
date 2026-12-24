@@ -12,11 +12,11 @@ import { ClientWindow } from "../../reliability/client-window";
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientSession } from "./context";
 import { rememberDeparted } from "./senders";
+import { givesWay, inTheWayAt, leastNeeded } from "./session-limits";
 import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
   isCurrent,
-  isReplaced,
   isSamePlace,
   peerKeyOf,
   preAuthRateLimited,
@@ -33,24 +33,6 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
-/** A client that gets no ACK for 30 s says hello again, so it needs its session no more. */
-const SILENT_MS = 60_000;
-
-/** When the client of a session said hello: 0 if it has not, and -1 if it is silent. */
-const helloOf = (ctx: ServerContext, { key, lastPacketTime }: ClientSession): number =>
-  lastPacketTime < Date.now() - SILENT_MS ? -1 : (ctx.runs.get(key)?.lastHello?.ts ?? 0);
-
-/**
- * The session that makes room for another one: one that is silent, else that of the
- * client that said hello the longest ago. Recorded packets are of runs that did so
- * before the client that is there.
- */
-function leastNeeded(ctx: ServerContext, sessions: ClientSession[]): ClientSession {
-  return sessions.reduce((a, b) =>
-    (helloOf(ctx, b) - helloOf(ctx, a) || b.lastPacketTime - a.lastPacketTime) < 0 ? b : a
-  );
-}
-
 /** Make room for a session when the table is at capacity. */
 function evictSessionIfFull(ctx: ServerContext): void {
   const { app, clientSessions } = ctx;
@@ -61,9 +43,6 @@ function evictSessionIfFull(ctx: ServerContext): void {
   removeSession(ctx, key);
   app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${key}`);
 }
-
-/** The client that is there, and one that was or that somebody sends recorded packets of. */
-const MAX_SESSIONS_AT_PLACE = 2;
 
 /**
  * Make room for a session at `place` when there are enough at that address and port, or
@@ -76,29 +55,22 @@ const MAX_SESSIONS_AT_PLACE = 2;
  * inside SESSION_IDLE_TTL_MS would be rejected, silently, until an old session aged out
  * up to five minutes later.
  *
- * @param moving - the session that is to come there, if it exists already. It gives way to
- *   those of clients that have said hello, since its own may not be there. If it is, its
- *   next packet starts a session like any other.
+ * @param moving - the session that is to come there, if it exists already. Its client may
+ *   not be there, so it takes no place from one that is.
+ * @returns whether there is room now.
  */
-function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): void {
-  const { app, clientSessions, MAX_SESSIONS_PER_IP } = ctx;
-  const sessions = [...clientSessions.values()].filter(
-    (s) => s.address === place.address && s !== moving
-  );
-  const there = sessions.filter((s) => isSamePlace(s, place));
-  // Not of a client that is still there: a recorded packet can be why we make room.
-  there.filter((s) => isReplaced(ctx, s)).forEach((s) => forgetTelemetry(ctx, s));
-  const isPlaceFull = there.length >= MAX_SESSIONS_AT_PLACE;
-  if (!isPlaceFull && sessions.length < MAX_SESSIONS_PER_IP) return;
-  const least = leastNeeded(ctx, isPlaceFull ? there : sessions);
-  const removed = moving && helloOf(ctx, least) > 0 ? moving : least;
-  forgetTelemetry(ctx, removed);
-  removeSession(ctx, removed.key);
-  if (!isPlaceFull) {
-    app.debug(
-      `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${place.address}: evicted session ${removed.key}`
+function makeRoomAt(ctx: ServerContext, place: Place, moving?: ClientSession): boolean {
+  const least = inTheWayAt(ctx, place, moving);
+  if (!least) return true;
+  if (moving && !givesWay(ctx, least, moving)) return false;
+  forgetTelemetry(ctx, least);
+  removeSession(ctx, least.key);
+  if (!isSamePlace(least, place)) {
+    ctx.app.debug(
+      `[v2-server] Per-IP session limit (${ctx.MAX_SESSIONS_PER_IP}) reached for ${place.address}: evicted session ${least.key}`
     );
   }
+  return true;
 }
 
 /** Get or create the session of a client's run. */
@@ -186,16 +158,15 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
   return session;
 }
 
-/** The client of a run sends from another address now. */
+/** The client of a run sends from another address now. Returns whether there is room for it. */
 export function moveSession(
   ctx: ServerContext,
   session: ClientSession,
   { address, port }: Place
-): void {
-  makeRoomAt(ctx, { address, port }, session);
-  if (ctx.clientSessions.has(session.key)) {
-    Object.assign(session, { address, port });
-  }
+): boolean {
+  const isRoom = makeRoomAt(ctx, { address, port }, session);
+  if (isRoom) Object.assign(session, { address, port });
+  return isRoom;
 }
 
 /** Remove a session. */
@@ -203,7 +174,7 @@ export function removeSession(ctx: ServerContext, key: string): void {
   const session = ctx.clientSessions.get(key);
   if (!session) return;
   session.sequenceTracker.reset();
-  // What is being sent to its client stops.
+  // What is being encoded or sent again checks this before it goes out.
   session.fleet = null;
   ctx.clientSessions.delete(key);
   rememberDeparted(ctx, session);

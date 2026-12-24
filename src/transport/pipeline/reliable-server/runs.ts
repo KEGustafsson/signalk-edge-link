@@ -24,8 +24,10 @@ import {
 import { serialDistance } from "../../../foundation/serial";
 import { HALF, ReceivedSequences } from "../../reliability/received-sequences";
 import {
+  hasLeft,
   isSamePlace,
   peerKeyOf,
+  QUIET_MS,
   runsAt,
   type ClientRun,
   type Place,
@@ -295,10 +297,7 @@ export function runOfHello(
   return run;
 }
 
-/** The old address of a client is given up after this long. */
-const QUIET_MS = 2000;
-
-/** Until then, a client with fleet sharing is asked there this often. */
+/** Until it is given up, a client with fleet sharing is asked at its old address this often. */
 const ASK_MS = 500;
 
 /** Whether the fleet data that the server sends to a client does not arrive. */
@@ -343,15 +342,19 @@ export function noteCopyFrom(ctx: ServerContext, run: ClientRun, place: Place): 
 }
 
 function noteVisit(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
-  run.visit = { address, port, since: performance.now() };
+  // Its packets can come from more than one, while nothing comes from the old address.
+  run.visit = { since: performance.now(), ...run.visit, address, port };
   askWhetherThere(ctx, run);
 }
 
-/** A client with fleet sharing answers this with a FLEET_ACK, also if it has no data to send. */
+/**
+ * A client with fleet sharing answers this with a FLEET_ACK, also if it has no data to
+ * send. Where it has not confirmed its address, somebody else can be.
+ */
 function askWhetherThere(ctx: ServerContext, { key, visit }: ClientRun): void {
   const session = ctx.clientSessions.get(key);
   const now = performance.now();
-  if (!visit || !session?.fleet || now < (visit.askAt ?? 0)) return;
+  if (!visit || !session?.fleet?.confirmed || now < (visit.askAt ?? 0)) return;
   visit.askAt = now + ASK_MS;
   sendHelloAck(ctx, session, true, session.fleet.nonce).catch((err: unknown) => {
     ctx.app.debug(`[fleet] ${key} not asked: ${err instanceof Error ? err.message : String(err)}`);
@@ -360,20 +363,18 @@ function askWhetherThere(ctx: ServerContext, { key, visit }: ClientRun): void {
 
 /** Go on at the new address of each client that is no more at the old one. */
 export function followClients(ctx: ServerContext): void {
-  const before = performance.now() - QUIET_MS;
   for (const run of ctx.runs.values()) {
-    if (run.visit && run.visit.since <= before) move(ctx, run, run.visit);
-    askWhetherThere(ctx, run);
+    if (hasLeft(run)) move(ctx, run, run.visit!);
+    else askWhetherThere(ctx, run);
   }
 }
 
+/** Until there is room for its session, a client stays at the old address. */
 function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
-  ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
   const session = ctx.clientSessions.get(run.key);
-  if (session) {
-    moveSession(ctx, session, { address, port });
-    // Somebody else can have sent a packet of the client from there.
-    if (session.fleet) confirmAnew(session.fleet);
-  }
+  if (session && !moveSession(ctx, session, { address, port })) return;
+  // Somebody else can have sent a packet of the client from there.
+  if (session?.fleet) confirmAnew(session, run);
+  ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
   Object.assign(run, { address, port, visit: undefined });
 }

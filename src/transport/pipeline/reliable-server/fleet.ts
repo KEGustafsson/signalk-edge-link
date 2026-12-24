@@ -38,7 +38,7 @@ import {
   type ResolvedFleetConfig
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
-import type { ServerContext, ClientSession } from "./context";
+import type { ServerContext, ClientSession, Place } from "./context";
 import { bindBuilderEpochForPeer, isReplaced, isSamePlace } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
@@ -119,11 +119,13 @@ export interface FleetSessionState {
    */
   confirmFrom: number | null;
   /**
-   * The first FLEET_DATA that was sent since the client reported one, and when that was
-   * (performance.now()). If it does not report this one, it is elsewhere by now (runs.ts).
+   * The first new FLEET_DATA that was sent since the client reported one, and when that was
+   * (performance.now()). If it reports none from there on, it is elsewhere by now (runs.ts).
    */
   awaiting?: { sequence: number; since: number };
-  /** When the last new FLEET_DATA went out while unconfirmed (0 = none yet). */
+  /** The address that the client has left, if it had confirmed it. */
+  confirmedAt?: Place;
+  /** When the last new FLEET_DATA went out while unconfirmed (0 = none since it confirmed). */
   unconfirmedSentAt: number;
   /** Highest sequence counted as lost on this stream, by NAK or timeout. */
   highestLost: number | null;

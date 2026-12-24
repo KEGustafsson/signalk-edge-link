@@ -25,8 +25,8 @@ import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
-import { isConfirmationDue, unconfirmedHeld } from "./fleet-confirm";
-import { awaitReport, retransmitStale, sendFleetPacket } from "./fleet-recovery";
+import { awaitReport, isConfirmationDue, unconfirmedHeld } from "./fleet-confirm";
+import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
   memberSession,

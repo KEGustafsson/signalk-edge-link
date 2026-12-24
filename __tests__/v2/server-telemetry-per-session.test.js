@@ -301,6 +301,23 @@ describe("when another client gets the address", () => {
     expect(sent.filter((sentPacket) => sentPacket[3] === PacketType.NAK)).toEqual([]);
   });
 
+  test("a boat that restarts takes over the readings, also when its clock was set back", async () => {
+    const vessel = encodeSenderIdentity("vessels.urn:mrn:imo:mmsi:230000011", "Aurora", SECRET_KEY);
+    const date = jest.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    await hello("alpha", 1, { vessel });
+    await pipeline.receivePacket(telemetryPacket({ rtt: 42, jitter: 7 }), SECRET_KEY, rinfo);
+    date.mockReturnValue(1_800_000_000_000 - 3_600_000);
+    client = new PacketBuilder({
+      protocolVersion: 3,
+      secretKey: SECRET_KEY,
+      initialSequence: 9000
+    });
+    await hello("alpha", 2, { vessel });
+    await pipeline.receivePacket(telemetryPacket({ rtt: 900 }), SECRET_KEY, rinfo);
+    expect(metrics.remoteNetworkQuality).toEqual({ rtt: 900, lastUpdate: expect.any(Number) });
+    date.mockRestore();
+  });
+
   test("a recorded packet of somebody else does not take the readings of the client", async () => {
     await hello("alpha", 1);
     await pipeline.receivePacket(telemetryPacket({ rtt: 42 }), SECRET_KEY, rinfo);
