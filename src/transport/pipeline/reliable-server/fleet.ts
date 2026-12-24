@@ -534,17 +534,22 @@ export function queueJoinSnapshots(
   ensureFleetMetrics(ctx.metrics).snapshotsSent++;
 }
 
-/** §15.7 origin authority: true when an uplink delta must be dropped. */
+/**
+ * §15.7 origin authority: true when an uplink delta must be dropped.
+ *
+ * @param from - where the packet came from, unless it was new DATA: its run knows that
+ */
 export function fleetOriginRejected(
   { fleet, runs, metrics }: ServerContext,
   { context }: Delta,
-  sender: Pick<ClientRun, "key"> | null
+  sender: Pick<ClientRun, "key"> | null,
+  from?: Place
 ): boolean {
   if (!fleet || !sender || typeof context !== "string") return false;
   // The run, because the session of the owner can just have made room for the sender's.
   const owner = runs.get(fleet.members.get(context) ?? "");
   const run = runs.get(sender.key);
-  if (!owner || !run || run === owner || goesOnFor(owner, run, context)) return false;
+  if (!owner || !run || run === owner || goesOnFor(owner, run, context, from)) return false;
   ensureFleetMetrics(metrics).originDrops++;
   return true;
 }

@@ -342,11 +342,17 @@ export function mayAnswer({ runs }: ServerContext, { key }: Pick<ClientRun, "key
 
 /**
  * Whether a run goes on for the one that owns a vessel, because the client has restarted: the
- * fleet has accepted it for the vessel, or its packets come from where the last ones of the
+ * fleet has accepted it for the vessel, or its packet comes from where the last new one of the
  * owner came from. Not if it says that it is on another vessel, or its HELLO is the older one.
  */
-export function goesOnFor(owner: ClientRun, run: ClientRun, context: string): boolean {
-  const { from = run, identity, lastHello, vessel = identity?.sender?.vessel?.context } = run;
+export function goesOnFor(
+  owner: ClientRun,
+  run: ClientRun,
+  context: string,
+  from: Place = run.from ?? run
+): boolean {
+  const { identity, lastHello } = run;
+  const vessel = identity?.sender?.vessel?.context ?? run.vessel;
   if (vessel && vessel !== context) return false;
   if (lastHello && owner.lastHello && !helloNewer(lastHello, owner.lastHello)) return false;
   return run.vessel === context || isSamePlace(from, owner.from ?? owner);

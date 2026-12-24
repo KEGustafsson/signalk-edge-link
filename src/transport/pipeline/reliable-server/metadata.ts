@@ -378,13 +378,14 @@ function readEntries(
 function refuseForeign(
   ctx: ServerContext,
   byContext: Map<string, MetaItem[]>,
-  run: ClientRun
+  run: ClientRun,
+  from?: Place
 ): boolean {
   // Same origin rule as DATA (§15.7): a member's metadata enters the hub
   // only from that member, so a stale copy another client re-sends (e.g.
   // in its periodic snapshot) cannot overwrite it.
   const foreign = [...byContext.keys()].filter((context) =>
-    fleetOriginRejected(ctx, { context, updates: [] } as Delta, run)
+    fleetOriginRejected(ctx, { context, updates: [] } as Delta, run, from)
   );
   foreign.forEach((context) => byContext.delete(context));
   return foreign.length > 0;
@@ -498,7 +499,7 @@ export function handleMetadataPacket(
     }
     const run = verified ?? (rinfo && (runsAt(ctx, rinfo)[0] ?? unnamedRunAt(ctx, rinfo)));
     // Before it starts a session, because that can end the one of a vessel's owner.
-    if (run && refuseForeign(ctx, byContext, run)) {
+    if (run && refuseForeign(ctx, byContext, run, rinfo)) {
       // A copy from elsewhere can be faster than the packet of the vessel's own session.
       ctx.recent.metadata.forget(parsed.payload);
       if (byContext.size === 0) return;

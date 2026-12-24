@@ -47,8 +47,8 @@ export function noteArrival(ctx: ServerContext, session: ClientSession, arrived:
 }
 
 /**
- * The client of a session has come from another address. It has to confirm the new one,
- * unless that is where it did so last.
+ * The client of a session has come from another address. It has to confirm the new one. Where
+ * it did so last, it is asked at once.
  */
 export function confirmAnew(session: ClientSession, { address, port }: Place): void {
   const fleetSession = session.fleet!;
@@ -56,8 +56,8 @@ export function confirmAnew(session: ClientSession, { address, port }: Place): v
   if (fleetSession.confirmed) fleetSession.confirmedAt = { address, port };
   const { confirmedAt } = fleetSession;
   fleetSession.awaiting = undefined;
-  fleetSession.confirmed = !!confirmedAt && isSamePlace(confirmedAt, session);
-  if (fleetSession.confirmed) return;
+  fleetSession.confirmed = false;
+  if (confirmedAt && isSamePlace(confirmedAt, session)) fleetSession.unconfirmedSentAt = 0;
   // A stream starts at 0, so without a FLEET_ACK its client waits for that.
   if (serialDistance(sack?.base ?? 0xffffffff, nextSeq) > REPORTED_AHEAD) {
     // It could miss so many that it cannot report the next one. One much further ahead is

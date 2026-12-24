@@ -529,10 +529,11 @@ describe("fleet return routability", () => {
       now += 1000;
       return sent();
     };
-    const nak = (...sequences) => {
+    const nakFrom = (place, ...sequences) => {
       const packet = ctx.packetBuilder.buildFleetNakPacket(session.fleet.stream, sequences);
-      return handleFleetNak(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), to);
+      return handleFleetNak(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), place);
     };
+    const nak = (...sequences) => nakFrom(to, ...sequences);
     /** As clients before 4.5.0 do: without the packets after it. */
     const ack = (sequence, from = to) => {
       const packet = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, sequence);
@@ -678,16 +679,22 @@ describe("fleet return routability", () => {
       expect([...new Set(each)]).toEqual([4, 5, 6]);
     });
 
-    test("goes on at once when the client is back where it was", async () => {
+    test("waits also when the client is back where it was, but it is asked at once", async () => {
+      const last = { address: "10.0.0.1", port: 1 };
       await move();
-      expect(await tick()).toEqual([4]);
-      // However many it can be missing.
-      session.fleet.nextSeq = 50;
-      await move({ address: "10.0.0.1", port: 1 });
-      expect(await tick(1)).toEqual([0, 1, 2, 3, 50]);
+      expect(await tick(1)).toEqual([4]);
+      // Somebody else can be there by now.
+      await move(last);
+      expect(await tick(1)).toEqual([5]);
+      expect(await decodeAll([session.fleet.retransmitQueue.get(5).packet])).toEqual([]);
       // Away again, it has not confirmed anything since the last packet that asked it to.
       await move({ ...to, port: 3 });
       expect(await tick(1)).toEqual([]);
+      await move(last);
+      expect(await tick(1)).toEqual([6]);
+      await nakFrom(last, 0, 1, 2, 3, 4, 5);
+      expect(sent()).toEqual([0, 1, 2, 3, 4, 5]);
+      expect(await tick()).toEqual([7]);
     });
 
     test("is not all that a client gets that is heard elsewhere: it is asked with a new one", async () => {
@@ -952,7 +959,19 @@ test.each([
   ["it is on another vessel", { lastHello: NEWER, ...on("vessels.you") }, THERE, true],
   ["the fleet has it for the vessel", { lastHello: NEWER, vessel: "vessels.me" }, HERE, false],
   ["the fleet had it before", { lastHello: OLDER, vessel: "vessels.me" }, THERE, true],
-  ["the fleet has it for another one", { lastHello: NEWER, vessel: "vessels.you" }, THERE, true]
+  ["the fleet has it for another one", { lastHello: NEWER, vessel: "vessels.you" }, THERE, true],
+  [
+    "the fleet had it for the vessel, and it is on another one now",
+    { lastHello: NEWER, vessel: "vessels.me", ...on("vessels.you") },
+    THERE,
+    true
+  ],
+  [
+    "the fleet had it for another one, and it is on the vessel now",
+    { lastHello: NEWER, vessel: "vessels.you", ...on("vessels.me") },
+    THERE,
+    false
+  ]
 ])("what a client sends for the vessel of a member: %s", (_, sender, from, isRejected) => {
   const { ctx, session } = makeServer({});
   Object.assign(ctx.runs.get(session.key), { from: THERE, lastHello: { epoch: 2, ts: 2000 } });
@@ -966,6 +985,25 @@ test.each([
   expect(reject()).toBe(isRejected);
   expect(ctx.metrics.fleet.originDrops).toBe(isRejected ? 2 : 0);
 });
+
+test.each([
+  ["from there", THERE, 1],
+  ["from elsewhere, also if its last DATA came from there", HERE, 0]
+])(
+  "metadata for the vessel of a member that sends from there counts %s",
+  async (_, from, count) => {
+    const { ctx, session } = makeServer();
+    ctx.app.handleMessage = jest.fn();
+    Object.assign(ctx.runs.get(session.key), { ...THERE, from: THERE, epoch: 1 });
+    const run = unnamedRunAt(ctx, from);
+    sessionOf(ctx, run);
+    noteHeardFrom(ctx, run, THERE, 0);
+    expect(runsAt(ctx, from)[0]).toBe(run);
+    await receivePacket(ctx, metadataPacket(ctx, ["vessels.me"]), secretKey, from);
+    expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
+    expect(ctx.metrics.fleet.originDrops).toBe(1 - count);
+  }
+);
 
 describe("a client that is heard at the address of a session", () => {
   const place = { address: "10.0.0.1", port: 1 };
