@@ -400,9 +400,9 @@ A request that cannot be sent, or that another client could get instead (see
 [HELLO](#hello-packet)), is tried again with the client's next DATA or HELLO, also
 if that starts another session, and with its next HEARTBEAT if it still has one.
 It is lost if the server forgets the client's run meanwhile: it remembers 256
-runs. A client that has not said HELLO since the server was started is not asked
-if it says one from another address. If another such client says one at its
-address and port first, that one is asked instead.
+runs. A client that the server does not know yet, after a restart of the server or a
+long outage, is not asked if it says HELLO from another address. If another client
+says one at its address and port first, that one is asked instead.
 
 On receipt the client clears its value-dedup and `pathThrottle` baselines and
 sends every structured `source` again on its next update, even when the

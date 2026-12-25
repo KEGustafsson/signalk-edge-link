@@ -479,11 +479,11 @@ test.each([
 });
 
 test.each([
-  ["is sent with its next packet", {}, [0, 1, 1]],
+  ["is sent once, with its next packet", {}, [0, 1, 1, 1]],
   [
     "is not sent again if the HELLO has brought another one",
     { requestFullStatusOnRestart: true },
-    [1, 1, 1]
+    [1, 1, 1, 1]
   ]
 ])("one for an unknown client that fails after its HELLO %s", async (_, options, expected) => {
   const ctx = makeCtx(makeApp());
@@ -506,6 +506,8 @@ test.each([
   await expect(request).rejects.toThrow("unreachable");
   await receive(await dataPacket(1001, 2));
   await receive(await dataPacket(1002, 3));
+  await sleep(2);
+  await receive(helloPacket(1003, { epoch: 1000 }));
   expect(counts).toEqual(expected);
 });
 
@@ -657,6 +659,7 @@ describe("a client that says hello where an unknown one is", () => {
     await end(1 - failing, null);
     expect(await requestsAfter(await dataPacket(OWN + 1, 2))).toContain(next.port);
     expect(await requestsAfter(await dataPacket(OWN + 2, 3))).toEqual([]);
+    expect(await requestsAfter(helloIn(OWN + 3, OWN + 3, 1000))).toEqual([]);
   });
 
   test("does not keep the requests that were sent", async () => {
@@ -668,26 +671,58 @@ describe("a client that says hello where an unknown one is", () => {
   });
 
   test.each([
+    ["with its HELLO, if it has failed before", true],
+    ["with its next packet, if it fails after its HELLO", false]
+  ])("is asked for what it sent long ago as the unknown one %s", async (_, isBefore) => {
+    const end = await askBoth(OWN);
+    await end(0, null);
+    // The packets since then got lost.
+    const sequence = OWN + 2000;
+    const requests = [];
+    if (isBefore) {
+      await end(1, refused);
+    }
+    requests.push(await requestsAfter(helloIn(sequence, sequence, 1000)));
+    if (!isBefore) {
+      await end(1, refused);
+      requests.push(await requestsAfter(await dataPacket(sequence, 2)));
+    }
+    expect(requests.at(-1)).toEqual([next.port]);
+    expect(requests.flat()).toHaveLength(1);
+  });
+
+  test.each([
     ["before it says hello", true],
     ["after it has said hello", false]
-  ])("is not asked for another one: that one is, also if it fails %s", async (_, isBefore) => {
+  ])("does not take the request from another one, if that fails %s", async (_, isBefore) => {
     const end = await askBoth(OTHER);
     await end(0, null);
     // The client may have restarted, and this HELLO is late. Its DATA from elsewhere is its own.
     const elsewhere = { address: "10.0.0.8", port: 6003 };
     await receivePacket(ctx, await dataPacket(OWN, 2), SECRET, elsewhere);
     await requestsAfter(hello());
-    const requests = [];
     if (isBefore) {
       await end(1, refused);
-      requests.push(await requestsAfter(await dataPacket(OWN + 1, 3)));
     }
-    requests.push(await requestsAfter(helloIn(OWN + 1, OTHER + 1, 2000)));
+    const requests = [await requestsAfter(helloIn(OWN + 1, OTHER + 1, 2000))];
     if (!isBefore) {
       await end(1, refused);
       requests.push(await requestsAfter(await dataPacket(OTHER + 1, 3)));
     }
-    expect(requests).toEqual([[], [next.port]]);
+    expect(requests.at(-1)).toEqual([next.port]);
+    expect(requests.flat()).toHaveLength(1);
+  });
+
+  test("is asked twice at most for an unknown one that does not come back", async () => {
+    const end = await askBoth(OTHER);
+    await end(0, null);
+    const requests = await requestsAfter(hello());
+    await end(1, refused);
+    for (let i = 1; i <= 3; i++) {
+      requests.push(...(await requestsAfter(await dataPacket(OWN + i, i))));
+      requests.push(...(await requestsAfter(helloIn(OWN + i, OWN + 1 + i, 1000))));
+    }
+    expect(requests).toEqual([next.port, next.port]);
   });
 });
 

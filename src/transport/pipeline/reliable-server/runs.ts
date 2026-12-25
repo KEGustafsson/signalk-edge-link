@@ -375,13 +375,19 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   markHeard(ctx, run, place);
   run.greeted = run.heard;
   if (taken.length > 0) goOnInSession(ctx, run, sequence);
-  // The unknown client that was here goes on in this run. One elsewhere can be another one, and
-  // so can one here, if the server knows this client and has nothing new from it there.
-  if (unknown && (!known || taken.includes(unknown))) {
-    const requests = [...run.statusRequests, ...unknown.statusRequests];
-    run.statusRequests = requests.filter(({ state }) => state !== "sent");
-    // Another unknown client can use its run next.
-    unknown.statusRequests = [];
+  // The unknown client that was here goes on in this run. One elsewhere can be another one.
+  if (unknown) {
+    const requests = unknown.statusRequests;
+    run.statusRequests = [...run.statusRequests, ...requests].filter(
+      ({ state }) => state !== "sent"
+    );
+    // Another unknown client can use its run next. If the server knows this client, and has
+    // nothing new from it there, the unknown one can be another one that has yet to say hello.
+    // So a request that is being sent is for both.
+    const canBeAnother = known && !taken.includes(unknown);
+    unknown.statusRequests = canBeAnother
+      ? requests.filter(({ state }) => state === "sending")
+      : [];
   }
   return run;
 }
