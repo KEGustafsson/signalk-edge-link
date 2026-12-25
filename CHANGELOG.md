@@ -72,9 +72,12 @@ All notable changes to signalk-edge-link are documented here.
   client an address that another one had used before. The server now keeps that
   record for each client, wherever its packets come from (what recorded packets
   can still do: `docs/security.md`). It also keeps an ACK back while another client
-  can be at the address, as far as it knows. Clients before 4.5.0 could take that of
-  another one for their own, and dropped packets that had not arrived. Servers from
-  3.0.0 to 4.5.0 are affected. Clients need no update.
+  can be at the address, as far as it knows, and does not repeat one for longer than
+  15 seconds after it last heard the client. Clients before 4.5.0 could take the ACK
+  of another client for their own, and dropped packets that had not arrived. Servers from
+  3.0.0 to 4.5.0 are affected. Clients need no update. One before 4.5.0 that uses
+  `forceDrainAfterAckIdle` needs a `forceDrainAfterMs` longer than its
+  `heartbeatInterval`, as with the defaults.
 
 ## [4.5.0] - 2026-12-09
 

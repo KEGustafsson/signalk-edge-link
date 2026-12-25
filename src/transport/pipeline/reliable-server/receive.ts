@@ -36,7 +36,7 @@ import {
   resetMetadataOrder,
   restartFarWindow
 } from "./hello-resync";
-import { likelyRuns, noteHeartbeat, runOfHeartbeat, runOfHello } from "./runs";
+import { likelyRuns, noteSign, runOfHeartbeat, runOfHello } from "./runs";
 import { releaseSlotAt } from "./telemetry";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 
@@ -326,9 +326,9 @@ async function dispatchByType(
       ctx.app.debug("v2 heartbeat received");
       const run = verified ?? (rinfo && runOfHeartbeat(ctx, rinfo, parsed.sequence));
       const session = run && ctx.clientSessions.get(run.key);
-      if (run && rinfo) noteHeartbeat(ctx, run, rinfo);
+      if (run && rinfo) noteSign(ctx, run, rinfo);
       noteHeard(ctx, session);
-      if (session) requestStatusIfDue(ctx, session, secretKey);
+      if (session) requestStatusIfDue(ctx, session, secretKey, rinfo);
       return;
     }
     case PacketType.HELLO:

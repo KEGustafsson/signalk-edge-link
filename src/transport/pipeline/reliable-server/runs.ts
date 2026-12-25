@@ -156,9 +156,11 @@ export function runOfHeartbeat(
   return nearest(there, (run) => fromRun(run, sequence), reachOf);
 }
 
-/** A HEARTBEAT shows that a client is still where it was heard last, if it comes from there. */
-export function noteHeartbeat(ctx: ServerContext, run: ClientRun, place: Place): void {
-  if (isSamePlace(run.from, place)) run.seenAt = nextMoment(ctx);
+/** A packet shows that a client is still where it was heard last, or at its address. */
+export function noteSign(ctx: ServerContext, run: ClientRun, place: Place): void {
+  const now = nextMoment(ctx);
+  if (isSamePlace(run.from, place)) run.seenAt = now;
+  if (isSamePlace(run, place)) run.addressSeenAt = now;
 }
 
 const MAX_KNOWN_PLACES = 2 * MAX_CLIENT_RUNS;
@@ -193,9 +195,9 @@ function nextMoment({ mut }: ServerContext): number {
 
 /** A new packet of a run has arrived. */
 function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
-  run.heard = nextMoment(ctx);
-  run.seenAt = run.heard;
   run.from = { address, port };
+  noteSign(ctx, run, run.from);
+  run.heard = run.seenAt;
   // Also after another client at that IP address has said hello.
   if (isOpen(ctx, run.from)) remember(ctx, peerKeyOf(run.from));
 }
@@ -247,6 +249,8 @@ function addRun(
     heard: 0,
     greeted: 0,
     seenAt: 0,
+    addressSeenAt: 0,
+    isStatusKeptBack: false,
     envelopes: {
       metadata: { last: null, chunks: new Map() },
       sources: { last: null, chunks: new Map() }
@@ -301,7 +305,7 @@ interface Hello {
  * What has arrived without a name where the client goes on: after a restart of the server, or
  * from an address that it had not said hello from.
  *
- * @returns whether there was something new
+ * @returns the runs in which there was something new
  */
 function takeOverUnnamed(
   ctx: ServerContext,
@@ -309,21 +313,21 @@ function takeOverUnnamed(
   { order, sequence }: Hello,
   received: ReceivedSequences,
   resent: number
-): boolean {
+): ClientRun[] {
   // Old clients all start at 0. And without authenticated headers, anybody can use the
   // sequences that this one goes on with.
   const isAnywhere = ctx.authenticatedHeaders && order.epoch > 0;
-  let hasNew = false;
+  const taken: ClientRun[] = [];
   for (const other of [...ctx.runs.values()].filter(isUnnamed)) {
     const isThere = isSamePlace(other, place);
     if (!isThere && !isAnywhere) continue;
     // What was sent after the HELLO can have overtaken it.
     const count = resent + (other.received.hasClosedGaps ? 0 : WINDOW);
-    hasNew = received.takeOver(other.received, sequence - resent, count) || hasNew;
+    if (received.takeOver(other.received, sequence - resent, count)) taken.push(other);
     // Elsewhere, it can be of another client, which still waits for its answers.
     if (isThere) removeSession(ctx, other.key);
   }
-  return hasNew;
+  return taken;
 }
 
 /** Let the session of a run go on with what has arrived elsewhere, and ask for what is missing. */
@@ -354,7 +358,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   const received = known?.received ?? new ReceivedSequences();
   // Else some of the client's next ones could seem to have arrived.
   if (received.hasClosedGaps) received.forgetFrom(sequence);
-  const hasMore = takeOverUnnamed(ctx, place, hello, received, resent);
+  const taken = takeOverUnnamed(ctx, place, hello, received, resent);
   const run = known ?? addRun(ctx, place, received);
   if (!known) {
     run.epoch = order.epoch;
@@ -365,10 +369,15 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   run.resent = resent;
   run.lastHello = order;
   remember(ctx, place.address, peerKeyOf(place));
+  move(ctx, run, place);
   markHeard(ctx, run, place);
   run.greeted = run.heard;
-  move(ctx, run, place);
-  if (hasMore) goOnInSession(ctx, run, sequence);
+  if (taken.length > 0) goOnInSession(ctx, run, sequence);
+  for (const other of taken) {
+    run.isStatusKeptBack ||= other.isStatusKeptBack;
+    // Another unknown client can use this one next.
+    other.isStatusKeptBack = false;
+  }
   return run;
 }
 

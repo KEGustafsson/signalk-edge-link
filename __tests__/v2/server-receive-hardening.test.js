@@ -384,6 +384,23 @@ test("a request for the full state that could not be sent is sent at the next HE
   expect(sending.map((data) => data[3])).toEqual([PacketType.FULL_STATUS_REQUEST]);
 });
 
+test("one that could only be sent to the last address of the client is sent again", async () => {
+  const ctx = makeCtx(makeApp());
+  const next = { address: "10.0.0.7", port: 6002 };
+  await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, next);
+  const { send } = ctx.state.socketUdp;
+  ctx.state.socketUdp.send = (data, port, address, done) =>
+    address === next.address ? done(new Error("unreachable")) : send(data, port, address, done);
+  const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+  await expect(request).rejects.toThrow("unreachable");
+  ctx.state.socketUdp.send = send;
+  ctx.sent.length = 0;
+  await receivePacket(ctx, await dataPacket(1001, 1), SECRET, next);
+  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+  expect(requests.map(({ port }) => port)).toContain(next.port);
+});
+
 describe("F15/F16: clients behind one address", () => {
   test("refused DATA does not evict a session at the per-address cap", async () => {
     const ctx = makeCtx(makeApp());

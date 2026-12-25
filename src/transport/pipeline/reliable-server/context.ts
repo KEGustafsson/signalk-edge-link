@@ -89,9 +89,6 @@ export interface ClientSession {
    *  cap outbound requests at exactly one per session lifetime. Reset on
    *  sender-restart detection so a restarted client gets re-primed. */
   statusRequested: boolean;
-  /** The same for the last FULL_STATUS_REQUEST, also if the socket refused it. It is tried
-   *  again whenever the client is heard. */
-  isStatusKeptBack: boolean;
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */
   valueDedupState: ValueDedupState | null;
@@ -171,8 +168,15 @@ export interface ClientRun extends Place {
   heard: number;
   /** The same of its last HELLO; 0 before that. */
   greeted: number;
-  /** The same of the last sign that it is still at {@link from}, also a HEARTBEAT. */
+  /** The same of the last sign that it is still at {@link from}: also a HEARTBEAT, or DATA that
+   *  has arrived before. */
   seenAt: number;
+  /** The same for its address. */
+  addressSeenAt: number;
+  /** The last FULL_STATUS_REQUEST was not sent, because another client can be there
+   *  ({@link isAt}) or the socket refused it. It is tried again at the next DATA, HEARTBEAT or
+   *  HELLO, also if the client has another session by then. */
+  isStatusKeptBack: boolean;
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
   /** Kept apart, so source resends cannot make in-flight metadata chunks look stale. */
@@ -350,6 +354,15 @@ export function placesOf(ctx: ServerContext, session: ClientSession): Place[] {
 /** Longer than the longest heartbeatInterval: a client that is there has sent something. */
 export const SILENT_MS = 150_000;
 
+/** Hardly any network gives an address and port to somebody else this soon after a packet. */
+const LATELY_MS = 15_000;
+
+/** When the last sign of a client came from a place, as {@link ClientRun.seenAt}. */
+function lastSignAt(run: ClientRun, place: Place): number {
+  if (isSamePlace(run.from, place)) return run.seenAt;
+  return isSamePlace(run, place) ? run.addressSeenAt : -Infinity;
+}
+
 /** When the last HELLO of a run came from a place, as {@link ClientRun.heard}. Else 0. */
 const greetedAt = (run: ClientRun, place: Place): number =>
   isSamePlace(run, place) ? run.greeted : 0;
@@ -360,32 +373,31 @@ const greetedAt = (run: ClientRun, place: Place): number =>
  * its own, and drop what has not arrived: before 4.5 it does so with any that is ahead of
  * what it has sent. And it could pass on a FULL_STATUS_REQUEST to all of its own clients.
  *
- * Another one can be there if it was heard there after the last new packet of this client. Or
- * if its HELLO is the later one, by its arrival or its time, or this client has not said any
- * there: then what comes from this client can be late or recorded.
+ * This client must have been heard there lately. Later, another one can have come unnoticed.
+ *
+ * Another one can be there if its last sign from there came after the last new packet of this
+ * client. Or if it was heard there last, and its HELLO is the later one, by its arrival or its
+ * time, or this client has not said any there: then what comes from this client can be late or
+ * recorded.
  */
 export function isAt(ctx: ServerContext, session: ClientSession, place: Place): boolean {
   const own = ctx.runs.get(session.key);
   if (!own) return true;
-  const isHere = isSamePlace(own.from, place);
+  const now = performance.now();
+  if (lastSignAt(own, place) < now - LATELY_MS) return false;
   const greeted = greetedAt(own, place);
-  const since = isHere ? own.heard : greeted;
-  const isSilent = ({ seenAt }: ClientRun) => seenAt < performance.now() - SILENT_MS;
-  // Its silence shows that another one is gone, but only while this one is heard here.
-  const isGone = (other: ClientRun) => isSilent(other) && isHere && !isSilent(own);
-  // One that has said hello since can still be there if a copy of its DATA came from elsewhere.
-  const others = [...ctx.runs.values()].filter(
-    (other) =>
-      other !== own &&
-      (isSamePlace(other.from, place) || greetedAt(other, place) > since) &&
-      !isGone(other)
-  );
-  const isThere = (other: ClientRun) =>
-    other.seenAt > since ||
+  const since = isSamePlace(own.from, place) ? own.heard : greeted;
+  const needsHello = (other: ClientRun) =>
     greetedAt(other, place) > greeted ||
     (greetedAt(other, place) > 0 && saidHelloLater(other, own)) ||
     (!greeted && !!other.lastHello);
-  return (isSamePlace(session, place) || isOpen(ctx, place)) && !others.some(isThere);
+  const isThere = (other: ClientRun) => {
+    const sign = lastSignAt(other, place);
+    if (other === own || sign < now - SILENT_MS) return false;
+    return sign > since || (isSamePlace(other.from, place) && needsHello(other));
+  };
+  const isAnswered = isSamePlace(session, place) || isOpen(ctx, place);
+  return isAnswered && ![...ctx.runs.values()].some(isThere);
 }
 
 /**

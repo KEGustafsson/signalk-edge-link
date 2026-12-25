@@ -153,7 +153,6 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
-    isStatusKeptBack: false,
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
     lastSourceRefRequestAt: 0,
@@ -350,11 +349,14 @@ export function buildSessionAck(
   });
 }
 
-/** Send the cumulative ACK of a session now, to where the last new packet of its client came from. */
+/**
+ * Send the cumulative ACK of a session now, to where the client has just been heard, or else
+ * to where its last new packet came from.
+ */
 export async function sendAck(
   ctx: ServerContext,
   session: ClientSession,
-  place: Place = ctx.runs.get(session.key)?.from ?? session
+  heardFrom?: Place
 ): Promise<void> {
   const { app, metrics } = ctx;
   const { key, sequenceTracker } = session;
@@ -363,6 +365,7 @@ export async function sendAck(
     return;
   }
   const ackSeq = (expectedSeq - 1) >>> 0;
+  const place = heardFrom ?? ctx.runs.get(key)?.from ?? session;
   session.isAckKeptBack = !isAt(ctx, session, place);
   session.lastAckSeq = ackSeq;
   session.lastAckSentAt = Date.now();
@@ -405,19 +408,25 @@ export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
 export async function sendFullStatusRequest(
   ctx: ServerContext,
   session: ClientSession,
-  secretKey: string
+  secretKey: string,
+  heardFrom?: Place
 ): Promise<void> {
-  const { from = session } = ctx.runs.get(session.key) ?? {};
-  const known = isSamePlace(from, session) ? [from] : [session, from];
-  const places = known.filter((place) => isAt(ctx, session, place));
-  session.isStatusKeptBack = places.length === 0;
-  if (session.isStatusKeptBack) return;
+  const run = ctx.runs.get(session.key);
+  if (!run) return;
+  const place = heardFrom ?? run.from;
+  run.isStatusKeptBack = !isAt(ctx, session, place);
+  if (run.isStatusKeptBack) return;
   bindBuilderEpochForPeer(ctx, session.key);
-  try {
-    await sendToEach(ctx, places, ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey }));
-  } catch (err: unknown) {
-    session.isStatusKeptBack = true;
-    throw err;
+  const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
+  // If a copy of its last DATA came from elsewhere, the client is still at its address.
+  const isAlsoThere = !isSamePlace(session, place) && isAt(ctx, session, session);
+  const send = async (to: Place) => {
+    await sendUDP(ctx, packet, to);
+  };
+  const [sent] = await Promise.allSettled([place, ...(isAlsoThere ? [session] : [])].map(send));
+  if (sent.status === "rejected") {
+    run.isStatusKeptBack = true;
+    throw sent.reason;
   }
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
 }
@@ -429,12 +438,13 @@ export async function sendFullStatusRequest(
 export function requestStatusIfDue(
   ctx: ServerContext,
   session: ClientSession,
-  secretKey: string
+  secretKey: string,
+  heardFrom?: Place
 ): void {
   const isFirst = !session.statusRequested && ctx.state.options?.requestFullStatusOnRestart;
-  if (!isFirst && !session.isStatusKeptBack) return;
+  if (!isFirst && !ctx.runs.get(session.key)?.isStatusKeptBack) return;
   session.statusRequested = true;
-  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+  sendFullStatusRequest(ctx, session, secretKey, heardFrom).catch((err: unknown) => {
     ctx.app.debug(
       `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
     );

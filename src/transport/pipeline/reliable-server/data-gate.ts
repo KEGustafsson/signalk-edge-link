@@ -13,7 +13,7 @@ import { ParsedPacket } from "../../../codec/packet-codec";
 import { requestStatusIfDue, sendAck } from "./sessions";
 import { isSamePlace, peerKeyOf, runsAt } from "./context";
 import type { ServerContext, ClientRun, Place } from "./context";
-import { labelOf, noteData, runOfData } from "./runs";
+import { labelOf, noteData, noteSign, runOfData } from "./runs";
 
 /**
  * The run that a copy is of. Its content tells, if nobody has changed its sequence. Without
@@ -47,13 +47,15 @@ function refuse(
   // duplicate (a retransmit crossing an ACK, still in the live session's seen-set) is
   // a duplicate, not a suspected replay. Only a sequence the session has no record of
   // counts against replayedPackets.
-  if (session?.sequenceTracker.receivedSeqs.has(sequence)) {
+  if (run && session?.sequenceTracker.receivedSeqs.has(sequence)) {
     app.debug(`v2 duplicate DATA rejected: seq=${sequence}`);
     metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
+    noteSign(ctx, run, place);
     // The client sends it again, so it has not got the ACK. If that comes from the address of
     // its last HELLO, it is there, even if somebody was faster with a copy from elsewhere.
-    void sendAck(ctx, session, isSamePlace(session, place) ? place : undefined);
-    requestStatusIfDue(ctx, session, ctx.state.options?.secretKey ?? "");
+    const heardFrom = isSamePlace(session, place) ? place : undefined;
+    void sendAck(ctx, session, heardFrom);
+    requestStatusIfDue(ctx, session, ctx.state.options?.secretKey ?? "", heardFrom);
     return;
   }
   app.debug(`v2 replayed DATA rejected from ${peerKeyOf(place)}: seq=${sequence}`);
