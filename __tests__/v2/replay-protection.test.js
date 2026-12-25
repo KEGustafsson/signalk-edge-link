@@ -659,6 +659,18 @@ describe("H3 anti-replay", () => {
         expect(sessionsOf(ctx).pop().epoch).toBe(1001);
       });
 
+      test("which a sixth client at an address takes from one that has left, also elsewhere", async () => {
+        for (let run = 1; run <= MAX_CLIENT_SESSIONS; run++) {
+          await start(run, run <= 5 ? at(run) : { address: `10.0.1.${run}`, port: 1 });
+        }
+        // It does not count as gone yet.
+        [...ctx.clientSessions.values()][49].lastPacketTime -= 10_000;
+        await start(101, at(101));
+        const epochs = sessionsOf(ctx).map(({ epoch }) => epoch);
+        const all = Array.from({ length: MAX_CLIENT_SESSIONS + 1 }, (_, i) => 1001 + i);
+        expect(epochs).toEqual(all.filter((epoch) => epoch !== 1050));
+      });
+
       test("which an address takes from itself if it has half of all", async () => {
         const last = [];
         for (let run = 1; run <= MAX_CLIENT_SESSIONS + 10; run++) {
