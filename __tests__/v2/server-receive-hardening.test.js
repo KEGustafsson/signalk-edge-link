@@ -401,6 +401,26 @@ test("one that could only be sent to the last address of the client is sent agai
   expect(requests.map(({ port }) => port)).toContain(next.port);
 });
 
+test.each([
+  ["the first", "not sent again, because the client has the second one", 0, []],
+  ["the second", "sent again", 1, [client.port]]
+])("of two that overlap, %s one cannot be sent: it is %s", async (_, __, refused, again) => {
+  const ctx = makeCtx(makeApp());
+  await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+  const { send } = ctx.state.socketUdp;
+  const answers = [];
+  ctx.state.socketUdp.send = (data, port, address, done) => answers.push(done);
+  const sending = [0, 1].map(() => sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET));
+  answers.forEach((done, i) => done(i === refused ? new Error("unreachable") : null));
+  const results = await Promise.allSettled(sending);
+  expect(results.map(({ status }) => status).indexOf("rejected")).toBe(refused);
+  ctx.state.socketUdp.send = send;
+  ctx.sent.length = 0;
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+  expect(requests.map(({ port }) => port)).toEqual(again);
+});
+
 describe("F15/F16: clients behind one address", () => {
   test("refused DATA does not evict a session at the per-address cap", async () => {
     const ctx = makeCtx(makeApp());

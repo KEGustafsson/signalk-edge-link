@@ -177,6 +177,8 @@ export interface ClientRun extends Place {
    *  ({@link isAt}) or the socket refused it. It is tried again at the next DATA, HEARTBEAT or
    *  HELLO, also if the client has another session by then. */
   isStatusKeptBack: boolean;
+  /** The number of that request: if one before it fails, it does not matter. */
+  lastStatusRequest: number;
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
   /** Kept apart, so source resends cannot make in-flight metadata chunks look stale. */

@@ -251,6 +251,7 @@ function addRun(
     seenAt: 0,
     addressSeenAt: 0,
     isStatusKeptBack: false,
+    lastStatusRequest: 0,
     envelopes: {
       metadata: { last: null, chunks: new Map() },
       sources: { last: null, chunks: new Map() }
