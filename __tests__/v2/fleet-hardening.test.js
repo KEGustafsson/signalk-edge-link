@@ -11,6 +11,7 @@ const {
   isReplaced
 } = require("../../src/transport/pipeline/reliable-server/context");
 const {
+  identify,
   noteData,
   runOfData,
   runOfHello
@@ -58,7 +59,11 @@ const secretKey = "12345678901234567890123456789012";
 const sessionAt = (ctx, place) => sessionOf(ctx, runOfData(ctx, place, 1));
 
 /** The run of a client that has said hello. */
-const greet = (ctx, place, order) => runOfHello(ctx, place, { order, sequence: 1, resync: false });
+const greet = (ctx, place, order, sender = null) => {
+  const run = runOfHello(ctx, place, { order, sequence: 1, resync: false });
+  identify(ctx, run, { clientId: null, sourceClientInstanceId: null, sender });
+  return run;
+};
 
 /** A server context with one accepted fleet session and a captured socket. */
 function makeServer(
@@ -649,96 +654,166 @@ test.each([
   ["the same vessel after a restart that set its clock back", "a", "a", 3000, 1000, true],
   ["an earlier run of the same vessel", "a", "a", 1000, 6000, false],
   ["one that does not say its vessel, and said hello later", null, null, 1000, 6000, true],
-  ["one that does not say its vessel, and said hello before", null, null, 3000, 4000, false],
-  // Its clock can be wrong. But a HELLO can be late as well, if nothing comes after it.
-  ["one that came after its last packet", "a", "b", 3000, 4000, true, { cameAt: 1.5 }],
-  ["one that came before its last packet", "a", "b", 3000, 4000, false, { cameAt: 0.5 }],
-  ["an earlier run of the same vessel that came", "a", "a", 1000, 6000, false, { cameAt: 1.5 }]
-])("the address of a session is taken: %s", (_, vessel, other, epoch, ts, isTaken, more = {}) => {
-  const run = (key, heard, context, lastHello) => ({
-    ...HERE,
-    from: HERE,
-    key,
-    heard,
-    greeted: heard,
-    cameAt: 0,
-    lastHello,
-    identity: { sender: { vessel: context && { context } } }
-  });
-  const known = run("known", 1, vessel, { epoch: 2000, ts: 5000 });
-  const runs = [known, { ...run("new", 2, other, { epoch, ts }), ...more }];
-  const ctx = { runs: new Map(runs.map((entry) => [entry.key, entry])) };
-  expect(isReplaced(ctx, known)).toBe(isTaken);
-  // Not once it is heard there again, but also if it is only heard elsewhere.
-  known.heard = 4;
-  expect(isReplaced(ctx, known)).toBe(false);
-  known.from = ELSEWHERE;
-  expect(isReplaced(ctx, known)).toBe(isTaken);
+  ["one that does not say its vessel, and said hello before", null, null, 3000, 4000, false]
+])("the address of a session is taken: %s", (_, vessel, other, epoch, ts, isTaken) => {
+  const { ctx } = makeServer({});
+  const senderOn = (context) => ({ name: "shore", vessel: context && { context } });
+  const run = greet(ctx, HERE, { epoch: 2000, ts: 5000 }, senderOn(vessel));
+  const session = sessionOf(ctx, run);
+  const next = greet(ctx, HERE, { epoch, ts }, senderOn(other));
+  expect(isReplaced(ctx, session)).toBe(isTaken);
+  // It stays so until something new comes from there, also if the next one leaves.
+  noteData(ctx, run, 1, ELSEWHERE);
+  greet(ctx, ELSEWHERE, { epoch, ts: ts + 1 }, senderOn(other));
+  expect(isReplaced(ctx, session)).toBe(isTaken);
+  noteData(ctx, run, 2, HERE);
+  noteData(ctx, next, 1, HERE);
+  expect(isReplaced(ctx, session)).toBe(false);
 });
 
-describe("a client with a wrong clock gets the address of another one", () => {
-  const start = (before, silence) => {
-    const { ctx } = makeServer({});
-    const run = greet(ctx, before, { epoch: 2, ts: 2000 });
-    const session = sessionOf(ctx, greet(ctx, HERE, { epoch: 3, ts: 9000 }));
-    session.lastPacketTime -= silence;
-    return { ctx, run, session };
+test("no HELLO_ACK goes to a client that is replaced while the fleet data of another one is sent", async () => {
+  const { ctx } = makeServer({ scope: "all" });
+  const session = sessionOf(ctx, greet(ctx, HERE, { epoch: 1, ts: 1000 }));
+  session.fleet = createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" });
+  const update = { $source: "s", timestamp: "t", values: [{ path: "a", value: 1 }] };
+  onFleetDelta(ctx, { context: "vessels.us", updates: [update] });
+  session.fleet.lastSentAt = 0;
+  const ports = [];
+  ctx.state.socketUdp.send = (_packet, port, _address, done) => {
+    ports.push(port);
+    greet(ctx, HERE, { epoch: 2, ts: 2000 });
+    done(null);
   };
-  const helloFrom = (ctx, place) => greet(ctx, place, { epoch: 2, ts: 3000 });
+  await fleetTick(ctx);
+  expect(ports).toEqual([1]);
+});
+
+describe("two clients at one address", () => {
+  const start = () => {
+    const { ctx } = makeServer({});
+    const [first, second] = [1, 2].map((epoch) => greet(ctx, HERE, { epoch, ts: epoch * 1000 }));
+    const replaced = () => [first, second].map((run) => isReplaced(ctx, sessionOf(ctx, run)));
+    expect(replaced()).toEqual([true, false]);
+    return { ctx, first, second, replaced };
+  };
+
+  test("are both there if the one that was replaced goes on, also when the other one greets again", () => {
+    const { ctx, first, replaced } = start();
+    noteData(ctx, first, 1, HERE);
+    greet(ctx, HERE, { epoch: 2, ts: 3000 });
+    expect(replaced()).toEqual([false, false]);
+  });
+
+  test("the one that was replaced takes it back with its next HELLO", () => {
+    const { ctx, replaced } = start();
+    greet(ctx, HERE, { epoch: 1, ts: 3000 });
+    expect(replaced()).toEqual([false, true]);
+  });
 
   test.each([
-    ["elsewhere", ELSEWHERE],
-    ["at that address before", HERE]
-  ])("with its first data after the HELLO, not with a late HELLO if it was %s", (_, before) => {
-    const { ctx, run, session } = start(before, 16_000);
-    noteData(ctx, run, 1, ELSEWHERE);
-    expect(helloFrom(ctx, HERE)).toBe(run);
+    ["DATA", (ctx, run, i) => noteData(ctx, run, i, HERE)],
+    ["HELLO", (ctx, _run, i) => greet(ctx, HERE, { epoch: 2, ts: 3000 + i })]
+  ])("one from which only heartbeats come for 10 minutes has left at the next %s", (_, send) => {
+    const { ctx, first, second, replaced } = start();
+    // It is back, but that can have been a recorded packet.
+    noteData(ctx, first, 1, HERE);
+    first.heard = performance.now() - 599_000;
+    send(ctx, second, 1);
+    expect(replaced()).toEqual([false, false]);
+    first.heard = performance.now() - 601_000;
+    send(ctx, second, 2);
+    expect(replaced()).toEqual([true, false]);
+  });
+
+  test("the one that was replaced does not come back with a late FLEET_ACK", () => {
+    const { ctx, first, replaced } = start();
+    const { fleet } = Object.assign(sessionOf(ctx, first), {
+      fleet: createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" })
+    });
+    const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, 0xffffffff);
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), HERE);
+    expect(fleet.confirmed).toBe(true);
+    expect(replaced()).toEqual([true, false]);
+  });
+
+  test("one that has not said hello is back with its data, but takes nothing", () => {
+    const { ctx } = makeServer({});
+    const place = { address: "10.0.0.4", port: 4 };
+    const unknown = runOfData(ctx, place, 1);
+    const session = sessionOf(ctx, greet(ctx, place, { epoch: 1, ts: 1000 }));
+    expect(isReplaced(ctx, sessionOf(ctx, unknown))).toBe(true);
+    session.lastPacketTime -= 200_000;
+    noteData(ctx, unknown, 1, place);
+    expect(isReplaced(ctx, sessionOf(ctx, unknown))).toBe(false);
     expect(isReplaced(ctx, session)).toBe(false);
-    noteData(ctx, run, 2, HERE);
+  });
+});
+
+describe("a client whose clock is behind gets the address of another one", () => {
+  const start = (silence = 0) => {
+    const { ctx } = makeServer({});
+    const session = sessionOf(ctx, greet(ctx, HERE, { epoch: 3, ts: 9000 }));
+    session.lastPacketTime = Date.now() - silence;
+    const next = greet(ctx, HERE, { epoch: 2, ts: 3000 });
+    return { ctx, session, next };
+  };
+
+  test("when it confirms its stream, not with its HELLO alone", () => {
+    const { ctx, session, next } = start();
+    const { fleet } = Object.assign(sessionOf(ctx, next), {
+      fleet: createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" })
+    });
+    expect(isReplaced(ctx, session)).toBe(false);
+    const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, 0xffffffff);
+    const ack = ctx.packetParser.parseHeader(packet, { epoch: 0 });
+    handleFleetAck(ctx, ack, HERE);
     expect(isReplaced(ctx, session)).toBe(true);
-    // The other one is back with something new. Then both are there, also if it is silent.
+    // Only the first one shows it: the number of the stream is known then.
     noteData(ctx, ctx.runs.get(session.key), 1, HERE);
-    greet(ctx, HERE, { epoch: 2, ts: 4000 });
-    noteData(ctx, run, 3, HERE);
+    handleFleetAck(ctx, ack, HERE);
     expect(isReplaced(ctx, session)).toBe(false);
   });
 
-  test("again only after a longer silence, since the other one can be idle", () => {
-    const { ctx, run, session } = start(ELSEWHERE, 16_000);
-    helloFrom(ctx, HERE);
-    noteData(ctx, run, 1, HERE);
-    noteData(ctx, ctx.runs.get(session.key), 1, HERE);
-    greet(ctx, HERE, { epoch: 2, ts: 4000 });
-    session.lastPacketTime = Date.now() - 149_000;
-    noteData(ctx, run, 2, HERE);
-    expect(isReplaced(ctx, session)).toBe(false);
-    session.lastPacketTime = Date.now() - 151_000;
-    noteData(ctx, run, 3, HERE);
-    expect(isReplaced(ctx, session)).toBe(true);
+  test("not when that one confirms its own stream late", () => {
+    const { ctx, session, next } = start();
+    session.fleet = createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" });
+    const packet = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, 0xffffffff);
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), HERE);
+    expect(isReplaced(ctx, sessionOf(ctx, next))).toBe(false);
   });
 
-  test("only when nothing has come from the other one for a while", () => {
-    const { ctx, run, session } = start(ELSEWHERE, 14_000);
-    helloFrom(ctx, HERE);
-    noteData(ctx, run, 1, HERE);
+  test.each([
+    ["with its data, if nothing has come from that one for 15 seconds", 16_000, HERE, true],
+    ["not with its data from elsewhere", 16_000, ELSEWHERE, false],
+    ["not while something has just come from that one", 14_000, HERE, false]
+  ])("%s", (_, silence, from, isTaken) => {
+    const { ctx, session, next } = start(silence);
     expect(isReplaced(ctx, session)).toBe(false);
-    session.lastPacketTime -= 2000;
-    noteData(ctx, run, 2, HERE);
-    expect(isReplaced(ctx, session)).toBe(true);
+    noteData(ctx, next, 1, from);
+    expect(isReplaced(ctx, session)).toBe(isTaken);
   });
 
-  test("not if anything has come from the other one since its HELLO", () => {
+  test.each([
+    [149, false],
+    [151, true]
+  ])("%d seconds after a heartbeat of that one, if both have been there", (seconds, isTaken) => {
     const now = 1_000_000;
     const clock = jest.spyOn(performance, "now").mockReturnValue(now);
-    const { ctx, run, session } = start(ELSEWHERE, 16_000);
-    helloFrom(ctx, HERE);
-    // The last data of the other one was before the HELLO, but a heartbeat came after it.
-    ctx.runs.get(session.key).heard = now - 90_000;
-    run.greeted = now - 60_000;
-    session.lastPacketTime = Date.now() - 30_000;
-    noteData(ctx, run, 1, HERE);
-    expect(isReplaced(ctx, session)).toBe(false);
+    const { ctx, session, next } = start(seconds * 1000);
+    next.cameAt = now - 200_000;
+    noteData(ctx, next, 1, HERE);
+    expect(isReplaced(ctx, session)).toBe(isTaken);
     clock.mockRestore();
+  });
+
+  test("not with data of an earlier start of the same client", () => {
+    const { ctx } = makeServer({});
+    const sender = { name: "shore", vessel: { context: "vessels.us" } };
+    const last = greet(ctx, HERE, { epoch: 1, ts: 1000 }, sender);
+    const session = sessionOf(ctx, greet(ctx, HERE, { epoch: 2, ts: 2000 }, sender));
+    session.lastPacketTime -= 200_000;
+    noteData(ctx, last, 1, HERE);
+    expect(isReplaced(ctx, session)).toBe(false);
   });
 });
 

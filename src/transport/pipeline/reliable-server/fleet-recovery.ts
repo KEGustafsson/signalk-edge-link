@@ -20,6 +20,7 @@ import { ensureFleetMetrics } from "../../fleet/common";
 import {
   isReplaced,
   runsAt,
+  takeAddress,
   type ClientRun,
   type ClientSession,
   type Place,
@@ -178,6 +179,21 @@ function sessionOfStream(
   return session as ClientSession & { fleet: FleetSessionState };
 }
 
+/**
+ * A client has got the number of its stream at its address. If the stream is new, no recorded
+ * packet can have that number. So the client is there, and those that came earlier have left.
+ */
+function confirm(
+  ctx: ServerContext,
+  { key, fleet }: ClientSession & { fleet: FleetSessionState }
+): void {
+  const run = ctx.runs.get(key);
+  if (run && !fleet.confirmed && !run.isReplaced) {
+    takeAddress(ctx, run, ({ cameAt }) => cameAt < run.cameAt);
+  }
+  fleet.confirmed = true;
+}
+
 /** FLEET_ACK from a client: release acknowledged packets. */
 export function handleFleetAck(
   ctx: ServerContext,
@@ -190,7 +206,7 @@ export function handleFleetAck(
   if (!session) {
     return;
   }
-  session.fleet.confirmed = true;
+  confirm(ctx, session);
   session.fleet.retransmitQueue.acknowledge(sequence);
   // Optional bytes 8..11 (§15.5): bitmap of sequences received after the
   // cumulative one. A reordered older ACK does not replace a newer bitmap.
@@ -219,7 +235,7 @@ export async function handleFleetNak(
   if (!session) {
     return;
   }
-  session.fleet.confirmed = true;
+  confirm(ctx, session);
   const fleetSession = session.fleet;
   const queue = fleetSession.retransmitQueue;
   const now = Date.now();

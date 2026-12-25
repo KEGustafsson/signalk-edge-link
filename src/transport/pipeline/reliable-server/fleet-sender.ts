@@ -339,7 +339,9 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
       }
       await flushSession(ctx, session);
       const fleetSession = session.fleet;
-      if (fleetSession && now - fleetSession.lastSentAt >= FLEET_KEEPALIVE_MS) {
+      const isDue = fleetSession && now - fleetSession.lastSentAt >= FLEET_KEEPALIVE_MS;
+      // Another client can have got the address while something was sent.
+      if (isDue && !isReplaced(ctx, session)) {
         await sendHelloAck(ctx, session, true, fleetSession.nonce);
         ensureFleetMetrics(ctx.metrics).keepalivesSent++;
       }

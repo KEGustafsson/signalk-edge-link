@@ -178,9 +178,12 @@ export interface ClientRun extends Place {
   heard: number;
   /** The same of its last HELLO; 0 before that. */
   greeted: number;
-  /** The same of the last HELLO with which it took over its address: new DATA has followed from
-   *  there, and the others have left (runs.ts). 0 before that. */
+  /** The same of the HELLO with which it came to its address, or came back there after another
+   *  client had it; 0 before that. */
   cameAt: number;
+  /** Another client has its address by now, and nothing new has come from this one since
+   *  ({@link takeAddress}). */
+  isReplaced: boolean;
   /** The same of the last sign that it is still at {@link from}: also a HEARTBEAT, or DATA that
    *  has arrived before. */
   seenAt: number;
@@ -324,36 +327,42 @@ export function isCurrent(ctx: ServerContext, session: ClientSession): boolean {
 export const currentSessions = (ctx: ServerContext): ClientSession[] =>
   [...ctx.clientSessions.values()].filter((session) => isCurrent(ctx, session));
 
-/**
- * Whether the HELLO of a client is the later one of two at an address.
- *
- * If a client has restarted, its epoch tells. That only goes up, while its clock can be set
- * back. It has the same name then, and is on the same vessel: two clients can be on one.
- *
- * Of different clients, the times tell. But a clock can be wrong. So it is also the later one
- * if it has taken over the address, and nothing new has come from the other one since.
- */
-function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
-  const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
+/** Whether two runs are of one client. It has a name and a vessel, as two can be on one vessel. */
+function isSameClient(run: ClientRun, other: ClientRun): boolean {
   const [sender, otherSender] = [run, other].map(({ identity }) => identity?.sender);
   const vessel = sender?.vessel?.context;
-  const isSameClient =
-    !!vessel && vessel === otherSender?.vessel?.context && sender?.name === otherSender?.name;
-  if (isSameClient) return helloNewer(a, b);
-  return a.ts > b.ts || run.cameAt > (isAway(other) ? other.greeted : other.heard);
+  return !!vessel && vessel === otherSender?.vessel?.context && sender?.name === otherSender?.name;
 }
 
 /**
- * Whether another client has the address of a session by now: it was heard there after that,
- * and said hello later as well.
+ * The times of the HELLOs tell, also for different clients. But the clock of a client can be
+ * set back when it restarts. Its epoch only goes up.
  */
-export function isReplaced(ctx: ServerContext, session: ClientSession): boolean {
-  const run = ctx.runs.get(session.key);
-  if (!run) return false;
-  return [...ctx.runs.values()].some(
-    (other) => isSamePlace(other, run) && byPresence(other, run) < 0 && saidHelloLater(other, run)
-  );
+export function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
+  const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
+  return isSameClient(run, other) ? helloNewer(a, b) : a.ts > b.ts;
 }
+
+/**
+ * A client is at its address, and others that were there have left. The server sends these no
+ * NAK, META_REQUEST or fleet data there any more, until something new comes from them: a HELLO,
+ * or DATA from there. An earlier start of a client does not take the address from the next one.
+ */
+export function takeAddress(
+  ctx: ServerContext,
+  run: ClientRun,
+  hasLeft: (other: ClientRun) => boolean
+): void {
+  run.isReplaced = false;
+  for (const other of ctx.runs.values()) {
+    if (other === run || !isSamePlace(other, run) || !hasLeft(other)) continue;
+    if (!isSameClient(other, run) || saidHelloLater(run, other)) other.isReplaced = true;
+  }
+}
+
+/** Whether another client has the address of a session by now ({@link takeAddress}). */
+export const isReplaced = ({ runs }: ServerContext, { key }: ClientSession): boolean =>
+  !!runs.get(key)?.isReplaced;
 
 /** Whether a client that has said hello from a place has been heard there since a time. */
 const isTaken = (ctx: ServerContext, place: Place, since: number): boolean =>

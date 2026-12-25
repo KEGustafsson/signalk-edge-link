@@ -29,8 +29,11 @@ import {
   LATELY_MS,
   peerKeyOf,
   runsAt,
+  saidHelloLater,
   SILENT_MS,
+  takeAddress,
   type ClientRun,
+  type ClientSession,
   type Place,
   type ServerContext
 } from "./context";
@@ -127,16 +130,21 @@ export function runOfData(ctx: ServerContext, place: Place, sequence: number): C
   );
 }
 
+/** Longer than from one HELLO of a client to the next, which takes 5 minutes from 4.2 on. */
+const GONE_MS = 600_000;
+
 /**
- * Whether the other clients have left the address of a run: nothing that keeps their sessions
- * has come since its HELLO from there, nor lately. Else both can be there, or the HELLO is a
- * recorded one. If the run has taken over the address before, one that came back can be idle.
+ * Whether a client has left an address where another one is, whatever their clocks say. Nothing
+ * that keeps its session has come lately, or, if anything has since the other one came, for
+ * longer than an idle client is silent. Without new DATA or a HELLO, that only counts for a
+ * while: it can be recorded.
  */
-function haveOthersLeft({ clientSessions }: ServerContext, run: ClientRun): boolean {
-  const silence = run.cameAt ? SILENT_MS : LATELY_MS;
-  const since = Date.now() - Math.max(silence, performance.now() - run.greeted);
-  return [...clientSessions.values()].every(
-    (other) => other.key === run.key || !isSamePlace(other, run) || other.lastPacketTime < since
+function hasFallenSilent(ctx: ServerContext, client: ClientRun, { cameAt }: ClientRun): boolean {
+  const now = performance.now();
+  const { lastPacketTime = -Infinity } = ctx.clientSessions.get(client.key) ?? {};
+  const silence = Date.now() - lastPacketTime;
+  return (
+    silence > (silence >= now - cameAt ? LATELY_MS : SILENT_MS) || now - client.heard > GONE_MS
   );
 }
 
@@ -147,8 +155,8 @@ function haveOthersLeft({ clientSessions }: ServerContext, run: ClientRun): bool
 export function noteData(ctx: ServerContext, run: ClientRun, sequence: number, place: Place): void {
   const { next, resent, received } = run;
   markHeard(ctx, run, place);
-  if (isSamePlace(run, place) && run.cameAt < run.greeted && haveOthersLeft(ctx, run)) {
-    run.cameAt = run.greeted;
+  if (run.cameAt && isSamePlace(run, place)) {
+    takeAddress(ctx, run, (other) => hasFallenSilent(ctx, other, run));
   }
   received.add(sequence);
   if (next === null) return;
@@ -216,6 +224,7 @@ function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place)
   run.from = { address, port };
   noteSign(ctx, run, run.from);
   run.heard = run.seenAt;
+  if (isSamePlace(run, run.from)) run.isReplaced = false;
   // Also after another client at that IP address has said hello.
   if (isOpen(ctx, run.from)) remember(ctx, peerKeyOf(run.from));
 }
@@ -267,6 +276,7 @@ function addRun(
     heard: 0,
     greeted: 0,
     cameAt: 0,
+    isReplaced: false,
     seenAt: 0,
     addressSeenAt: 0,
     statusRequests: [],
@@ -386,6 +396,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
     // Both are in ms, and it sends a packet in each at most.
     received.begin(sequence, order.ts - order.epoch, resent);
   }
+  const wasThere = !!known && isSamePlace(known, place) && !known.isReplaced;
   run.next = sequence;
   run.resent = resent;
   run.lastHello = order;
@@ -393,6 +404,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   move(ctx, run, place);
   markHeard(ctx, run, place);
   run.greeted = run.heard;
+  if (!wasThere) run.cameAt = run.heard;
   if (taken.length > 0) goOnInSession(ctx, run, sequence);
   // The unknown client that was here goes on in this run. One elsewhere can be another one.
   if (unknown) {
@@ -411,11 +423,28 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   return run;
 }
 
+/**
+ * Who the client of a HELLO says that it is. If it was not at its address before, or had been
+ * replaced there, it takes that from those that have said hello earlier. Else it is there, and
+ * takes it from those that have fallen silent.
+ */
+export function identify(
+  ctx: ServerContext,
+  run: ClientRun,
+  { clientId, sourceClientInstanceId, sender }: ClientSession
+): void {
+  run.identity = { clientId, sourceClientInstanceId, sender };
+  const isNewThere = run.cameAt === run.greeted;
+  takeAddress(ctx, run, (other) =>
+    isNewThere ? saidHelloLater(run, other) : hasFallenSilent(ctx, other, run)
+  );
+}
+
 /** Send the answers to where the HELLO came from. The fleet stream starts anew there. */
 function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
   if (isSamePlace(run, { address, port })) return;
   ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
-  Object.assign(run, { address, port, cameAt: 0 });
+  Object.assign(run, { address, port });
   const session = ctx.clientSessions.get(run.key);
   if (!session) return;
   // Metadata that it has sent on the way can have been refused. Its last ACK is due again, but

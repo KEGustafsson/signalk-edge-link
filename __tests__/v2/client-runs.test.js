@@ -621,19 +621,21 @@ describe("when the network gives an address to another boat", () => {
     leave("aurora");
     await pass(1);
     await start("borealis", 1000, SPOT, { ...(isMember && fleet), clockBehind });
-    // With a wrong clock, it takes until nothing has come from the last boat for 15 seconds.
-    await sail("borealis", clockBehind ? 17 : 1);
-    const rejected = () => boats.borealis.metrics.fleet?.rejectedPackets ?? 0;
-    const before = rejected();
+    // Without fleet sharing, it takes until nothing has come from the last boat for 15 seconds.
+    await sail("borealis", isMember ? 1 : 17);
     answers = [];
     await sail("cumulus", 30);
     if (isMember) {
       await fleetDelivers("cumulus", "borealis");
-      expect(rejected()).toBe(before);
-    } else {
-      expect(isSentTo(SPOT, PacketType.FLEET_DATA)).toBe(false);
+      expect(boats.borealis.metrics.fleet.rejectedPackets).toBe(0);
     }
-    expect(clockBehind ? 0 : before).toBe(0);
+    // It does not go there again either when the boat moves on.
+    boats.borealis.at = FAR;
+    await boats.borealis.pipeline.sendHello(HUB.address, HUB.port);
+    await sail("cumulus", 1);
+    answers = isMember ? [] : answers;
+    await sail("cumulus", 10);
+    expect(isSentTo(SPOT, PacketType.FLEET_DATA)).toBe(false);
   });
 });
 

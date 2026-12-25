@@ -37,7 +37,7 @@ import {
   resetMetadataOrder,
   restartFarWindow
 } from "./hello-resync";
-import { likelyRuns, noteSign, runOfHeartbeat, runOfHello } from "./runs";
+import { identify, likelyRuns, noteSign, runOfHeartbeat, runOfHello } from "./runs";
 import { releaseSlotAt } from "./telemetry";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 
@@ -269,8 +269,7 @@ function handleHelloPacket(
   // long-lived session here (the handshake is the intended trigger).
   const session = sessionOf(ctx, run);
   applyHello(ctx, session, info, run, sequence);
-  const { clientId, sourceClientInstanceId, sender } = session;
-  run.identity = { clientId, sourceClientInstanceId, sender };
+  identify(ctx, run, session);
   releaseSlotAt(ctx, rinfo);
   primeSessionRequests(ctx, session, secretKey);
   handleFleetHello(ctx, session, info);

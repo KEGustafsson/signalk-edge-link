@@ -214,7 +214,13 @@ Optional fields (a receiver ignores fields it does not know):
 
 The server remembers the last 512 of these, IP addresses and address-port pairs counted together.
 
-Several runs can be at one address and port, because the client has restarted or another one has got the address. One that has said HELLO later replaces another one if it was heard there after it, or if that one was heard elsewhere since. If both HELLOs name the same client on the same vessel, `(epoch, timestamp)` tells which one is later, else the `timestamp`. But a clock can be wrong. So a client also replaces the other ones with new DATA from there after its HELLO, if neither DATA, HELLO, HEARTBEAT, FLEET_ACK nor FLEET_NAK has come from any of them since that HELLO or in the last 15 s (150 s if it has done so there before). Each of them is back with its next new DATA or HELLO. The server sends nothing for the replaced one there, and counts no NAK round until it can ask that client again. A recorded HELLO that is older than the client's last one does not replace the client on its own.
+Several runs can be at one address and port, because the client has restarted or another one has got the address. The server sends no NAK, META_REQUEST, HELLO_ACK or FLEET_DATA there for a run that another one has replaced, and counts no NAK round until it can ask that client again. A run replaces others at its address and port:
+
+- With a HELLO, if it was not there before or had been replaced: those whose last HELLO is earlier, or that have said none. If both HELLOs name the same client on the same vessel, `(epoch, timestamp)` tells which one is earlier, else the `timestamp`.
+- With its first FLEET_ACK or FLEET_NAK for a new stream (§15.5), if it has not been replaced itself: those that came there earlier. No recorded packet can have the number of that stream.
+- With new DATA from there after its HELLO, or with any further HELLO from there: those from which no new DATA or HELLO, and no HEARTBEAT, FLEET_ACK or FLEET_NAK, has come for 15 s, or for 150 s if one has come since the run is there. Also those from which no new DATA or HELLO has come for 10 minutes: the other packets can be recorded ones, and clients from 4.2 on say HELLO every 5 minutes.
+
+The last two do not depend on the clocks of the clients. An earlier run never replaces a later one of the same client on the same vessel. A run stays replaced until its next HELLO, or its next new DATA from there, also if the other one leaves.
 
 An ACK goes to one of two places: where the last new DATA of the client came from, or the address and port of its last HELLO. These differ after a change of address, or if somebody else is faster with a copy. It goes to the one that the server has heard the client from last, also by a HEARTBEAT or by DATA that has arrived already.
 
