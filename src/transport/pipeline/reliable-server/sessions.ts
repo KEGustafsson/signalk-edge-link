@@ -410,7 +410,8 @@ export async function sendFullStatusRequest(
   const place = lastPlaceOf(run);
   run.isStatusKeptBack = !isAt(ctx, session, place);
   if (run.isStatusKeptBack) return;
-  const request = ++run.lastStatusRequest;
+  const request = ++ctx.mut.lastStatusRequest;
+  run.lastStatusRequest = request;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
   // Its last sign can be a copy from elsewhere, or late: then the client is at the other place.
@@ -421,7 +422,9 @@ export async function sendFullStatusRequest(
   };
   const [sent] = await Promise.allSettled([place, ...(isAlsoThere ? [other] : [])].map(send));
   if (sent.status === "rejected") {
-    if (request === run.lastStatusRequest) run.isStatusKeptBack = true;
+    // An unknown client can have said hello meanwhile. Then it goes on in the run of that.
+    const current = run.lastHello ? run : (runsAt(ctx, run)[0] ?? run);
+    if (current.lastStatusRequest <= request) current.isStatusKeptBack = true;
     throw sent.reason;
   }
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);

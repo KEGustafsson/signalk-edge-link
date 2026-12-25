@@ -359,6 +359,8 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   const received = known?.received ?? new ReceivedSequences();
   // Else some of the client's next ones could seem to have arrived.
   if (received.hasClosedGaps) received.forgetFrom(sequence);
+  // Its session ends now. So a new run can take its place in the memory.
+  const unknown = runsAt(ctx, place).find(isUnnamed);
   const isTaken = takeOverUnnamed(ctx, place, hello, received, resent);
   const run = known ?? addRun(ctx, place, received);
   if (!known) {
@@ -375,7 +377,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   run.greeted = run.heard;
   if (isTaken) goOnInSession(ctx, run, sequence);
   // The unknown client that was here goes on in this run. One elsewhere can be another one.
-  for (const unknown of runsAt(ctx, place).filter(isUnnamed)) {
+  if (unknown) {
     run.isStatusKeptBack ||= unknown.isStatusKeptBack;
     // Another unknown client can use its run next.
     unknown.isStatusKeptBack = false;

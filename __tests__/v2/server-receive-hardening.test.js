@@ -401,6 +401,26 @@ test("one that could only be sent to the last address of the client is sent agai
   expect(requests.map(({ port }) => port)).toContain(next.port);
 });
 
+test("one that fails is sent again to its own client, not to another one at its last address", async () => {
+  const ctx = makeCtx(makeApp());
+  const next = { address: "10.0.0.7", port: 6002 };
+  await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, next);
+  const session = sessionAt(ctx, client);
+  const other = helloPacket(900_000, { epoch: 2000, instanceId: "other" });
+  await receivePacket(ctx, other, SECRET, client);
+  const { send } = ctx.state.socketUdp;
+  ctx.state.socketUdp.send = (data, port, address, done) => done(new Error("unreachable"));
+  const request = sendFullStatusRequest(ctx, session, SECRET);
+  await expect(request).rejects.toThrow("unreachable");
+  ctx.state.socketUdp.send = send;
+  ctx.sent.length = 0;
+  await receivePacket(ctx, await dataPacket(900_000, 2), SECRET, client);
+  await receivePacket(ctx, await dataPacket(1001, 3), SECRET, next);
+  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+  expect(requests.map(({ port }) => port)).toEqual([next.port]);
+});
+
 test.each([
   ["the first", "not sent again, because the client has the second one", 0, []],
   ["the second", "sent again", 1, [client.port]]
@@ -421,24 +441,55 @@ test.each([
   expect(requests.map(({ port }) => port)).toEqual(again);
 });
 
-test("one for an unknown client that fails after its HELLO is sent with the next HELLO", async () => {
+test.each([
+  ["is sent with its next packet", {}, [0, 1, 1]],
+  [
+    "is not sent again if the HELLO has brought another one",
+    { requestFullStatusOnRestart: true },
+    [1, 1, 1]
+  ]
+])("one for an unknown client that fails after its HELLO %s", async (_, options, expected) => {
   const ctx = makeCtx(makeApp());
+  Object.assign(ctx.state.options, options);
   await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+  ctx.sent.length = 0;
   const { send } = ctx.state.socketUdp;
   let answer;
   ctx.state.socketUdp.send = (data, port, address, done) => (answer = done);
   const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
   ctx.state.socketUdp.send = send;
-  const hello = async () => {
-    await sleep(2);
-    await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, client);
-    return ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST).length;
+  const counts = [];
+  const receive = async (packet) => {
+    await receivePacket(ctx, packet, SECRET, client);
+    const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+    counts.push(requests.length);
   };
-  expect(await hello()).toBe(0);
+  await receive(helloPacket(1001, { epoch: 1000 }));
   answer(new Error("unreachable"));
   await expect(request).rejects.toThrow("unreachable");
-  expect(await hello()).toBe(1);
-  expect(await hello()).toBe(1);
+  await receive(await dataPacket(1001, 2));
+  await receive(await dataPacket(1002, 3));
+  expect(counts).toEqual(expected);
+});
+
+test("one for an unknown client is sent with its HELLO, also if that takes the last place for a run", async () => {
+  const ctx = makeCtx(makeApp());
+  for (let i = 1; i < 256; i++) {
+    const at = { address: `10.1.0.${i}`, port: 1 };
+    await receivePacket(ctx, helloPacket(i * 100_000, { epoch: i }), SECRET, at);
+  }
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+  expect(ctx.runs.size).toBe(256);
+  const { send } = ctx.state.socketUdp;
+  ctx.state.socketUdp.send = (data, port, address, done) => done(new Error("unreachable"));
+  const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+  await expect(request).rejects.toThrow("unreachable");
+  ctx.state.socketUdp.send = send;
+  ctx.sent.length = 0;
+  await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, client);
+  expect(ctx.runs.size).toBe(256);
+  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+  expect(requests.map(({ port }) => port)).toEqual([client.port]);
 });
 
 describe("F15/F16: clients behind one address", () => {

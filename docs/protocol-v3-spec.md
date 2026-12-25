@@ -214,7 +214,7 @@ Optional fields (a receiver ignores fields it does not know):
 
 The server remembers the last 512 of these, IP addresses and address-port pairs counted together.
 
-Several runs can be at one address and port, because the client has restarted or another one has got the address. One that has said HELLO later (by `(epoch, timestamp)` if both have the same `vessel` and `instanceId`, else by `timestamp`) replaces another one if it was heard there after it, or if that one was heard elsewhere since. The server sends nothing for the replaced one there, and counts no NAK round until it can ask that client again. A recorded HELLO that is older than the client's last one does not replace the client.
+Several runs can be at one address and port, because the client has restarted or another one has got the address. One that has said HELLO later (by `(epoch, timestamp)` if both have the same `vessel` and the same `instanceId`, or `clientId` without one, else by `timestamp`) replaces another one if it was heard there after it, or if that one was heard elsewhere since. The server sends nothing for the replaced one there, and counts no NAK round until it can ask that client again. A recorded HELLO that is older than the client's last one does not replace the client.
 
 An ACK goes to one of two places: where the last new DATA of the client came from, or the address and port of its last HELLO. These differ after a change of address, or if somebody else is faster with a copy. It goes to the one that the server has heard the client from last, also by a HEARTBEAT or by DATA that has arrived already.
 

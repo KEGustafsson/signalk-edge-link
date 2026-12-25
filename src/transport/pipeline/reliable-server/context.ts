@@ -206,6 +206,8 @@ export interface ServerMutableState {
   lastHeard: number;
   /** The last {@link ClientRun.id}. */
   lastRunId: number;
+  /** The number of the last FULL_STATUS_REQUEST to any client. */
+  lastStatusRequest: number;
 }
 
 export interface ServerContext {
@@ -551,7 +553,8 @@ function createMutableState(): ServerMutableState {
     telemetryOwnerSessionKey: null,
     telemetryOwnerLastSeen: 0,
     lastHeard: 0,
-    lastRunId: 0
+    lastRunId: 0,
+    lastStatusRequest: 0
   };
 }
 
