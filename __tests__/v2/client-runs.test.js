@@ -1641,6 +1641,21 @@ describe("a boat", () => {
     expect(server.pipeline.getMetrics().totalSessions).toBe(2);
   });
 
+  test("gets its answers at once at the very address of a boat that is gone", async () => {
+    startServer();
+    await start("borealis", 3000, ELSEWHERE);
+    await sail("borealis", 2);
+    leave("borealis");
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    for (const at of [ELSEWHERE, null, ELSEWHERE]) {
+      boats.aurora.at = at;
+      await sail("aurora", 2);
+    }
+    expect(received("aurora")).toHaveLength(8);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
   test("does not get the answers of one that has only been heard at its address", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -1765,6 +1780,21 @@ describe("a boat", () => {
     await pass(1);
     expect(received("aurora")).toEqual(["aurora-2", "aurora-4", "aurora-3"]);
     expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
+  test("is still asked for it if another boat says hello with nearly the same sequence", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    server.pipeline.stop();
+    startServer();
+    for (const at of [SPOT, null, SPOT]) {
+      boats.aurora.at = at;
+      await sendValue("aurora");
+      await settle();
+    }
+    await start("borealis", 3000, ELSEWHERE, { initialSequence: nextOf("aurora") });
+    await pass(1);
+    expect(received("aurora")).toEqual(["aurora-0", "aurora-2", "aurora-1"]);
   });
 
   test("is asked for one of the last before that, also if the others came in the wrong order", async () => {

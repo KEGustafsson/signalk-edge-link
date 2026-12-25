@@ -336,15 +336,18 @@ test("a HELLO goes on after what has arrived from two addresses before it", asyn
   const ctx = makeCtx(app);
   const next = { address: "10.0.0.6", port: 7000 };
   // After a restart of the server, nothing tells it who they are.
-  await receivePacket(ctx, await dataPacket(3_000_000_000, 1), SECRET, next);
-  await receivePacket(ctx, await dataPacket(1000, 2), SECRET, client);
-  await receivePacket(ctx, await dataPacket(1001, 3), SECRET, next);
-  await receivePacket(ctx, helloPacket(1002, { epoch: 1000 }), SECRET, next);
-  await receivePacket(ctx, await dataPacket(1002, 4), SECRET, next);
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+  await receivePacket(ctx, await dataPacket(1002, 2), SECRET, next);
+  const stranger = { address: "10.0.0.7", port: 8000 };
+  await receivePacket(ctx, await dataPacket(3_000_000_000, 3), SECRET, stranger);
+  await receivePacket(ctx, helloPacket(1003, { epoch: 1000 }), SECRET, next);
+  await receivePacket(ctx, await dataPacket(1003, 4), SECRET, next);
   expect(dispatchedValues(app)).toEqual([1, 2, 3, 4]);
-  expect(ctx.clientSessions.size).toBe(1);
+  // The first address keeps its session, as it could be of somebody else.
+  expect(ctx.clientSessions.size).toBe(3);
   const { sequenceTracker } = sessionAt(ctx, next);
-  expect([sequenceTracker.expectedSeq, sequenceTracker.nakTimers.size]).toEqual([1003, 0]);
+  expect([sequenceTracker.expectedSeq, ...sequenceTracker.nakTimers.keys()]).toEqual([1001, 1001]);
+  sequenceTracker.reset();
 });
 
 test("all that is missing is asked for at once, also if it takes several packets", async () => {

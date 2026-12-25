@@ -291,9 +291,9 @@ function takeOverUnnamed(
     if (!isThere && !isAnywhere) continue;
     // What was sent after the HELLO can have overtaken it.
     const count = resent + (other.received.hasClosedGaps ? 0 : WINDOW);
-    const isNew = received.takeOver(other.received, sequence - resent, count);
-    if (isNew || isThere) removeSession(ctx, other.key);
-    hasNew ||= isNew;
+    hasNew = received.takeOver(other.received, sequence - resent, count) || hasNew;
+    // Elsewhere, it can be of another client, which still waits for its answers.
+    if (isThere) removeSession(ctx, other.key);
   }
   return hasNew;
 }
