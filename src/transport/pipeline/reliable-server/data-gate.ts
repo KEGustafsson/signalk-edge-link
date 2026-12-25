@@ -11,7 +11,7 @@
 
 import { ParsedPacket } from "../../../codec/packet-codec";
 import { sendAck } from "./sessions";
-import { peerKeyOf, runsAt } from "./context";
+import { isSamePlace, peerKeyOf, runsAt } from "./context";
 import type { ServerContext, ClientRun, Place } from "./context";
 import { labelOf, noteData, runOfData } from "./runs";
 
@@ -50,8 +50,9 @@ function refuse(
   if (session?.sequenceTracker.receivedSeqs.has(sequence)) {
     app.debug(`v2 duplicate DATA rejected: seq=${sequence}`);
     metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
-    // The client stops sending it again.
-    void sendAck(ctx, session);
+    // The client sends it again, so it has not got the ACK. If that comes from the address of
+    // its last HELLO, it is there, even if somebody was faster with a copy from elsewhere.
+    void sendAck(ctx, session, isSamePlace(session, place) ? place : undefined);
     return;
   }
   app.debug(`v2 replayed DATA rejected from ${peerKeyOf(place)}: seq=${sequence}`);

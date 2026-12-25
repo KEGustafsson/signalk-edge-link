@@ -49,6 +49,11 @@ let outrun;
 let mute;
 /** What the server sent, and where to. */
 let answers;
+/** How many ACKs came to a boat that has not sent what they acknowledge, and may. */
+let foreignAcks;
+let allowedForeignAcks;
+/** For tests with two runs that have nearly the same sequences, so one can take the other's. */
+const NEAR_SEQUENCES = 3;
 
 /** Wait until every packet has arrived and been read, and nothing was sent in answer. */
 async function settle() {
@@ -86,6 +91,12 @@ function pipelineFor(role, options, send, vessel = {}) {
   return { app, metrics: metricsApi.metrics, pipeline };
 }
 
+/** Whether a boat has sent what the server acknowledges, or is about to. */
+function isOwnAck({ pipeline, first }, packet) {
+  const sent = pipeline.getPacketBuilder().getCurrentSequence() - first;
+  return (packet.readUInt32BE(15) + 1 - first) >>> 0 <= sent >>> 0;
+}
+
 const arriveAt = (address, packet) => {
   inFlight.push(server.pipeline.receivePacket(Buffer.from(packet), SECRET_KEY, { ...address }));
 };
@@ -99,6 +110,9 @@ function startServer(options = {}) {
       const boat = Object.values(boats).find(
         ({ at }) => at && at.address === address && at.port === port
       );
+      if (boat && packet[3] === PacketType.ACK && !isOwnAck(boat, packet)) {
+        foreignAcks++;
+      }
       if (boat && !deaf) {
         inFlight.push(boat.pipeline.handleControlPacket(Buffer.from(packet), HUB));
       }
@@ -143,6 +157,7 @@ async function start(name, epoch, at, options = {}) {
     )
   );
   boats[name] = boat;
+  boat.first = boat.pipeline.getPacketBuilder().getCurrentSequence();
   boat.pipeline.startMetricsPublishing();
   await boat.pipeline.sendHello(HUB.address, HUB.port);
   await settle();
@@ -259,6 +274,8 @@ beforeEach(() => {
   boats = {};
   inFlight = [];
   answers = [];
+  foreignAcks = 0;
+  allowedForeignAcks = 0;
   deaf = false;
   outrun = null;
   mute = false;
@@ -269,6 +286,8 @@ afterEach(() => {
   server.pipeline.stop();
   // Not even for a run that is not in use.
   expect(jest.getTimerCount()).toBe(0);
+  // Clients before 4.5 drop what has not arrived then.
+  expect(foreignAcks).toBeLessThanOrEqual(allowedForeignAcks);
   jest.useRealTimers();
 });
 
@@ -734,6 +753,7 @@ describe("a recorded packet that the server never got", () => {
       ["the boat's next ones", nextOnes],
       ["the boat's next ones and more ahead", [...nextOnes, 1000, 2000]]
     ])("stops nothing of the boat, with sequences %s", async (_, aheads) => {
+      allowedForeignAcks = NEAR_SEQUENCES;
       startServer();
       await start("cumulus", 1000, null);
       for (const ahead of aheads) {
@@ -757,6 +777,7 @@ describe("a recorded packet that the server never got", () => {
     ["shortly before", 3],
     ["long before", 10]
   ])("does not leave its value in place of one that the boat refers to %s", async (_, ahead) => {
+    allowedForeignAcks = NEAR_SEQUENCES;
     const options = { useValueDedup: true };
     startServer(options);
     await start("aurora", 1000, null, { ...options, initialSequence: 5000 + ahead });
@@ -777,6 +798,7 @@ describe("a recorded packet that the server never got", () => {
   });
 
   test("does not stop the boat when the run that it is of had the boat's numbers", async () => {
+    allowedForeignAcks = NEAR_SEQUENCES;
     startServer();
     await start("borealis", 1000, ELSEWHERE);
     // From 1000 to 3000, many of which got lost.
@@ -1626,6 +1648,57 @@ describe("a boat", () => {
     expect(isSentTo(ELSEWHERE, PacketType.ACK)).toBe(true);
   });
 
+  test("still gets its own ACKs only when a packet of an unknown boat comes from its new IP address", async () => {
+    startServer();
+    const recordedOnes = await unheard("cumulus", 4000);
+    await start("aurora", 2000, SPOT);
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 2);
+    arriveAt(ELSEWHERE, recordedOnes.pop());
+    await settle();
+    await pass(2);
+    await sail("aurora", 1);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
+  test("gets no ACK for a packet of an unknown boat from its address while it only sends heartbeats", async () => {
+    startServer();
+    const [, packet] = await unheard("cumulus", 4000);
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 1);
+    boats.aurora.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    await pass(200);
+    arriveAt(SPOT, packet);
+    await settle();
+    await pass(2);
+    expect(received("cumulus")).toHaveLength(1);
+  });
+
+  test("gets its ACKs where a boat was long ago, also if somebody is faster with copies", async () => {
+    startServer();
+    await start("cumulus", 1000, SPOT);
+    leave("cumulus");
+    await pass(400);
+    await start("aurora", 2000, SPOT);
+    outrun = FAR;
+    await sail("aurora", 5);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
+  test("gets its ACKs at once when two boats have swapped their addresses", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await start("borealis", 3000, ELSEWHERE);
+    boats.aurora.at = ELSEWHERE;
+    boats.borealis.at = SPOT;
+    for (let i = 0; i < 3; i++) {
+      await sail("aurora", 1);
+      await sail("borealis", 1);
+    }
+    const queues = ["aurora", "borealis"].map((name) => boats[name].metrics.queueDepth);
+    expect(queues).toEqual([0, 0]);
+  });
+
   test("gets no answers any more where another one is by now", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -1641,7 +1714,7 @@ describe("a boat", () => {
     expect(server.pipeline.getMetrics().totalSessions).toBe(2);
   });
 
-  test("gets its answers at once at the very address of a boat that is gone", async () => {
+  test("loses nothing at the very address of a boat that is gone", async () => {
     startServer();
     await start("borealis", 3000, ELSEWHERE);
     await sail("borealis", 2);
@@ -1653,7 +1726,105 @@ describe("a boat", () => {
       await sail("aurora", 2);
     }
     expect(received("aurora")).toHaveLength(8);
+    // The ACK waits, as the other one could still be there.
+    expect(boats.aurora.metrics.queueDepth).toBeGreaterThan(0);
+    await sail("aurora", 30);
     expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
+  // As clients before 4.1. What it sends shows that it is there, and not the other one.
+  test("gets its ACKs there in the end if it never says hello again", async () => {
+    startServer();
+    await start("borealis", 3000, ELSEWHERE);
+    leave("borealis");
+    await start("aurora", 2000, SPOT);
+    boats.aurora.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    mute = true;
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 160);
+    expect(received("aurora")).toHaveLength(160);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
+  test("gets its ACKs there in the end if its clock is behind", async () => {
+    startServer();
+    await start("borealis", 3000, ELSEWHERE);
+    leave("borealis");
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now - 600_000);
+    const [hello] = (await start("aurora", 2000, null)).sent;
+    clock.mockRestore();
+    boats.aurora.at = ELSEWHERE;
+    arriveAt(ELSEWHERE, hello);
+    await settle();
+    mute = true;
+    await sail("aurora", 160);
+    expect(received("aurora")).toHaveLength(160);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
+  test("gets no ACK of the last boat there after an outage in which the server hears nobody", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    leave("aurora");
+    await start("borealis", 3000, SPOT);
+    await sail("borealis", 5);
+    boats.borealis.at = null;
+    await sail("borealis", 160);
+    boats.borealis.at = SPOT;
+    await pass(1);
+    expect(boats.borealis.metrics.queueDepth).toBeGreaterThan(0);
+  });
+
+  test("gets its ACKs there in the end if the last boat only sends from elsewhere again", async () => {
+    startServer();
+    await start("borealis", 3000, { address: "10.0.0.3", port: 3000 });
+    await pass(1);
+    await start("aurora", 2000, SPOT);
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 1);
+    boats.aurora.at = SPOT;
+    boats.aurora.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    mute = true;
+    boats.borealis.at = ELSEWHERE;
+    await sail("borealis", 160);
+    expect(received("borealis")).toHaveLength(160);
+    expect(boats.borealis.metrics.queueDepth).toBe(0);
+  });
+
+  test("gets no ACK of the last boat there when the server gives up what that one had lost", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    boats.aurora.loses = nextOf("aurora");
+    await sendValue("aurora");
+    await sendValue("aurora");
+    await settle();
+    // The server acknowledges what came before that.
+    jest.advanceTimersByTime(150);
+    await settle();
+    leave("aurora");
+    mute = true;
+    await start("borealis", 3000, SPOT);
+    await sail("borealis", 10);
+    expect(received("borealis")).toHaveLength(10);
+  });
+
+  test("gets no ACK for what another one sends again from elsewhere", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await start("borealis", 3000, { address: "10.0.0.3", port: 3000 });
+    await sail("aurora", 1);
+    deaf = true;
+    await sail("aurora", 1);
+    deaf = false;
+    boats.aurora.at = null;
+    boats.borealis.at = SPOT;
+    await sail("borealis", 1);
+    arriveAt(ELSEWHERE, recorded("aurora", PacketType.DATA).pop());
+    await settle();
+    expect(received("borealis")).toHaveLength(1);
   });
 
   test("does not get the answers of one that has only been heard at its address", async () => {
@@ -1742,11 +1913,25 @@ describe("a boat", () => {
     }
   );
 
+  test("is asked for its state then as soon as its data comes from where the server answers", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    boats.aurora.at = null;
+    await start("borealis", 3000, SPOT);
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 3);
+    const requests = answers.filter(({ type }) => type === PacketType.FULL_STATUS_REQUEST);
+    expect(requests.map(({ to }) => to)).toEqual(["10.0.0.1:1000", "10.0.0.2:2000"]);
+  });
+
   // As clients before 4.1.
   test.each([
-    ["at another IP address", ELSEWHERE, 0],
-    ["at its address after a long outage", SPOT, 80_000]
-  ])("that never says hello again is served %s", async (_, place, packets) => {
+    ["at another IP address", ELSEWHERE, 60, 0],
+    ["at its address after a long outage", SPOT, 400, 80_000]
+  ])("that never says hello again is served %s", async (_, place, seconds, packets) => {
     startServer();
     await start("aurora", 2000, SPOT);
     await sail("aurora", 3);
@@ -1754,7 +1939,7 @@ describe("a boat", () => {
     boats.aurora.at = null;
     const builder = boats.aurora.pipeline.getPacketBuilder();
     builder.setSequence(builder.getCurrentSequence() + packets);
-    await pass(60);
+    await pass(seconds);
     for (let i = 0; i < 40; i++) {
       boats.aurora.at = i % 10 === 5 ? null : place;
       await sail("aurora", 1);
@@ -1783,6 +1968,7 @@ describe("a boat", () => {
   });
 
   test("is still asked for it if another boat says hello with nearly the same sequence", async () => {
+    allowedForeignAcks = NEAR_SEQUENCES;
     startServer();
     await start("aurora", 2000, SPOT);
     server.pipeline.stop();

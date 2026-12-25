@@ -15,10 +15,11 @@ import { rememberDeparted } from "./senders";
 import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
-  isCurrent,
+  canAckAt,
   placesOf,
   preAuthRateLimited,
   runsAt,
+  SILENT_MS,
   type ClientRun,
   type Place
 } from "./context";
@@ -31,9 +32,6 @@ import {
   UDP_RATE_LIMIT_WINDOW,
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
-
-/** Longer than the longest heartbeatInterval: a client that is there has sent something. */
-const SILENT_MS = 150_000;
 
 /**
  * How much a session is needed: 1, but -1 if its client is gone. And 0 without an epoch or
@@ -137,6 +135,7 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     }),
     lastAckSeq: null,
     lastAckSentAt: 0,
+    lastAckHeard: null,
     hasReceivedData: false,
     lastPacketTime: Date.now(),
     heardAt: null,
@@ -353,8 +352,15 @@ export function buildSessionAck(
   });
 }
 
-/** Send the cumulative ACK of a session now. */
-export async function sendAck(ctx: ServerContext, session: ClientSession): Promise<void> {
+/**
+ * Send the cumulative ACK of a session now, to where the last new packet of its client came
+ * from, or to where the client has just sent DATA from again.
+ */
+export async function sendAck(
+  ctx: ServerContext,
+  session: ClientSession,
+  sentAgainFrom?: Place
+): Promise<void> {
   const { app, metrics } = ctx;
   const { key, sequenceTracker } = session;
   const { expectedSeq } = sequenceTracker;
@@ -362,10 +368,16 @@ export async function sendAck(ctx: ServerContext, session: ClientSession): Promi
     return;
   }
   const ackSeq = (expectedSeq - 1) >>> 0;
+  const { from = session, heard = null } = ctx.runs.get(key) ?? {};
+  const place = sentAgainFrom ?? from;
+  const isThere = !!sentAgainFrom || heard !== session.lastAckHeard;
+  const isPossible = canAckAt(ctx, session, place, isThere);
+  session.lastAckHeard = heard;
   session.lastAckSeq = ackSeq;
   session.lastAckSentAt = Date.now();
+  if (!isPossible) return;
   try {
-    if (!(await sendToClient(ctx, session, buildSessionAck(ctx, session, ackSeq)))) return;
+    await sendUDP(ctx, buildSessionAck(ctx, session, ackSeq), place);
     metrics.acksSent = (metrics.acksSent ?? 0) + 1;
     app.debug(`Sent ACK for client ${key}: seq=${ackSeq}`);
   } catch (err: unknown) {
@@ -384,8 +396,8 @@ function isAckDue(ctx: ServerContext, session: ClientSession): boolean {
   if ((expectedSeq - 1) >>> 0 !== session.lastAckSeq) {
     return true;
   }
-  // In case it got lost. But another client that is there by now would take it for an answer.
-  return Date.now() - session.lastAckSentAt >= ctx.ackResendInterval && isCurrent(ctx, session);
+  // In case it got lost.
+  return Date.now() - session.lastAckSentAt >= ctx.ackResendInterval;
 }
 
 /**
@@ -406,6 +418,7 @@ export async function sendFullStatusRequest(
 ): Promise<void> {
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
+  session.isStatusDue = false;
   let isSent = false;
   try {
     isSent = await sendToClient(ctx, session, packet);
@@ -415,6 +428,25 @@ export async function sendFullStatusRequest(
   if (isSent) {
     ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
   }
+}
+
+/**
+ * Ask a client that has just been heard for its full state: once in a session, if the
+ * operator enabled full-status-on-restart, and if an earlier request could not be sent.
+ */
+export function requestStatusIfDue(
+  ctx: ServerContext,
+  session: ClientSession,
+  secretKey: string
+): void {
+  const isFirst = !session.statusRequested && ctx.state.options?.requestFullStatusOnRestart;
+  if (!isFirst && !session.isStatusDue) return;
+  session.statusRequested = true;
+  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+    ctx.app.debug(
+      `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  });
 }
 
 /**

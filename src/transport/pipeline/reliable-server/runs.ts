@@ -140,6 +140,26 @@ export function noteData(ctx: ServerContext, run: ClientRun, sequence: number, p
   if (goesOn && !isResent) run.next = (sequence + 1) >>> 0;
 }
 
+/**
+ * The run that a HEARTBEAT comes from. It has the sequence of the client's next DATA, so it
+ * tells which one is there, if several have been.
+ */
+export function runOfHeartbeat(
+  ctx: ServerContext,
+  place: Place,
+  sequence: number
+): ClientRun | undefined {
+  const there = [...ctx.runs.values()]
+    .filter((run) => [run, run.from].some((known) => isSamePlace(known, place)))
+    .sort((a, b) => b.heard - a.heard);
+  return nearest(there, (run) => fromRun(run, sequence), reachOf);
+}
+
+/** A HEARTBEAT shows that a client is still where it was heard last, if it comes from there. */
+export function noteHeartbeat(run: ClientRun, place: Place): void {
+  if (isSamePlace(run.from, place)) run.seenAt = Date.now();
+}
+
 const MAX_KNOWN_PLACES = 2 * MAX_CLIENT_RUNS;
 /** Each one costs another try to verify a packet that is bound to an epoch. */
 const MAX_LIKELY_RUNS = 4;
@@ -170,6 +190,7 @@ function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place)
   mut.lastHeard = Math.max(performance.now(), mut.lastHeard + 0.001);
   run.heard = mut.lastHeard;
   run.from = { address, port };
+  run.seenAt = Date.now();
   // Also after another client at that IP address has said hello.
   if (isOpen(ctx, run.from)) remember(ctx, peerKeyOf(run.from));
 }
@@ -219,6 +240,7 @@ function addRun(
     resent: WINDOW,
     lastHello: null,
     heard: 0,
+    seenAt: 0,
     envelopes: {
       metadata: { last: null, chunks: new Map() },
       sources: { last: null, chunks: new Map() }

@@ -204,16 +204,27 @@ Optional fields (a receiver ignores fields it does not know):
 - HELLO: by its `epoch`, from any address.
 - DATA: by the epoch that its tag is bound to (§5.1), else by its sequence (below), from any address.
 - FLEET_ACK and FLEET_NAK: to the run whose stream they name, at the address and port that they come from.
-- METADATA and HEARTBEAT: to a run whose last HELLO came from the same address and port: the one heard last there. If their tag is bound to an epoch, to the run with that epoch, also if only its last new DATA came from there.
+- METADATA: to a run whose last HELLO came from the same address and port: the one heard last there. If its tag is bound to an epoch, to the run with that epoch, also if only its last new DATA came from there.
+- HEARTBEAT: to the run whose sequence it has, as for DATA after an outage (below). Only the runs count whose last HELLO, or whose last new DATA, came from the same address and port. If its tag is bound to an epoch, to the run with that epoch.
 
 **Address.** A run is where its last HELLO came from, and the server sends to it there. A mobile network can give the client another IP address, or its router another port. With `authenticatedHeaders`, its DATA still counts then:
 
-- The server answers it at the new address as well, with ACK, NAK and its requests, if no client at that IP address has said HELLO, or if it has answered at exactly that address and port before. Not while another client that has said HELLO from there is the one heard last there. HELLO_ACK and FLEET_DATA go there after the client's next HELLO.
+- The server answers it at the new address as well, with NAK and its requests, if no client at that IP address has said HELLO, or if it has answered at exactly that address and port before. Not while another client that has said HELLO from there is the one heard last there. ACKs go to the new address only (below), HELLO_ACK and FLEET_DATA after the client's next HELLO.
 - Else the client gets no answer there. It says HELLO again after 30 s without one (below), and then the server sends the last ACK and all that follows there.
 
 The server remembers the last 512 of these, IP addresses and address-port pairs counted together.
 
 Several runs can be at one address and port, because the client has restarted or another one has got the address. One that has said HELLO later (by `(epoch, timestamp)` if both are on the same vessel, else by `timestamp`) replaces another one if it was heard there after it, or if that one was heard elsewhere since. The server sends nothing for the replaced one there, and counts no NAK round until it can ask that client again. A recorded HELLO that is older than the client's last one does not replace the client.
+
+An ACK goes to where the last new DATA or HELLO of the client came from. If DATA that has arrived already comes from the address and port of its last HELLO, the ACK for that goes there, since somebody else can have been faster with a copy.
+
+An ACK can do harm at another client. Clients before 4.5 accept one that is ahead of all that they have sent. Then they drop packets that have not arrived, and ignore their own ACKs. So the server sends an ACK only to an address and port that belongs to its client, or to none as far as it knows:
+
+- Of the clients that were heard last there, by a HELLO or new DATA, it belongs to the last one to say HELLO there, in the order above. If none has, it belongs to the last one to say HELLO elsewhere, and if there is none either, to one without a HELLO.
+- No ACK is repeated where another of these clients has been heard since, unless its own client sends DATA once more from the address of its last HELLO.
+- In both, one that has sent nothing from there for 150 s, not even a HEARTBEAT, does not count if another one has, or if the client of the ACK has just done so.
+
+A client that has to wait for its ACK gets it after its own next HELLO, which it says after 30 s without an ACK from 4.1 on. Before 4.1, or if its clock is behind, it waits until the other one has been silent for 150 s. Its DATA counts meanwhile, and it gets NAKs, so what got lost is sent again.
 
 **DATA without a bound epoch.** The server knows which sequence a client sends next, from its last HELLO and the DATA since. One packet that is more than 1024 ahead of it, or behind what the client can send again, does not change that, since it can be of somebody else. Two in a row do. Up to 1024 sequences before the next one count as sent again, or 65,536 after a HELLO with `resync`.
 
@@ -392,8 +403,8 @@ The server also sends it, independent of those options and of their limits:
   such references keep arriving, so a lost request is not final.
 
 A request that cannot be sent, for example because another client has the
-address by now, waits for the client's next HELLO, as long as the session
-lasts.
+address by now, waits for the client's next DATA or HELLO from where the server
+answers, as long as the session lasts.
 
 On receipt the client clears its value-dedup and `pathThrottle` baselines and
 sends every structured `source` again on its next update, even when the

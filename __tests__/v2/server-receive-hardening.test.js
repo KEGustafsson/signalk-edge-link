@@ -371,17 +371,17 @@ test("all that is missing is asked for at once, also if it takes several packets
 test("a request for the full state that could not be sent is sent at the next HELLO", async () => {
   const ctx = makeCtx(makeApp());
   await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
-  const { send } = ctx.state.socketUdp;
   ctx.state.socketUdp.send = (_data, _port, _address, done) => done(new Error("unreachable"));
   const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
   await expect(request).rejects.toThrow("unreachable");
-  ctx.state.socketUdp.send = send;
+  // The first one is still being sent when the second HELLO comes.
+  const sending = [];
+  ctx.state.socketUdp.send = (data) => sending.push(data);
   for (let i = 0; i < 2; i++) {
     await sleep(2);
     await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
   }
-  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
-  expect(requests).toHaveLength(1);
+  expect(sending.map((data) => data[3])).toEqual([PacketType.FULL_STATUS_REQUEST]);
 });
 
 describe("F15/F16: clients behind one address", () => {
@@ -468,15 +468,18 @@ describe("F15/F16: clients behind one address", () => {
     await receivePacket(ctx, await dataPacket(0, 1), SECRET, client);
     await sendPeriodicACKs(ctx);
     expect(await repeated()).toEqual([0]);
-    // It would take that for the answer to its own packets.
-    await receivePacket(ctx, helloPacket(9_000_000, { epoch: 2000 }), SECRET, client);
+    // It would take that for the answer to its own packets. Also if its HELLO got lost.
+    await receivePacket(ctx, await dataPacket(2_000_000_000, 3), SECRET, client);
     expect(await repeated()).toEqual([]);
     await receivePacket(ctx, await dataPacket(1, 2), SECRET, client);
     expect(await repeated()).toEqual([1]);
-    // Also if its HELLO got lost.
-    await receivePacket(ctx, await dataPacket(2_000_000_000, 3), SECRET, client);
-    await sendPeriodicACKs(ctx);
-    expect(await repeated()).toEqual([2_000_000_000]);
+    await receivePacket(ctx, helloPacket(9_000_000, { epoch: 2000 }), SECRET, client);
+    expect(await repeated()).toEqual([]);
+    // Then the first one has to say hello again.
+    await receivePacket(ctx, await dataPacket(2, 4), SECRET, client);
+    expect(await repeated()).toEqual([]);
+    await receivePacket(ctx, helloPacket(3, { epoch: 1000 }), SECRET, client);
+    expect(await repeated()).toEqual([2]);
     clock.mockRestore();
   });
 });
@@ -527,6 +530,27 @@ describe("an ACK goes to its own client only", () => {
     await receivePacket(ctx, packets[0], SECRET, from);
     expect(ctx.metrics.duplicatePackets).toBe(1);
     expect(acksAt(ctx, from)).toEqual(acks);
+  });
+
+  // Clients before 4.5 can take it for their own, and drop what has not arrived.
+  test.each([
+    ["another one that is late there", 1005, false],
+    ["one that has not said hello", 900_000, false],
+    ["one that was there before", 50_000, true]
+  ])("so none at the address of another client for a packet of %s", async (_, seq, wasThere) => {
+    if (wasThere) {
+      const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
+      const hello = helloPacket(seq, { epoch: 3 });
+      clock.mockRestore();
+      await receivePacket(ctx, hello, SECRET, client);
+    }
+    ctx.sent.length = 0;
+    for (const packet of [await dataPacket(seq, 1), await dataPacket(1001, 1)]) {
+      await receivePacket(ctx, packet, SECRET, client);
+      await sendPeriodicACKs(ctx);
+    }
+    expect(ctx.metrics.dataPacketsReceived).toBe(8);
+    expect(acksAt(ctx, client)).toEqual([1001]);
   });
 
   test("not for a copy of an earlier run that the server has forgotten", async () => {

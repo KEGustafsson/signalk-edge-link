@@ -108,6 +108,31 @@ test("heartbeats keep an idle sender's session", async () => {
   expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
 });
 
+// Its data has come from elsewhere once.
+test.each([
+  ["elsewhere", { address: "10.0.0.9", port: 1000 }],
+  ["the address of its HELLO", alpha]
+])("heartbeats from %s keep an idle sender's session then", async (_, place) => {
+  await hello(alpha, "alpha", undefined, { epoch: 1000 });
+  await pipeline.receivePacket(dataPacket(), SECRET_KEY, { address: "10.0.0.9", port: 1000 });
+  for (let i = 0; i < 10; i++) {
+    wait(MINUTE);
+    await pipeline.receivePacket(client.buildHeartbeatPacket(), SECRET_KEY, place);
+  }
+  expect(pipeline.getMetrics().sessions).toHaveLength(1);
+  expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
+});
+
+test("heartbeats keep the session of a client that has lost very many packets", async () => {
+  await hello(alpha, "alpha");
+  client.setSequence(5000);
+  for (let i = 0; i < 10; i++) {
+    wait(MINUTE);
+    await pipeline.receivePacket(client.buildHeartbeatPacket(), SECRET_KEY, alpha);
+  }
+  expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
+});
+
 describe("a boat that says which one it is", () => {
   const moved = { ...alpha, port: 1001 };
   const other = { address: "10.0.0.2", port: 1000 };

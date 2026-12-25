@@ -24,6 +24,7 @@ import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../../codec/
 import { ParsedPacket } from "../../../codec/packet-codec";
 import {
   recordDataReceipt,
+  requestStatusIfDue,
   sendFullStatusRequest,
   sessionOf,
   udpPacketRateLimited
@@ -238,16 +239,8 @@ function trackDataSequence(
     session.hasReceivedData = true;
     session.heardAt = metrics.lastHeardAt;
   }
-  // On first DATA from a new session, request full-status replay if enabled.
-  if (session && !session.statusRequested && state.options?.requestFullStatusOnRestart) {
-    session.statusRequested = true;
-    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-      app.debug(
-        `[v2-server] FULL_STATUS_REQUEST (data trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
-  }
   if (session) {
+    requestStatusIfDue(ctx, session, secretKey);
     updateLossWindow(ctx, session, parsed.sequence >>> 0, seqResult.resynced);
   }
 }

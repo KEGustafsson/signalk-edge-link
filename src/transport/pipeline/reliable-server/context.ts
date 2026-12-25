@@ -63,6 +63,8 @@ export interface ClientSession {
   sequenceTracker: ClientWindow;
   lastAckSeq: number | null;
   lastAckSentAt: number;
+  /** When the client had been heard last, at the time of the last ACK. */
+  lastAckHeard: number | null;
   hasReceivedData: boolean;
   lastPacketTime: number;
   /**
@@ -87,7 +89,7 @@ export interface ClientSession {
    *  sender-restart detection so a restarted client gets re-primed. */
   statusRequested: boolean;
   /** The last FULL_STATUS_REQUEST could not be sent, for example because another client has
-   *  the address by now. It is due at the client's next HELLO. */
+   *  the address by now. It is due when the client is heard again. */
   isStatusDue: boolean;
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */
@@ -166,6 +168,8 @@ export interface ClientRun extends Place {
   identity?: Pick<ClientSession, "clientId" | "sourceClientInstanceId" | "sender">;
   /** The performance.now() of its last new DATA or newer HELLO. No two runs have the same. */
   heard: number;
+  /** The Date.now() of the last sign that it is still where that came from. */
+  seenAt: number;
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
   /** Kept apart, so source resends cannot make in-flight metadata chunks look stale. */
@@ -338,6 +342,60 @@ export function placesOf(ctx: ServerContext, session: ClientSession): Place[] {
   const isAlsoThere =
     !isSamePlace(from, session) && isOpen(ctx, from) && !isTaken(ctx, from, heard);
   return [...(isReplaced(ctx, session) ? [] : [session]), ...(isAlsoThere ? [from] : [])];
+}
+
+/** Longer than the longest heartbeatInterval: a client that is there has sent something. */
+export const SILENT_MS = 150_000;
+
+/** Whether a client is gone from where it was heard last, as far as is known. */
+const isSilent = ({ seenAt }: ClientRun): boolean => seenAt < Date.now() - SILENT_MS;
+
+/** Of the clients heard last at a place, the first in this order. Those silent since come last. */
+function firstAt(
+  { runs }: ServerContext,
+  place: Place,
+  order: (a: ClientRun, b: ClientRun) => number
+): ClientRun | undefined {
+  const [first] = [...runs.values()]
+    .filter((run) => isSamePlace(run.from, place))
+    .sort((a, b) => Number(isSilent(a)) - Number(isSilent(b)) || order(a, b));
+  return first;
+}
+
+/**
+ * The client that a place belongs to: the last one to say hello there, or else elsewhere. One
+ * that has not said hello yet comes last, as its packets can be recorded ones.
+ */
+function ownerOf(ctx: ServerContext, place: Place): ClientRun | undefined {
+  const rank = (run: ClientRun) => (run.lastHello ? 1 + Number(isSamePlace(run, place)) : 0);
+  return firstAt(
+    ctx,
+    place,
+    (a, b) => rank(b) - rank(a) || Number(saidHelloLater(b, a)) - Number(saidHelloLater(a, b))
+  );
+}
+
+/**
+ * Whether an ACK of a client can go to a place: not if the server knows of another client
+ * there. That one could take it for one of its own, and drop what has not arrived. Clients
+ * before 4.5 do that with any that is ahead of what they have sent.
+ *
+ * @param isThere - whether the client has sent something from there since its last ACK
+ */
+export function canAckAt(
+  ctx: ServerContext,
+  session: ClientSession,
+  place: Place,
+  isThere: boolean
+): boolean {
+  const isItsOwn = (run: ClientRun | undefined): boolean =>
+    !run || run.key === session.key || (isThere && isSilent(run));
+  return (
+    (isSamePlace(session, place) || isOpen(ctx, place)) &&
+    isItsOwn(ownerOf(ctx, place)) &&
+    // Else another client can have come there since, whose HELLO got lost.
+    (isThere || isItsOwn(firstAt(ctx, place, (a, b) => b.heard - a.heard)))
+  );
 }
 
 /**

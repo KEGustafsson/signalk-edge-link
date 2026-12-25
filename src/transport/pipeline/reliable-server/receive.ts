@@ -20,7 +20,7 @@ import {
   noteHeard,
   sendUDP,
   sendMetaRequest,
-  sendFullStatusRequest,
+  requestStatusIfDue,
   sessionOf,
   udpPacketRateLimited
 } from "./sessions";
@@ -29,14 +29,14 @@ import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { ensureFleetMetrics } from "../../fleet/common";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
-import { peerKeyOf, preAuthRateLimited, runsAt, verifyHbProbe } from "./context";
+import { peerKeyOf, preAuthRateLimited, verifyHbProbe } from "./context";
 import {
   placeWindow,
   resetDedupBaseline,
   resetMetadataOrder,
   restartFarWindow
 } from "./hello-resync";
-import { likelyRuns, runOfHello } from "./runs";
+import { likelyRuns, noteHeartbeat, runOfHeartbeat, runOfHello } from "./runs";
 import { releaseSlotAt } from "./telemetry";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 
@@ -217,7 +217,7 @@ function applyHello(
  * fresh metadata snapshot, and (when enabled) a full values snapshot.
  */
 function primeSessionRequests(ctx: ServerContext, session: ClientSession, secretKey: string): void {
-  const { app, state } = ctx;
+  const { app } = ctx;
   // HELLO is the earliest reliable indication of a live peer, so use it to
   // demand a fresh metadata snapshot. Capped at one per session.
   if (!session.metaRequested) {
@@ -228,17 +228,7 @@ function primeSessionRequests(ctx: ServerContext, session: ClientSession, secret
       );
     });
   }
-  // If the operator enabled full-status-on-restart, also request a values
-  // snapshot. Capped at one per session. Also if one could not be sent before.
-  const isFirst = !session.statusRequested && state.options?.requestFullStatusOnRestart;
-  if (isFirst || session.isStatusDue) {
-    session.statusRequested = true;
-    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-      app.debug(
-        `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
-  }
+  requestStatusIfDue(ctx, session, secretKey);
 }
 
 /** Handle a HELLO (0x05) packet: bind identity and prime meta/status requests. */
@@ -334,7 +324,8 @@ async function dispatchByType(
   switch (parsed.type) {
     case PacketType.HEARTBEAT: {
       ctx.app.debug("v2 heartbeat received");
-      const run = verified ?? (rinfo && runsAt(ctx, rinfo)[0]);
+      const run = verified ?? (rinfo && runOfHeartbeat(ctx, rinfo, parsed.sequence));
+      if (run && rinfo) noteHeartbeat(run, rinfo);
       noteHeard(ctx, run && ctx.clientSessions.get(run.key));
       return;
     }
