@@ -28,6 +28,7 @@ import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
 import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
+  memberSessions,
   onFleetDelta,
   queueJoinSnapshots,
   refreshMemberCount,
@@ -366,7 +367,7 @@ export function startFleet(ctx: ServerContext): void {
   fleet.snapshotCache = null;
   // Sessions that kept their stream across a stop (socket recovery) missed
   // every live delta while unsubscribed; resend current values.
-  for (const session of acceptedSessions(ctx)) {
+  for (const session of memberSessions(ctx)) {
     session.fleet!.snapshotDue = true;
   }
   const manager = ctx.app.subscriptionmanager;

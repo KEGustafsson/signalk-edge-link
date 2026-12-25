@@ -20,10 +20,15 @@ const {
   createSessionState,
   fleetOriginRejected,
   onFleetDelta,
+  queueJoinSnapshots,
   releaseVessels,
   requeuePending
 } = require("../../src/transport/pipeline/reliable-server/fleet");
-const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
+const {
+  fleetTick,
+  startFleet,
+  stopFleet
+} = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { receivePacket } = require("../../src/transport/pipeline/reliable-server/receive");
 const {
   handleFleetAck,
@@ -52,7 +57,10 @@ const sessionAt = (ctx, place) => sessionOf(ctx, runOfData(ctx, place, 1));
 const greet = (ctx, place, order) => runOfHello(ctx, place, { order, sequence: 1, resync: false });
 
 /** A server context with one accepted fleet session and a captured socket. */
-function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000" } = {}) {
+function makeServer(
+  fleetSharing,
+  { confirmed = true, serverMmsi = "999000000", options = {} } = {}
+) {
   const packets = [];
   const app = {
     debug: () => {},
@@ -60,7 +68,12 @@ function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000" }
     getSelfPath: (path) => (path === "mmsi" ? serverMmsi : undefined)
   };
   const state = {
-    options: { secretKey, protocolVersion: 3, fleetSharing: { enabled: true, ...fleetSharing } },
+    options: {
+      secretKey,
+      protocolVersion: 3,
+      fleetSharing: { enabled: true, ...fleetSharing },
+      ...options
+    },
     socketUdp: {
       send: (pkt, _port, _address, cb) => {
         packets.push(Buffer.from(pkt));
@@ -404,19 +417,81 @@ describe("fleet return routability", () => {
   });
 });
 
-test("a FLEET_ACK is for the session whose stream it names, also if another has its address", () => {
-  const { ctx } = makeServer({});
+describe("two clients have said hello from one address", () => {
   const place = { address: "10.0.0.2", port: 2 };
-  const [first, second] = [1, 2].map((epoch) => {
-    const session = sessionOf(ctx, greet(ctx, place, { epoch, ts: epoch * 1000 }));
-    const identity = { self: `vessels.${epoch}`, nonce: "0123456789abcdef" };
-    session.fleet = createSessionState(ctx, identity);
-    return session;
+  /** The second one has replaced the first one. */
+  const start = (options) => {
+    const { ctx, packets } = makeServer({ scope: "all" }, { options });
+    const sessions = [1, 2].map((epoch) => {
+      const session = sessionOf(ctx, greet(ctx, place, { epoch, ts: epoch * 1000 }));
+      const identity = { self: `vessels.${epoch}`, nonce: "0123456789abcdef" };
+      session.fleet = createSessionState(ctx, identity);
+      session.lastPacketTime = 1000;
+      return session;
+    });
+    return { ctx, sessions, packets };
+  };
+  const ackOf = (ctx, { fleet }) =>
+    ctx.packetParser.parseHeader(ctx.packetBuilder.buildFleetAckPacket(fleet.stream, 0xffffffff), {
+      epoch: 0
+    });
+
+  test("a FLEET_ACK is for the one whose stream it names", () => {
+    const { ctx, sessions } = start();
+    handleFleetAck(ctx, ackOf(ctx, sessions[0]), place);
+    expect(sessions.map(({ fleet }) => fleet.confirmed)).toEqual([true, false]);
+    expect(ctx.metrics.fleet.staleStreamPackets).toBe(0);
   });
-  const packet = ctx.packetBuilder.buildFleetAckPacket(first.fleet.stream, 0xffffffff);
-  handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), place);
-  expect([first.fleet.confirmed, second.fleet.confirmed]).toEqual([true, false]);
-  expect(ctx.metrics.fleet.staleStreamPackets).toBe(0);
+
+  test.each([
+    ["FLEET_ACK", (builder, stream) => builder.buildFleetAckPacket(stream, 0xffffffff)],
+    ["FLEET_NAK", (builder, stream) => builder.buildFleetNakPacket(stream, [0])]
+  ])("a %s bound to an epoch counts only for the stream of its client", async (_, build) => {
+    const bound = { epochBoundAuth: true, authenticatedHeaders: true };
+    const { ctx, sessions } = start(bound);
+    const builder = new PacketBuilder({
+      protocolVersion: 3,
+      secretKey,
+      ...bound,
+      connectionEpoch: 2
+    });
+    for (const { fleet } of sessions) {
+      await receivePacket(ctx, build(builder, fleet.stream), secretKey, place);
+    }
+    expect(sessions.map(({ fleet }) => fleet.confirmed)).toEqual([false, true]);
+    expect(ctx.metrics.fleet.staleStreamPackets).toBe(1);
+  });
+
+  test("a FLEET_ACK of the one that has left does not keep its session", () => {
+    const { ctx, sessions } = start();
+    for (const session of sessions) {
+      handleFleetAck(ctx, ackOf(ctx, session), place);
+    }
+    expect(sessions.map(({ lastPacketTime }) => lastPacketTime > 1000)).toEqual([false, true]);
+  });
+
+  const leaf = { value: 1, $source: "s", timestamp: new Date().toISOString() };
+  const update = { $source: "s", timestamp: leaf.timestamp, values: [{ path: "a", value: 1 }] };
+  test.each([
+    ["another vessel has joined", (ctx, joined) => queueJoinSnapshots(ctx, joined, "vessels.2")],
+    ["the server has a new socket", (ctx) => [startFleet, stopFleet].forEach((step) => step(ctx))],
+    ["they change", (ctx) => onFleetDelta(ctx, { context: "vessels.2", updates: [update] })]
+  ])("the first one gets the values when it is back if %s meanwhile", async (_, happen) => {
+    const { ctx, sessions, packets } = start();
+    const [first, second] = sessions;
+    ctx.app.signalk = { retrieve: () => ({ vessels: { 2: { a: leaf } } }) };
+    first.fleet.confirmed = true;
+    happen(ctx, second);
+    greet(ctx, place, { epoch: 1, ts: 3000 });
+    await fleetTick(ctx);
+    const isForFirst = (packet) =>
+      ctx.packetParser.parseHeader(packet, { epoch: 0 }).payload.readUInt32BE(0) ===
+      first.fleet.stream;
+    const deltas = await decodeAll(packets.filter(isForFirst));
+    expect(deltas).toMatchObject([
+      { context: "vessels.2", updates: [{ values: [{ path: "a", value: 1 }] }] }
+    ]);
+  });
 });
 
 test.each([

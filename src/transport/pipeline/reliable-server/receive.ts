@@ -343,10 +343,10 @@ async function dispatchByType(
       }
       return;
     case PacketType.FLEET_ACK:
-      handleFleetAck(ctx, parsed, rinfo);
+      handleFleetAck(ctx, parsed, rinfo, verified);
       return;
     case PacketType.FLEET_NAK:
-      await handleFleetNak(ctx, parsed, rinfo);
+      await handleFleetNak(ctx, parsed, rinfo, verified);
       return;
     case PacketType.DATA:
       handleDataPacket(ctx, packet, parsed, secretKey, rinfo, verified);

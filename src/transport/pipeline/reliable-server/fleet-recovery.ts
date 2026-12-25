@@ -17,7 +17,14 @@ import {
   FLEET_RETRANSMIT_AFTER_MS
 } from "../../../foundation/constants";
 import { ensureFleetMetrics } from "../../fleet/common";
-import { isReplaced, runsAt, type ClientSession, type Place, type ServerContext } from "./context";
+import {
+  isReplaced,
+  runsAt,
+  type ClientRun,
+  type ClientSession,
+  type Place,
+  type ServerContext
+} from "./context";
 import type { FleetSessionState } from "./fleet";
 import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
@@ -147,13 +154,19 @@ export async function retransmitStale(
   await retransmit(ctx, session, stale);
 }
 
-/** The session at an address that a fleet stream goes to. A packet of another is counted. */
+/**
+ * The session at an address that a fleet stream goes to. A packet of another is counted. One
+ * that is bound to an epoch is only for a client with this epoch.
+ */
 function sessionOfStream(
   ctx: ServerContext,
   stream: number,
-  rinfo?: Place
+  rinfo?: Place,
+  verified?: ClientRun
 ): (ClientSession & { fleet: FleetSessionState }) | null {
-  const sessions = (rinfo ? runsAt(ctx, rinfo) : []).map(({ key }) => ctx.clientSessions.get(key));
+  const sessions = (rinfo ? runsAt(ctx, rinfo) : [])
+    .filter(({ epoch }) => !verified || epoch === verified.epoch)
+    .map(({ key }) => ctx.clientSessions.get(key));
   const session = sessions.find((other) => other?.fleet?.stream === stream);
   if (!session) {
     if (sessions.some((other) => other?.fleet)) {
@@ -161,14 +174,20 @@ function sessionOfStream(
     }
     return null;
   }
-  session.lastPacketTime = Date.now();
+  // A late one of a client that has left keeps neither its session nor its vessel.
+  if (!isReplaced(ctx, session)) session.lastPacketTime = Date.now();
   return session as ClientSession & { fleet: FleetSessionState };
 }
 
 /** FLEET_ACK from a client: release acknowledged packets. */
-export function handleFleetAck(ctx: ServerContext, parsed: ParsedPacket, rinfo?: Place): void {
+export function handleFleetAck(
+  ctx: ServerContext,
+  parsed: ParsedPacket,
+  rinfo?: Place,
+  verified?: ClientRun
+): void {
   const { stream, sequence } = ctx.packetParser.parseFleetAckPayload(parsed.payload);
-  const session = sessionOfStream(ctx, stream, rinfo);
+  const session = sessionOfStream(ctx, stream, rinfo, verified);
   if (!session) {
     return;
   }
@@ -193,10 +212,11 @@ export function handleFleetAck(ctx: ServerContext, parsed: ParsedPacket, rinfo?:
 export async function handleFleetNak(
   ctx: ServerContext,
   parsed: ParsedPacket,
-  rinfo?: Place
+  rinfo?: Place,
+  verified?: ClientRun
 ): Promise<void> {
   const { stream, missing } = ctx.packetParser.parseFleetNakPayload(parsed.payload);
-  const session = sessionOfStream(ctx, stream, rinfo);
+  const session = sessionOfStream(ctx, stream, rinfo, verified);
   if (!session) {
     return;
   }

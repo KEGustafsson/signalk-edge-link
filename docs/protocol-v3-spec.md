@@ -203,7 +203,7 @@ Optional fields (a receiver ignores fields it does not know):
 
 - HELLO: by its `epoch`, from any address.
 - DATA: by the epoch that its tag is bound to (§5.1), else by its sequence (below), from any address.
-- FLEET_ACK and FLEET_NAK: to the run whose stream they name, at the address and port that they come from.
+- FLEET_ACK and FLEET_NAK: to the run whose stream they name, at the address and port that they come from. If their tag is bound to an epoch, only if the run has this epoch.
 - METADATA: to a run whose last HELLO came from the same address and port: the one heard last there. If its tag is bound to an epoch, to the run with that epoch, also if only its last new DATA came from there.
 - HEARTBEAT: to the run whose sequence it has, as for DATA after an outage (below). Only the runs count whose last HELLO, or whose last new DATA, came from the same address and port. If its tag is bound to an epoch, to the run with that epoch.
 

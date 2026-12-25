@@ -215,12 +215,13 @@ export function releaseVessels(ctx: ServerContext): void {
   for (const context of ctx.fleet?.members.keys() ?? []) memberSession(ctx, context);
 }
 
-/** The members, but not those whose address another client has by now. */
-export function acceptedSessions(ctx: ServerContext): ClientSession[] {
-  return [...ctx.clientSessions.values()].filter(
-    (session) => session.fleet && !isReplaced(ctx, session)
-  );
-}
+/** The members. What they are to get is kept for each, also while another client has its address. */
+export const memberSessions = (ctx: ServerContext): ClientSession[] =>
+  [...ctx.clientSessions.values()].filter((session) => session.fleet);
+
+/** The members that data goes to: not those whose address another client has by now. */
+export const acceptedSessions = (ctx: ServerContext): ClientSession[] =>
+  memberSessions(ctx).filter((session) => !isReplaced(ctx, session));
 
 export function refreshMemberCount(ctx: ServerContext): void {
   ensureFleetMetrics(ctx.metrics).members = acceptedSessions(ctx).length;
@@ -382,17 +383,13 @@ export function resumeSnapshot(ctx: ServerContext, session: ClientSession): void
   // resumes from it.
 }
 
-/** Live delta from the server's Signal K tree: fan out to accepted sessions. */
+/** Live delta from the server's Signal K tree: fan out to the members. */
 export function onFleetDelta(ctx: ServerContext, delta: Delta): void {
   if (!ctx.fleet || !delta) {
     return;
   }
   noteLiveDelta(ctx, delta);
-  for (const session of ctx.clientSessions.values()) {
-    if (session.fleet) {
-      enqueueDelta(ctx, session, delta);
-    }
-  }
+  for (const session of memberSessions(ctx)) enqueueDelta(ctx, session, delta);
 }
 
 /** The session's byte-rate ceiling: the lower of the server's and the client's request. */
@@ -512,7 +509,7 @@ export function queueJoinSnapshots(
     ensureFleetMetrics(ctx.metrics).snapshotsSent++;
     return;
   }
-  for (const other of acceptedSessions(ctx)) {
+  for (const other of memberSessions(ctx)) {
     if (other === session) {
       continue;
     }
