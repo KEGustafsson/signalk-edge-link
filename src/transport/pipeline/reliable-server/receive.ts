@@ -328,7 +328,7 @@ async function dispatchByType(
       const session = run && ctx.clientSessions.get(run.key);
       if (run && rinfo) noteSign(ctx, run, rinfo);
       noteHeard(ctx, session);
-      if (session) requestStatusIfDue(ctx, session, secretKey, rinfo);
+      if (session) requestStatusIfDue(ctx, session, secretKey);
       return;
     }
     case PacketType.HELLO:

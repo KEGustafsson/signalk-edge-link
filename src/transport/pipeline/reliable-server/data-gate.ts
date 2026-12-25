@@ -50,12 +50,11 @@ function refuse(
   if (run && session?.sequenceTracker.receivedSeqs.has(sequence)) {
     app.debug(`v2 duplicate DATA rejected: seq=${sequence}`);
     metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
-    noteSign(ctx, run, place);
     // The client sends it again, so it has not got the ACK. If that comes from the address of
     // its last HELLO, it is there, even if somebody was faster with a copy from elsewhere.
-    const heardFrom = isSamePlace(session, place) ? place : undefined;
-    void sendAck(ctx, session, heardFrom);
-    requestStatusIfDue(ctx, session, ctx.state.options?.secretKey ?? "", heardFrom);
+    noteSign(ctx, run, place);
+    void sendAck(ctx, session);
+    requestStatusIfDue(ctx, session, ctx.state.options?.secretKey ?? "");
     return;
   }
   app.debug(`v2 replayed DATA rejected from ${peerKeyOf(place)}: seq=${sequence}`);

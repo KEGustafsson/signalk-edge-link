@@ -373,7 +373,8 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   markHeard(ctx, run, place);
   run.greeted = run.heard;
   if (taken.length > 0) goOnInSession(ctx, run, sequence);
-  for (const other of taken) {
+  // Elsewhere, it can be of another client, which still has to be asked.
+  for (const other of taken.filter((unnamed) => isSamePlace(unnamed, place))) {
     run.isStatusKeptBack ||= other.isStatusKeptBack;
     // Another unknown client can use this one next.
     other.isStatusKeptBack = false;

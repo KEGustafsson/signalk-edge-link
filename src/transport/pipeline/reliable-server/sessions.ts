@@ -17,6 +17,7 @@ import {
   bindBuilderEpochForPeer,
   isAt,
   isSamePlace,
+  lastPlaceOf,
   placesOf,
   preAuthRateLimited,
   runsAt,
@@ -349,15 +350,8 @@ export function buildSessionAck(
   });
 }
 
-/**
- * Send the cumulative ACK of a session now, to where the client has just been heard, or else
- * to where its last new packet came from.
- */
-export async function sendAck(
-  ctx: ServerContext,
-  session: ClientSession,
-  heardFrom?: Place
-): Promise<void> {
+/** Send the cumulative ACK of a session now, to where the client was heard last. */
+export async function sendAck(ctx: ServerContext, session: ClientSession): Promise<void> {
   const { app, metrics } = ctx;
   const { key, sequenceTracker } = session;
   const { expectedSeq } = sequenceTracker;
@@ -365,7 +359,8 @@ export async function sendAck(
     return;
   }
   const ackSeq = (expectedSeq - 1) >>> 0;
-  const place = heardFrom ?? ctx.runs.get(key)?.from ?? session;
+  const run = ctx.runs.get(key);
+  const place = run ? lastPlaceOf(run) : session;
   session.isAckKeptBack = !isAt(ctx, session, place);
   session.lastAckSeq = ackSeq;
   session.lastAckSentAt = Date.now();
@@ -408,22 +403,22 @@ export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
 export async function sendFullStatusRequest(
   ctx: ServerContext,
   session: ClientSession,
-  secretKey: string,
-  heardFrom?: Place
+  secretKey: string
 ): Promise<void> {
   const run = ctx.runs.get(session.key);
   if (!run) return;
-  const place = heardFrom ?? run.from;
+  const place = lastPlaceOf(run);
   run.isStatusKeptBack = !isAt(ctx, session, place);
   if (run.isStatusKeptBack) return;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  // If a copy of its last DATA came from elsewhere, the client is still at its address.
-  const isAlsoThere = !isSamePlace(session, place) && isAt(ctx, session, session);
+  // Its last sign can be a copy from elsewhere, or late: then the client is at the other place.
+  const other = isSamePlace(run.from, place) ? session : run.from;
+  const isAlsoThere = !isSamePlace(other, place) && isAt(ctx, session, other);
   const send = async (to: Place) => {
     await sendUDP(ctx, packet, to);
   };
-  const [sent] = await Promise.allSettled([place, ...(isAlsoThere ? [session] : [])].map(send));
+  const [sent] = await Promise.allSettled([place, ...(isAlsoThere ? [other] : [])].map(send));
   if (sent.status === "rejected") {
     run.isStatusKeptBack = true;
     throw sent.reason;
@@ -438,13 +433,12 @@ export async function sendFullStatusRequest(
 export function requestStatusIfDue(
   ctx: ServerContext,
   session: ClientSession,
-  secretKey: string,
-  heardFrom?: Place
+  secretKey: string
 ): void {
   const isFirst = !session.statusRequested && ctx.state.options?.requestFullStatusOnRestart;
   if (!isFirst && !ctx.runs.get(session.key)?.isStatusKeptBack) return;
   session.statusRequested = true;
-  sendFullStatusRequest(ctx, session, secretKey, heardFrom).catch((err: unknown) => {
+  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
     ctx.app.debug(
       `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
     );

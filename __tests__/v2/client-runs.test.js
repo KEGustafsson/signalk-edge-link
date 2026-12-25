@@ -2177,6 +2177,33 @@ describe("a boat", () => {
     expect(askedAt()).toEqual(["10.0.0.1:1000"]);
   });
 
+  test("is asked for it at once where its last heartbeat came from", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 1);
+    boats.aurora.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    boats.aurora.at = SPOT;
+    await pass(26);
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(askedAt()).toEqual(["10.0.0.1:1000"]);
+  });
+
+  test("is asked for it where its data comes from, though a heartbeat of before arrives late", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    boats.aurora.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    await pass(25);
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 1);
+    arriveAt(SPOT, recorded("aurora", PacketType.HEARTBEAT)[0]);
+    await settle();
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(isSentTo(ELSEWHERE, PacketType.FULL_STATUS_REQUEST)).toBe(true);
+  });
+
   test("is asked for it in its next session if it has lost the one in which it could not be", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -2248,6 +2275,20 @@ describe("a boat", () => {
     await start("borealis", 3000, SPOT);
     server.pipeline.requestFullStatusFromAllClients();
     await settle();
+    expect(askedAt()).toEqual(["10.0.0.2:2000"]);
+  });
+
+  test("is not asked for the state of an unknown one elsewhere that has nearly the same numbers", async () => {
+    startServer();
+    await start("borealis", 3000, null, { initialSequence: 5000 });
+    boats.borealis.at = ELSEWHERE;
+    await sail("borealis", 3);
+    await pass(20);
+    server.pipeline.requestFullStatusFromAllClients();
+    await start("aurora", 2000, SPOT, { initialSequence: 5000 + NEAR_SEQUENCES });
+    expect(askedAt()).toEqual([]);
+    boats.borealis.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    await pass(25);
     expect(askedAt()).toEqual(["10.0.0.2:2000"]);
   });
 

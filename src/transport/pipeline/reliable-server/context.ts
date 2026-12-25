@@ -363,6 +363,10 @@ function lastSignAt(run: ClientRun, place: Place): number {
   return isSamePlace(run, place) ? run.addressSeenAt : -Infinity;
 }
 
+/** Where the last sign of a client came from: where it was heard last, or its address. */
+export const lastPlaceOf = (run: ClientRun): Place =>
+  run.addressSeenAt > run.seenAt ? run : run.from;
+
 /** When the last HELLO of a run came from a place, as {@link ClientRun.heard}. Else 0. */
 const greetedAt = (run: ClientRun, place: Place): number =>
   isSamePlace(run, place) ? run.greeted : 0;
