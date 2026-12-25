@@ -615,11 +615,19 @@ export class SequenceTracker {
     }
     this._pendingNAKs.clear();
     if (batch.length > 0 && this.onLossDetected(batch) === false) {
-      batch.forEach((seq) => {
-        this._cancelNAK(seq);
-        this._scheduleNAK(seq, this.maxNakInterval);
-      });
+      batch.forEach((seq) => this._takeBackRound(seq));
     }
+  }
+
+  /**
+   * Let the round of a sequence not count, and try again later.
+   * @private
+   */
+  private _takeBackRound(sequence: number): void {
+    const attempts = (this._nakAttempts.get(sequence) ?? 1) - 1;
+    this._cancelNAK(sequence);
+    this._nakAttempts.set(sequence, attempts);
+    this._scheduleNAK(sequence, this.maxNakInterval);
   }
 
   /**

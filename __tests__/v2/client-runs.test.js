@@ -1132,6 +1132,20 @@ describe("the fleet", () => {
     expect(dataTo(SPOT)).toEqual([]);
   });
 
+  test("sends nothing where another boat gets the address while a packet is encoded", async () => {
+    const [hello] = await unheard("cumulus", 4000, fleet);
+    await sendValue("borealis");
+    await settle();
+    answers = [];
+    jest.advanceTimersByTime(SECOND);
+    arriveAt(SPOT, hello);
+    await settle();
+    expect(dataTo(SPOT)).toEqual([]);
+    // It goes on when the boat is heard there again.
+    await sail("aurora", 2);
+    await fleetDelivers("borealis", "aurora");
+  });
+
   test("counts no conflict when a boat restarts at its address", async () => {
     leave("aurora");
     await start("aurora", 2001, SPOT, fleet);

@@ -22,7 +22,7 @@ import {
 import { ensureFleetMetrics } from "../../fleet/common";
 import type { Delta, DeltaUpdate } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
-import { bindBuilderEpochForPeer } from "./context";
+import { bindBuilderEpochForPeer, isReplaced } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
 import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
@@ -160,7 +160,7 @@ function deferChunk(
  * MAX_SAFE_UDP_PAYLOAD is split in half and each half sent on its own, so a
  * large value travels alone instead of fragmenting its neighbours' packet.
  * Each packet goes out only when the byte budget covers it (budgetCovers).
- * False if the session left or the budget ran out.
+ * False if the session left, another client has its address, or the budget ran out.
  */
 async function sendChunk(
   ctx: ServerContext,
@@ -212,7 +212,8 @@ async function sendChunk(
       `[fleet] ${values[0].context} ${values[0].path} needs ${packet.length} bytes; sent alone`
     );
   }
-  if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
+  // While these were encoded, another client can have got the address.
+  if (isReplaced(ctx, session) || (!fleetSession.confirmed && unconfirmedHeld(fleetSession))) {
     // Until the client proves it receives here: one FLEET_DATA in flight,
     // and a new one at most once per keepalive interval, so a lost first
     // packet cannot stall the stream and a spoofed address gets a trickle.
