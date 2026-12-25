@@ -620,7 +620,8 @@ export class SequenceTracker {
   }
 
   /**
-   * Let the round of a sequence not count, and try again later.
+   * The last round could not be sent and does not count. Those before it still do, so they
+   * are read before `_cancelNAK` forgets them.
    * @private
    */
   private _takeBackRound(sequence: number): void {

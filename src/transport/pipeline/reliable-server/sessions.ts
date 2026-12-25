@@ -274,16 +274,16 @@ export async function sendNAK(
 ): Promise<void> {
   const { app, metrics, packetBuilder } = ctx;
   const { key } = session;
-  const run = ctx.runs.get(key);
 
   // Split large (coalesced) loss batches into MTU-safe NAK datagrams so a big
-  // burst loss does not build one oversized, fragmenting packet. Each chunk is
-  // sent independently: a failure on one chunk must not suppress the rest, since
-  // the coalesced batch is cleared after this single callback (no retry path).
+  // burst loss does not build one oversized, fragmenting packet.
+  const chunks: number[][] = [];
   for (let i = 0; i < missingSeqs.length; i += MAX_NAK_SEQUENCES_PER_PACKET) {
-    // While the last one was sent, another client can have got the key.
-    if (ctx.runs.get(key) !== run || ctx.clientSessions.get(key) !== session) return;
-    const chunk = missingSeqs.slice(i, i + MAX_NAK_SEQUENCES_PER_PACKET);
+    chunks.push(missingSeqs.slice(i, i + MAX_NAK_SEQUENCES_PER_PACKET));
+  }
+  // One that fails does not keep back the others. And none waits for the one before it:
+  // meanwhile, another client could get the address.
+  const sending = chunks.map(async (chunk) => {
     try {
       bindBuilderEpochForPeer(ctx, key);
       if (!(await sendToClient(ctx, session, packetBuilder.buildNAKPacket(chunk)))) return;
@@ -293,7 +293,8 @@ export async function sendNAK(
     } catch (err: unknown) {
       app.error(`Failed to send NAK chunk: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
+  });
+  await Promise.all(sending);
 }
 
 /** Remember when an accepted DATA sequence arrived, for {@link ackDelayFor}. */

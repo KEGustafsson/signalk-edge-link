@@ -346,6 +346,24 @@ test("a HELLO goes on after what has arrived from two addresses before it", asyn
   expect([sequenceTracker.expectedSeq, sequenceTracker.nakTimers.size]).toEqual([1003, 0]);
 });
 
+test("all that is missing is asked for at once, also if it takes several packets", async () => {
+  const ctx = makeCtx(makeApp());
+  await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+  const sent = [];
+  // It does not say when it has sent them. Meanwhile, another client could get the address.
+  ctx.state.socketUdp.send = (data) => sent.push(data);
+  void sendNAK(
+    ctx,
+    Array.from({ length: 600 }, (_, i) => 1000 + i),
+    sessionAt(ctx, client)
+  );
+  const missing = sent.map((data) => {
+    const { payload } = ctx.packetParser.parseHeader(data, { epoch: 1000 });
+    return ctx.packetParser.parseNAKPayload(payload).length;
+  });
+  expect(missing).toEqual([256, 256, 88]);
+});
+
 describe("F15/F16: clients behind one address", () => {
   test("refused DATA does not evict a session at the per-address cap", async () => {
     const ctx = makeCtx(makeApp());
@@ -524,24 +542,6 @@ describe("an ACK goes to its own client only", () => {
     ctx.sent.length = 0;
     await receivePacket(ctx, packets[0], SECRET, other);
     expect(acksAt(ctx, other)).toEqual(acks);
-  });
-
-  test("and the rest of a long NAK does not go to another run that has got its key", async () => {
-    const session = sessionAt(ctx, other);
-    const { key } = session;
-    const missing = Array.from({ length: 300 }, (_, i) => 2000 + i);
-    ctx.sent.length = 0;
-    await sendNAK(ctx, missing, session);
-    expect(ctx.sent).toHaveLength(2);
-    ctx.sent.length = 0;
-    const sending = sendNAK(ctx, missing, session);
-    ctx.runs.set(key, { ...ctx.runs.get(key) });
-    await sending;
-    expect(ctx.sent).toHaveLength(1);
-    const again = sendNAK(ctx, missing, session);
-    ctx.clientSessions.delete(key);
-    await again;
-    expect(ctx.sent).toHaveLength(2);
   });
 });
 
