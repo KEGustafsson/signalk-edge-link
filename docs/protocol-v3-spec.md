@@ -213,11 +213,11 @@ Optional fields (a receiver ignores fields it does not know):
 
 The server remembers the last 512 of these, IP addresses and address-port pairs counted together.
 
-Several runs can be at one address and port, because the client has restarted or another one has got the address. One that has said HELLO later (by `(epoch, timestamp)` if both are on the same vessel, else by `timestamp`) replaces another one if it was heard there after it, or if that one was heard elsewhere since. The server sends nothing for the replaced one there. A recorded HELLO that is older than the client's last one does not replace the client.
+Several runs can be at one address and port, because the client has restarted or another one has got the address. One that has said HELLO later (by `(epoch, timestamp)` if both are on the same vessel, else by `timestamp`) replaces another one if it was heard there after it, or if that one was heard elsewhere since. The server sends nothing for the replaced one there, and counts no NAK round until it can ask that client again. A recorded HELLO that is older than the client's last one does not replace the client.
 
 **DATA without a bound epoch.** The server knows which sequence a client sends next, from its last HELLO and the DATA since. One packet that is more than 1024 ahead of it, or behind what the client can send again, does not change that, since it can be of somebody else. Two in a row do. Up to 1024 sequences before the next one count as sent again, or 65,536 after a HELLO with `resync`.
 
-- DATA that has not arrived in any run is of the nearest one: one that the client can send again, or at most 1024 ahead of its next one or of other DATA that has arrived in the run. After an outage it can be further ahead of these: by 8192, plus one for each millisecond since the run was last heard, of which at most 65,536 count. If there is none, the server does not know its client (below).
+- DATA that has not arrived in any run is of the nearest one: one that the client can send again, or at most 1024 ahead of its next one or of other DATA that has arrived in the run. If one with an `epoch` and one that has had no HELLO are that near, it is of the one with an `epoch`. After an outage it can be further ahead of these: by 8192, plus one for each millisecond since the run was last heard, of which at most 65,536 count. If there is none, the server does not know its client (below).
 - DATA that has arrived in any run is a copy, and is refused. Not at the address and port of a run that has not had it and is at most 1024 from it: then two clients have used the same sequence by chance.
 - The server knows the last 10,000 DATA packets by their content. It refuses a copy of these whatever its sequence, and takes another packet with the same sequence for new.
 - Without `authenticatedHeaders` anybody can change the sequence, so only the runs at the address and port that the packet comes from count.
@@ -227,7 +227,7 @@ What has not arrived stays open, however many sequences came after it. For each 
 
 **Unknown clients.** After a restart of the server, packets arrive before a HELLO. A client can also come back after a long outage, or get the address of another one. DATA and METADATA that belong to no run that the server knows count then for a run without an `epoch` at the address and port that they come from, if the server answers there (above). Else it refuses them until the next HELLO from there, for example from a client that has restarted with another port. Bound to an epoch, they are always refused before the HELLO. Clients before 4.1 say HELLO only when they start, later ones also when nothing answers.
 
-A HELLO takes over what has arrived around its sequence in the runs that have had no HELLO, and the client goes on in a new session that asks for what is missing. They can be at any address, but without `authenticatedHeaders` or an `epoch` only at that of the HELLO.
+A HELLO takes over what has arrived around its sequence in the runs that have had no HELLO, and the session of the client goes on with that and asks for what is missing. They can be at any address, but without `authenticatedHeaders` or an `epoch` only at that of the HELLO.
 
 **Window.** ACK and NAK follow the client. DATA that is new is delivered wherever the window of the session is. The window goes back to the client when two packets in a row come from behind it, unless at most 1024 follow them and all of these have arrived: then they were only late. It also goes back if it knows their sequences already, and at a HELLO without `resync` whose sequence it has passed without having it.
 
@@ -281,14 +281,14 @@ application level by:
 
 - Periodic full-snapshot resend at `intervalSec` cadence
 - Server-initiated `META_REQUEST` (0x07) on first contact from a new session
-- Sender-restart detection: `seq` starts at 0 again. The run of a restarted
-  client has a session of its own. A receiver MUST also take an envelope with
-  `seq == 0` for a restart when the last `seq` was 8 or more, and clear its
-  `lastMetaEnvSeq` / chunk state rather than dropping the envelope as stale. If
-  METADATA is not bound to an epoch (§5.1), the server clears that state as well at
-  every HELLO that it does not ignore, so one envelope of somebody else with a high
-  `seq` does not hide the client's own for good. METADATA starts no session. Without
-  one, the server applies each envelope as it arrives.
+- Sender-restart detection: `seq` starts at 0 again. The server keeps the last
+  `seq` and the chunks for each run of a client, also without a session, and a
+  restarted client has a run of its own. A receiver MUST also take an envelope with
+  `seq == 0` for a restart when the last `seq` was 8 or more, and forget the last
+  `seq` and the chunks rather than dropping the envelope as stale. If METADATA is
+  not bound to an epoch (§5.1), the server forgets them as well at every HELLO that
+  it does not ignore, so one envelope of somebody else with a high `seq` does not
+  hide the client's own for good. METADATA starts no session.
 - Anti-replay: the server refuses a copy of one of the last 10,000 METADATA
   packets that it has used, from any address and also after the session has expired. The header
   sequence cannot tell a copy: it starts at 0 in every run.

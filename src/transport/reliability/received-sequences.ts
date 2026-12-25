@@ -99,22 +99,23 @@ export class ReceivedSequences {
     this.addRanges(before);
   }
 
-  /** The ones that have arrived of `count` sequences from the first one on. */
+  /** The ones that have arrived of `count` sequences from the first one on, in their order. */
   arrivedOf(first: number, count: number): number[] {
     return this.part(first, count).flatMap((range) =>
       Array.from({ length: lengthOf(range) }, (_, i) => (range.first + i) >>> 0)
     );
   }
 
-  /** What has arrived of `count` sequences from the first one on. */
+  /** What has arrived of `count` sequences from the first one on, in their order. */
   private part(first: number, count: number): Range[] {
-    return this.ranges.flatMap((range) => {
+    const parts = this.ranges.flatMap((range) => {
       const before = serialDistance(range.first, first);
       const skipped = serialDistance(first, range.first) < count ? 0 : before;
       const start = (range.first + skipped) >>> 0;
       const length = Math.min(lengthOf(range) - skipped, count - serialDistance(first, start));
       return length > 0 ? [{ first: start, last: (start + length - 1) >>> 0 }] : [];
     });
+    return parts.sort((a, b) => serialDistance(first, a.first) - serialDistance(first, b.first));
   }
 
   /** The index of the last range that starts at a sequence or before it, or -1. */

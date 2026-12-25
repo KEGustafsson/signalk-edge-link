@@ -400,7 +400,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
     // Simulate the lifecycle: client A sends a snapshot, then dies; a new
     // client process B starts at the same address:port and sends its first
     // (envSeq=0) snapshot. The server's session struct still has a high
-    // lastMetaEnvSeq from A. Without restart-detection, B's first snapshot
+    // last seq from A. Without restart-detection, B's first snapshot
     // would be rejected as stale and B's metadata would never be received.
 
     // Two independent client pipelines that emit through their own wires —

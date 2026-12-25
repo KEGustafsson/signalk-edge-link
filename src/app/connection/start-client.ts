@@ -189,10 +189,11 @@ async function initBonding(ctx: ConnectionContext, v2: ReliableClient): Promise<
  * Re-send HELLO after a bonding link change.
  *
  * A failover/failback swaps the active link socket, so packets start leaving
- * from a different source port. The server answers where the last HELLO came
- * from. A server up to 4.5.0 has a session for each `address:port`, so without a
- * fresh HELLO the peer stays unidentified at the new one, silently dropping
- * client telemetry.
+ * from a different source port. The server sends fleet data where the last HELLO
+ * came from, and does not answer at a new port of the same IP address before a
+ * HELLO from there. A server up to 4.5.0 has a session for each `address:port`, so
+ * without a fresh HELLO the peer stays unidentified at the new one, silently
+ * dropping client telemetry.
  */
 function registerBondingHandshakeHooks(ctx: ConnectionContext, v2: ReliableClient): void {
   const { app, instanceId, lifecycle } = ctx;
@@ -261,7 +262,7 @@ async function setupReliableClient(ctx: ConnectionContext): Promise<void> {
   if (lifecycle.isShuttingDown()) return;
 
   // Re-HELLO whenever the active link changes: failover moves the source port
-  // again, to one where the server does not answer before a HELLO.
+  // again.
   registerBondingHandshakeHooks(ctx, v2);
 
   await v2.sendHello(options.udpAddress ?? "", options.udpPort);

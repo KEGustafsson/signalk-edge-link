@@ -126,7 +126,8 @@ async function start(name, epoch, at, options = {}) {
       },
       (packet, _port, _address, done) => {
         boat.sent.push(Buffer.from(packet));
-        if (mute && packet[3] === PacketType.HELLO) {
+        const isLost = packet[3] === PacketType.DATA && packet.readUInt32BE(5) === boat.loses;
+        if (isLost || (mute && packet[3] === PacketType.HELLO)) {
           done?.(null);
           return;
         }
@@ -168,6 +169,16 @@ function sendValue(name) {
   const context = `vessels.urn:mrn:imo:mmsi:${VESSELS[name].mmsi}`;
   const delta = { context, updates: [{ values }] };
   return pipeline.sendDelta([delta], SECRET_KEY, HUB.address, HUB.port);
+}
+
+/** Send a value that can be the same as the last one, and let a second pass. */
+async function sendState(name, state) {
+  const values = [{ path: "navigation.state", value: `${name}-${state}` }];
+  const context = `vessels.urn:mrn:imo:mmsi:${VESSELS[name].mmsi}`;
+  const delta = { context, updates: [{ values }] };
+  await boats[name].pipeline.sendDelta([delta], SECRET_KEY, HUB.address, HUB.port);
+  await settle();
+  await pass(1);
 }
 
 /** Let time pass while the boat sends a value each second. Returns how many it sent. */
@@ -748,24 +759,17 @@ describe("a recorded packet that the server never got", () => {
   ])("does not leave its value in place of one that the boat refers to %s", async (_, ahead) => {
     const options = { useValueDedup: true };
     startServer(options);
-    const sendState = async (state) => {
-      const values = [{ path: "navigation.state", value: `aurora-${state}` }];
-      const delta = { context: "vessels.urn:mrn:imo:mmsi:230000011", updates: [{ values }] };
-      await boats.aurora.pipeline.sendDelta([delta], SECRET_KEY, HUB.address, HUB.port);
-      await settle();
-      await pass(1);
-    };
     await start("aurora", 1000, null, { ...options, initialSequence: 5000 + ahead });
-    await sendState("moored");
+    await sendState("aurora", "moored");
     const old = recorded("aurora", PacketType.DATA).pop();
     leave("aurora");
     await start("aurora", 2000, SPOT, { ...options, initialSequence: 5000 });
-    await sendState("sailing");
-    await sendState("sailing");
+    await sendState("aurora", "sailing");
+    await sendState("aurora", "sailing");
     arriveAt(FAR, old);
     await settle();
     for (let i = 0; i < 10; i++) {
-      await sendState("sailing");
+      await sendState("aurora", "sailing");
     }
     const states = received("aurora");
     expect(states.filter((state) => state === "aurora-moored").length).toBeLessThanOrEqual(6);
@@ -1112,6 +1116,22 @@ describe("the fleet", () => {
     afterOneHello();
   });
 
+  test("sends nothing again where another boat is by now", async () => {
+    deaf = true;
+    await sail("borealis", 1);
+    deaf = false;
+    // What the boat says about the lost packet comes when it has left.
+    const { packet } = answers.filter(({ type }) => type === PacketType.FLEET_DATA).pop();
+    const builder = boats.aurora.pipeline.getPacketBuilder();
+    const nak = builder.buildFleetNakPacket(packet.readUInt32BE(15), [packet.readUInt32BE(5)]);
+    leave("aurora");
+    await start("cumulus", 4000, SPOT, fleet);
+    answers = [];
+    arriveAt(SPOT, nak);
+    await settle();
+    expect(dataTo(SPOT)).toEqual([]);
+  });
+
   test("counts no conflict when a boat restarts at its address", async () => {
     leave("aurora");
     await start("aurora", 2001, SPOT, fleet);
@@ -1435,6 +1455,135 @@ describe("a boat", () => {
     expect(received("aurora")).toHaveLength(5);
   });
 
+  test("is still asked for what got lost before, when only its next HELLO tells where it is", async () => {
+    const options = { authenticatedHeaders: false };
+    startServer(options);
+    await start("aurora", 2000, SPOT, options);
+    for (const at of [null, SPOT, ELSEWHERE]) {
+      boats.aurora.at = at;
+      await sendValue("aurora");
+      await settle();
+    }
+    await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+    await settle();
+    await pass(1);
+    expect(received("aurora")).toHaveLength(3);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
+  describe("whose HELLO tells that data from a new address is its own", () => {
+    const options = { authenticatedHeaders: false, useValueDedup: true };
+    const sayHelloElsewhere = async () => {
+      await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+      await settle();
+    };
+
+    beforeEach(async () => {
+      startServer(options);
+      await start("aurora", 2000, SPOT, options);
+    });
+
+    test("is not asked again for what the server has given up", async () => {
+      await sail("aurora", 2);
+      boats.aurora.loses = nextOf("aurora");
+      await sail("aurora", 10);
+      const { naksSent } = server.metrics;
+      expect(naksSent).toBeGreaterThan(0);
+      boats.aurora.at = ELSEWHERE;
+      await sail("aurora", 1);
+      await sayHelloElsewhere();
+      await sail("aurora", 3);
+      expect(server.metrics.naksSent).toBe(naksSent);
+      expect(received("aurora")).toHaveLength(15);
+    });
+
+    test("does not get a value from before the change back", async () => {
+      await sendState("aurora", "moored");
+      boats.aurora.at = ELSEWHERE;
+      await sendState("aurora", "sailing");
+      await sayHelloElsewhere();
+      // It sends only that this is the same as the last one.
+      await sendState("aurora", "sailing");
+      expect(received("aurora").filter((state) => state === "aurora-moored")).toHaveLength(1);
+      expect(received("aurora").pop()).toBe("aurora-sailing");
+    });
+  });
+
+  describe("whose router gives it another port", () => {
+    const next = { ...SPOT, port: 1001 };
+
+    beforeEach(async () => {
+      startServer();
+      await start("aurora", 2000, SPOT);
+      await sail("aurora", 2);
+    });
+
+    test("is asked for what got lost after its HELLO, if another one has its last port", async () => {
+      boats.aurora.at = next;
+      await sail("aurora", 1);
+      await start("borealis", 3000, SPOT);
+      for (const at of [null, next, next, next, next, next]) {
+        boats.aurora.at = at;
+        await sail("aurora", 1);
+      }
+      await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+      await settle();
+      await sail("aurora", 2);
+      expect(received("aurora")).toHaveLength(11);
+      expect(boats.aurora.metrics.queueDepth).toBe(0);
+    });
+
+    test("does not have to send everything again because one packet got lost", async () => {
+      for (let i = 0; i < 400; i++) {
+        boats.aurora.at = i === 0 ? null : next;
+        await sendValue("aurora");
+        await settle();
+        jest.advanceTimersByTime(100);
+        await settle();
+      }
+      const { retransmissions = 0, packetsAbandoned = 0 } = boats.aurora.metrics;
+      expect(received("aurora").length).toBeGreaterThanOrEqual(401);
+      expect(packetsAbandoned).toBe(0);
+      expect(retransmissions).toBeLessThan(50);
+    });
+  });
+
+  test("is asked for a lost packet, though a recorded one came from another port", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    for (const at of [null, SPOT, null, SPOT]) {
+      boats.aurora.at = at;
+      await sendValue("aurora");
+      await settle();
+    }
+    arriveAt({ ...SPOT, port: 1001 }, recorded("aurora", PacketType.DATA)[2]);
+    await settle();
+    await pass(2);
+    expect(received("aurora")).toHaveLength(6);
+  });
+
+  test("is asked for its first data after a HELLO that starts its window anew", async () => {
+    const options = { authenticatedHeaders: false };
+    startServer(options);
+    await start("aurora", 2000, SPOT, options);
+    await sail("aurora", 2);
+    boats.aurora.at = null;
+    // More got lost than the window holds.
+    const builder = boats.aurora.pipeline.getPacketBuilder();
+    builder.setSequence(builder.getCurrentSequence() + 2000);
+    await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+    await sendValue("aurora");
+    boats.aurora.at = ELSEWHERE;
+    await sendValue("aurora");
+    await settle();
+    // Only now, the HELLO arrives.
+    arriveAt(ELSEWHERE, recorded("aurora", PacketType.HELLO).pop());
+    await settle();
+    await sail("aurora", 4);
+    expect(received("aurora")).toHaveLength(8);
+  });
+
   test("loses nothing when it is back at an address that it had before", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -1492,6 +1641,19 @@ describe("a boat", () => {
       .filter(({ to, type }) => to === "10.0.0.2:2000" && type === PacketType.ACK)
       .map(({ packet }) => packet.readUInt32BE(15));
     expect(new Set(acked)).toEqual(new Set([nextOf("borealis") - 1]));
+  });
+
+  test("does not get older metadata in place of newer before the server knows it", async () => {
+    startServer();
+    await start("aurora", 2000, null);
+    await describePaths("aurora", ["depth"], "ft");
+    await describePaths("aurora", ["depth"], "m");
+    const [older, newer] = recorded("aurora", PacketType.METADATA);
+    for (const packet of [newer, older]) {
+      arriveAt(SPOT, packet);
+      await settle();
+    }
+    expect(unitsOf("depth")).toBe("m");
   });
 
   test("can send metadata from a new address at once when packets are bound to a run", async () => {
@@ -1558,6 +1720,23 @@ describe("a boat", () => {
     expect(boats.aurora.metrics.queueDepth).toBe(0);
   });
 
+  test("is asked for one of the last before that, also if the others came in the wrong order", async () => {
+    startServer();
+    await start("aurora", 2000, null);
+    for (let i = 0; i < 3; i++) {
+      await sendValue("aurora");
+    }
+    const [first, , third] = recorded("aurora", PacketType.DATA);
+    await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+    boats.aurora.at = SPOT;
+    for (const packet of [third, first, recorded("aurora", PacketType.HELLO).pop()]) {
+      arriveAt(SPOT, packet);
+      await settle();
+    }
+    await pass(1);
+    expect(received("aurora").sort()).toEqual(["aurora-0", "aurora-1", "aurora-2"]);
+  });
+
   test("goes on in one session after its first HELLO after a restart of the server", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -1573,6 +1752,25 @@ describe("a boat", () => {
     // That from before the HELLO, and its own.
     expect(created).toHaveLength(2);
     expect(received("aurora")).toHaveLength(6);
+    expect(server.metrics.naksSent).toBe(0);
+  });
+
+  test("is not asked for what has overtaken its first HELLO after a restart of the server", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    server.pipeline.stop();
+    startServer();
+    await sail("aurora", 1);
+    boats.aurora.at = null;
+    await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+    boats.aurora.at = SPOT;
+    await sendValue("aurora");
+    await settle();
+    arriveAt(SPOT, recorded("aurora", PacketType.HELLO).pop());
+    await settle();
+    await sail("aurora", 2);
+    expect(received("aurora")).toHaveLength(4);
     expect(server.metrics.naksSent).toBe(0);
   });
 

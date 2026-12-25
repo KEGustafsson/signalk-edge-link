@@ -17,7 +17,7 @@ import {
   FLEET_RETRANSMIT_AFTER_MS
 } from "../../../foundation/constants";
 import { ensureFleetMetrics } from "../../fleet/common";
-import { runsAt, type ClientSession, type Place, type ServerContext } from "./context";
+import { isReplaced, runsAt, type ClientSession, type Place, type ServerContext } from "./context";
 import type { FleetSessionState } from "./fleet";
 import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
@@ -51,6 +51,10 @@ export async function retransmit(
   }
   const metrics = ensureFleetMetrics(ctx.metrics);
   for (const sequence of sequences) {
+    // Also while an earlier one was sent, another client can have got the address.
+    if (isReplaced(ctx, session)) {
+      return;
+    }
     refillTokens(fleetSession, Date.now());
     const entry = fleetSession.retransmitQueue.get(sequence);
     // An ACK handled while an earlier send of this batch was awaited may

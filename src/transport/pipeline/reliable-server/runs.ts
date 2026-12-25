@@ -21,7 +21,7 @@ import {
   MAX_RESENT_PACKETS,
   REPLAY_WINDOW_SIZE as WINDOW
 } from "../../../foundation/constants";
-import { serialDistance } from "../../../foundation/serial";
+import { serialAtOrAfter, serialDistance } from "../../../foundation/serial";
 import { ReceivedSequences } from "../../reliability/received-sequences";
 import {
   isOpen,
@@ -34,6 +34,7 @@ import {
 } from "./context";
 import { leaveFleet } from "./fleet";
 import { helloNewer, type HelloOrder } from "./fleet-replay";
+import { resetDedupBaseline, restartFarWindow } from "./hello-resync";
 import { removeSession, sessionOf } from "./sessions";
 
 /** After an outage of more packets than this, only the next HELLO tells whose they are. */
@@ -217,7 +218,11 @@ function addRun(
     next: null,
     resent: WINDOW,
     lastHello: null,
-    heard: 0
+    heard: 0,
+    envelopes: {
+      metadata: { last: null, chunks: new Map() },
+      sources: { last: null, chunks: new Map() }
+    }
   };
   runs.set(key, run);
   return run;
@@ -266,7 +271,7 @@ interface Hello {
 
 /**
  * What has arrived without a name where the client goes on: after a restart of the server, or
- * from an address that it had not said hello from. It goes on in a session of its own.
+ * from an address that it had not said hello from.
  *
  * @returns whether there was something new
  */
@@ -293,16 +298,22 @@ function takeOverUnnamed(
   return hasNew;
 }
 
-/** Start a session that knows what has arrived of its run, and asks for what is missing. */
-function startSession(ctx: ServerContext, run: ClientRun, sequence: number): void {
-  removeSession(ctx, run.key);
+/** Let the session of a run go on with what has arrived elsewhere, and ask for what is missing. */
+function goOnInSession(ctx: ServerContext, run: ClientRun, sequence: number): void {
   const session = sessionOf(ctx, run);
+  // Nothing tells which of the client's last values came to which session.
+  resetDedupBaseline(session);
+  restartFarWindow(session, sequence);
+  const { sequenceTracker } = session;
+  const { expectedSeq } = sequenceTracker;
   const { received } = run;
   const arrived = received.arrivedOf(sequence - WINDOW, WINDOW);
   // Those that have overtaken the HELLO.
   for (let next = sequence; received.has(next); next = (next + 1) >>> 0) arrived.push(next);
-  arrived.forEach((seq) => session.sequenceTracker.processSequence(seq));
-  // Else the HELLO says where its window starts.
+  arrived
+    .filter((seq) => expectedSeq === null || serialAtOrAfter(seq, expectedSeq))
+    .forEach((seq) => sequenceTracker.processSequence(seq));
+  // Without any, the HELLO says where its window starts.
   session.hasReceivedData = arrived.length > 0;
 }
 
@@ -328,7 +339,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   remember(ctx, place.address, peerKeyOf(place));
   markHeard(ctx, run, place);
   move(ctx, run, place);
-  if (hasMore) startSession(ctx, run, sequence);
+  if (hasMore) goOnInSession(ctx, run, sequence);
   return run;
 }
 

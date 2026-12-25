@@ -70,6 +70,23 @@ describe("SequenceTracker NAK backoff (F1)", () => {
     expect(naks).toBe(2);
   });
 
+  test("a round does not count while nobody can be asked, and is not tried all the time", () => {
+    jest.useFakeTimers();
+    let isThere = false;
+    const onLossDetected = jest.fn(() => isThere);
+    const t = new SequenceTracker({ nakTimeout: 100, maxNakRounds: 2, onLossDetected });
+    t.processSequence(1);
+    t.processSequence(3);
+    jest.advanceTimersByTime(60_000);
+    expect(onLossDetected.mock.calls.length).toBeLessThanOrEqual(31);
+    expect(t.abandonedCount).toBe(0);
+    onLossDetected.mockClear();
+    isThere = true;
+    jest.advanceTimersByTime(2500);
+    expect(onLossDetected.mock.calls).toEqual([[[2]], [[2]]]);
+    expect(t.abandonedCount).toBe(1);
+  });
+
   test("an abandoned sequence that arrives later is recovered, not late", () => {
     jest.useFakeTimers();
     const t = new SequenceTracker({ nakTimeout: 10, maxNakRounds: 1 });

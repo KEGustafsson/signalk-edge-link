@@ -29,10 +29,11 @@ export function resetDedupBaseline(session: ClientSession): void {
 }
 
 /**
- * Let the window start anew if a HELLO with `resync` is further from it than it reaches.
+ * Let the window start anew if a HELLO is further from it than it reaches, and packets from
+ * before the HELLO are to go into it.
  *
- * Else the first of the packets that the client sends again could still fit into it, and
- * the others would move it past those that are missing.
+ * Else the first of these could still fit into it, and the others would move it past those
+ * that are missing.
  */
 export function restartFarWindow(session: ClientSession, sequence: number): void {
   const { sequenceTracker } = session;
@@ -49,11 +50,10 @@ export function restartFarWindow(session: ClientSession, sequence: number): void
  * Take the next METADATA whatever its number. The envelopes are numbered from 0 in every
  * run, so a recorded one of a longer run makes all that this one sends look stale.
  */
-export function resetMetadataOrder(session: ClientSession): void {
-  session.lastMetaEnvSeq = null;
-  session.metaChunkWindow.clear();
-  session.lastSourceEnvSeq = null;
-  session.sourceChunkWindow.clear();
+export function resetMetadataOrder({ envelopes }: ClientRun): void {
+  for (const order of Object.values(envelopes)) {
+    order.last = null;
+  }
 }
 
 /**

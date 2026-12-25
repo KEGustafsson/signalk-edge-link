@@ -86,23 +86,6 @@ export interface ClientSession {
    *  cap outbound requests at exactly one per session lifetime. Reset on
    *  sender-restart detection so a restarted client gets re-primed. */
   statusRequested: boolean;
-  /** Last observed meta-envelope seq, used to drop stale/duplicate envelopes
-   *  that UDP reorders or replays. null until the first envelope from this
-   *  session arrives. */
-  lastMetaEnvSeq: number | null;
-  /** Recent metadata envelope seq -> the chunk `idx` values already applied for
-   *  it. Lets us drop exact duplicates of a chunk we've already applied without
-   *  rejecting other chunks (different idx, same seq) of the same multi-chunk
-   *  batch. A window of the most recent envelopes is retained rather than only
-   *  the newest, so chunks of a recent envelope that UDP reordered behind the
-   *  next one can still land; older entries are evicted in arrival order. */
-  metaChunkWindow: Map<number, Set<number>>;
-  /** Last observed source snapshot envelope seq; kept separate from metadata
-   *  seq so source resends cannot make in-flight metadata chunks look stale. */
-  lastSourceEnvSeq: number | null;
-  /** Recent source-snapshot envelope seq -> chunk indexes already applied for
-   *  it, windowed exactly like {@link metaChunkWindow}. */
-  sourceChunkWindow: Map<number, Set<number>>;
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */
   valueDedupState: ValueDedupState | null;
@@ -138,6 +121,19 @@ export interface Place {
   port: number;
 }
 
+/** Where a client has got to with its numbered METADATA envelopes of one kind. */
+export interface EnvelopeOrder {
+  /** The newest number, used to drop stale envelopes that UDP reorders. Null before the first. */
+  last: number | null;
+  /** Recent number -> the chunk `idx` values already applied for it. Lets us drop exact
+   *  duplicates of a chunk we've already applied without rejecting other chunks (different
+   *  idx, same number) of the same multi-chunk batch. A window of the most recent envelopes
+   *  is retained rather than only the newest, so chunks of a recent envelope that UDP
+   *  reordered behind the next one can still land; older entries are evicted in arrival
+   *  order. */
+  chunks: Map<number, Set<number>>;
+}
+
 /**
  * What a client sends from one start to the next (runs.ts), and what of it arrived:
  * the anti-replay guard (H3). It outlives its {@link ClientSession}, so a captured
@@ -169,6 +165,8 @@ export interface ClientRun extends Place {
   heard: number;
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
+  /** Kept apart, so source resends cannot make in-flight metadata chunks look stale. */
+  readonly envelopes: Record<"metadata" | "sources", EnvelopeOrder>;
 }
 
 /**

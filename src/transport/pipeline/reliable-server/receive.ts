@@ -200,7 +200,7 @@ function applyHello(
   });
   noteHeard(ctx, session);
   // Bound to an epoch, METADATA is of this run, so nothing else has moved its order.
-  if (!ctx.epochBoundAuth) resetMetadataOrder(session);
+  if (!ctx.epochBoundAuth) resetMetadataOrder(run);
   if (info.resync === true) {
     resetDedupBaseline(session);
     // The client resends what is unacknowledged, from before this sequence.

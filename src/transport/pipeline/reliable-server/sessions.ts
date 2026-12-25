@@ -114,8 +114,11 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
       // gap is not abandoned while the retransmit is still on its way.
       nakBackoff: true,
       onLossDetected: (missing: number[]) => {
+        // While another client has its address, only its next HELLO tells where to ask it.
+        if (placesOf(ctx, session).length === 0) return false;
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
         void sendNAK(ctx, missing, session);
+        return true;
       },
       onGapAbandoned: (sequence: number) => {
         // The sender never produced this packet within its retransmit budget.
@@ -150,11 +153,6 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
-    // Stale-envelope rejection for METADATA packets
-    lastMetaEnvSeq: null,
-    metaChunkWindow: new Map<number, Set<number>>(),
-    lastSourceEnvSeq: null,
-    sourceChunkWindow: new Map<number, Set<number>>(),
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
     lastSourceRefRequestAt: 0,
@@ -406,8 +404,9 @@ export async function sendFullStatusRequest(
 ): Promise<void> {
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  await sendToClient(ctx, session, packet);
-  ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
+  if (await sendToClient(ctx, session, packet)) {
+    ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
+  }
 }
 
 /**
@@ -455,8 +454,9 @@ export async function sendMetaRequest(
   // Errors propagate to the caller's .catch() so they are recorded once.
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildMetaRequestPacket({ secretKey });
-  await sendToClient(ctx, session, packet);
-  ctx.app.debug(`[v2-server] META_REQUEST sent for client ${session.key}`);
+  if (await sendToClient(ctx, session, packet)) {
+    ctx.app.debug(`[v2-server] META_REQUEST sent for client ${session.key}`);
+  }
 }
 
 /**

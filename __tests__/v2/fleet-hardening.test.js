@@ -383,7 +383,7 @@ describe("fleet return routability", () => {
     expect(session.fleet.confirmed).toBe(true);
     session.lastPacketTime = now;
     await fleetTick(ctx);
-    expect(fleetDataSent(packets).distinct).toBeGreaterThan(1);
+    expect(fleetDataSent(packets).distinct).toBeGreaterThan(2);
   });
 
   test("an ACK for another stream does not confirm the session", () => {

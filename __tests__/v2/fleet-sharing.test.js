@@ -1183,6 +1183,7 @@ describe("fleet session state", () => {
     const { retransmit } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
     const sent = [];
     const ctx = {
+      runs: new Map(),
       fleet: { config: { maxBytesPerSec: 256 } },
       metrics: { bandwidth: { bytesOut: 0, packetsOut: 0 } },
       state: {
