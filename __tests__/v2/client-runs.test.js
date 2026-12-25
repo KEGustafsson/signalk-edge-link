@@ -2367,6 +2367,24 @@ describe("a boat", () => {
     expect(askedAt()).toEqual(["10.0.0.1:1000"]);
   });
 
+  test("is asked for it with its next packet if another one is where its last data came from", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 1);
+    await start("borealis", 3000, ELSEWHERE);
+    boats.aurora.at = null;
+    await sendValue("aurora");
+    arriveAt(ELSEWHERE, recorded("aurora", PacketType.DATA).pop());
+    await settle();
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(askedAt()).toEqual([]);
+    boats.aurora.at = SPOT;
+    await sendValue("aurora");
+    await settle();
+    expect(askedAt()).toEqual(["10.0.0.1:1000"]);
+  });
+
   test("is asked for it at once where its last heartbeat came from", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
