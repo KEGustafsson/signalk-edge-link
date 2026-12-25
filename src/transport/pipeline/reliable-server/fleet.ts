@@ -110,9 +110,12 @@ export interface FleetSessionState {
    * receives at its source address. Until then the stream has at most one
    * FLEET_DATA in flight and starts a new one at most once per keepalive
    * interval (§15.1), so a HELLO replayed with a spoofed source cannot make
-   * the server stream fleet data to that address.
+   * the server stream fleet data to that address. The same holds again when
+   * another client says hello from there (fleet-recovery.ts).
    */
   confirmed: boolean;
+  /** One has named the stream before, so another one can be a recorded one. */
+  wasConfirmed: boolean;
   /** When the last new FLEET_DATA went out while unconfirmed (0 = none yet). */
   unconfirmedSentAt: number;
   /** Highest sequence counted as lost on this stream, by NAK or timeout. */
@@ -442,6 +445,7 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     lastRateIncreaseAt: Date.now(),
     lastHello: { epoch: 0, ts: 0 },
     confirmed: false,
+    wasConfirmed: false,
     unconfirmedSentAt: 0,
     highestLost: null
   };

@@ -180,18 +180,32 @@ function sessionOfStream(
 }
 
 /**
- * A client has got the number of its stream at its address. If the stream is new, no recorded
- * packet can have that number. So the client is there, and those that came earlier have left.
+ * A client has got the number of its stream at its address. That is random, so nobody can have
+ * recorded it the first time: the client is there, and those that came earlier have left.
  */
 function confirm(
   ctx: ServerContext,
   { key, fleet }: ClientSession & { fleet: FleetSessionState }
 ): void {
   const run = ctx.runs.get(key);
-  if (run && !fleet.confirmed && !run.isReplaced) {
+  if (run && !fleet.wasConfirmed && run.replacedAt === Infinity) {
     takeAddress(ctx, run, ({ cameAt }) => cameAt < run.cameAt);
   }
-  fleet.confirmed = true;
+  Object.assign(fleet, { confirmed: true, wasConfirmed: true });
+}
+
+/** A client has said hello. The streams of others at its address have to be confirmed again. */
+export function doubtStreamsAt(ctx: ServerContext, client: ClientRun): void {
+  for (const run of runsAt(ctx, client)) {
+    const fleet = run === client ? null : ctx.clientSessions.get(run.key)?.fleet;
+    if (fleet?.confirmed) Object.assign(fleet, { confirmed: false, unconfirmedSentAt: 0 });
+  }
+}
+
+/** Something new has come from a client at its address, so it is still there. */
+export function trustStreamAgain(ctx: ServerContext, { key }: ClientRun): void {
+  const fleet = ctx.clientSessions.get(key)?.fleet;
+  if (fleet?.wasConfirmed) fleet.confirmed = true;
 }
 
 /** FLEET_ACK from a client: release acknowledged packets. */

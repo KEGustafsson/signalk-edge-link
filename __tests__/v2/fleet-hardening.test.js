@@ -725,15 +725,18 @@ describe("two clients at one address", () => {
     expect(replaced()).toEqual([true, false]);
   });
 
-  test("the one that was replaced does not come back with a late FLEET_ACK", () => {
-    const { ctx, first, replaced } = start();
-    const { fleet } = Object.assign(sessionOf(ctx, first), {
-      fleet: createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" })
+  test("a late FLEET_ACK of the one that was replaced changes nothing", () => {
+    const { ctx, first, second, replaced } = start();
+    const { fleet } = Object.assign(sessionOf(ctx, second), {
+      fleet: createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" }),
+      lastPacketTime: Date.now() - 200_000
     });
+    noteData(ctx, first, 1, HERE);
+    expect(replaced()).toEqual([false, true]);
     const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, 0xffffffff);
     handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), HERE);
     expect(fleet.confirmed).toBe(true);
-    expect(replaced()).toEqual([true, false]);
+    expect(replaced()).toEqual([false, true]);
   });
 
   test("one that has not said hello is back with its data, but takes nothing", () => {
@@ -772,6 +775,43 @@ describe("a client whose clock is behind gets the address of another one", () =>
     noteData(ctx, ctx.runs.get(session.key), 1, HERE);
     handleFleetAck(ctx, ack, HERE);
     expect(isReplaced(ctx, session)).toBe(false);
+  });
+
+  test.each([
+    ["has to be confirmed again, or something new has to come from it", true, 0],
+    ["goes on waiting if nobody has ever confirmed it", false, 5]
+  ])("then the stream of that one %s", (_, wasConfirmed, unconfirmedSentAt) => {
+    const { ctx, session } = start();
+    const fleet = createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" });
+    const state = { confirmed: wasConfirmed, wasConfirmed, unconfirmedSentAt: 5 };
+    session.fleet = Object.assign(fleet, state);
+    // Not after its own next HELLO.
+    greet(ctx, HERE, { epoch: 3, ts: 9001 });
+    expect(fleet).toMatchObject(state);
+    greet(ctx, HERE, { epoch: 2, ts: 3001 });
+    expect(fleet).toMatchObject({ confirmed: false, unconfirmedSentAt });
+    const run = ctx.runs.get(session.key);
+    noteData(ctx, run, 1, ELSEWHERE);
+    expect(fleet.confirmed).toBe(false);
+    noteData(ctx, run, 2, HERE);
+    expect(fleet.confirmed).toBe(wasConfirmed);
+  });
+
+  test("not with a FLEET_ACK for a stream that somebody has confirmed before", () => {
+    const { ctx, session } = start();
+    const fleet = createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" });
+    session.fleet = fleet;
+    const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, 0xffffffff);
+    const confirm = () =>
+      handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), HERE);
+    confirm();
+    // The one that was there before goes on sending, and one more comes.
+    const before = greet(ctx, HERE, { epoch: 1, ts: 1000 });
+    before.cameAt = 1;
+    expect(fleet.confirmed).toBe(false);
+    confirm();
+    expect(fleet.confirmed).toBe(true);
+    expect(isReplaced(ctx, sessionOf(ctx, before))).toBe(false);
   });
 
   test("not when that one confirms its own stream late", () => {

@@ -181,9 +181,9 @@ export interface ClientRun extends Place {
   /** The same of the HELLO with which it came to its address, or came back there after another
    *  client had it; 0 before that. */
   cameAt: number;
-  /** Another client has its address by now, and nothing new has come from this one since
-   *  ({@link takeAddress}). */
-  isReplaced: boolean;
+  /** When another client got its address ({@link takeAddress}), if nothing new has come from
+   *  this one there since. Else Infinity. */
+  replacedAt: number;
   /** The same of the last sign that it is still at {@link from}: also a HEARTBEAT, or DATA that
    *  has arrived before. */
   seenAt: number;
@@ -353,16 +353,17 @@ export function takeAddress(
   run: ClientRun,
   hasLeft: (other: ClientRun) => boolean
 ): void {
-  run.isReplaced = false;
+  const now = performance.now();
   for (const other of ctx.runs.values()) {
     if (other === run || !isSamePlace(other, run) || !hasLeft(other)) continue;
-    if (!isSameClient(other, run) || saidHelloLater(run, other)) other.isReplaced = true;
+    if (isSameClient(other, run) && !saidHelloLater(run, other)) continue;
+    other.replacedAt = Math.min(other.replacedAt, now);
   }
 }
 
 /** Whether another client has the address of a session by now ({@link takeAddress}). */
 export const isReplaced = ({ runs }: ServerContext, { key }: ClientSession): boolean =>
-  !!runs.get(key)?.isReplaced;
+  (runs.get(key)?.replacedAt ?? Infinity) < Infinity;
 
 /** Whether a client that has said hello from a place has been heard there since a time. */
 const isTaken = (ctx: ServerContext, place: Place, since: number): boolean =>
@@ -410,6 +411,8 @@ const greetedAt = (run: ClientRun, place: Place): number =>
  * Another one can be there if its last sign from there came after the last new packet of this
  * client. Or if its HELLO there is the later one, by its arrival or its time, or it has said
  * one and this client none there: then what comes from this client can be late or recorded.
+ * That does not count if the other one was replaced there longer ago than SILENT_MS: what
+ * still comes from that one can be recorded, too.
  */
 export function isAt(ctx: ServerContext, session: ClientSession, place: Place): boolean {
   const own = ctx.runs.get(session.key);
@@ -422,10 +425,12 @@ export function isAt(ctx: ServerContext, session: ClientSession, place: Place): 
     greetedAt(other, place) > greeted ||
     (greetedAt(other, place) > 0 && saidHelloLater(other, own)) ||
     (!greeted && !!other.lastHello);
+  const hasLeft = (other: ClientRun) =>
+    isSamePlace(other, place) && other.replacedAt < now - SILENT_MS;
   const isThere = (other: ClientRun) => {
     const sign = lastSignAt(other, place);
     if (other === own || sign < now - SILENT_MS) return false;
-    return sign > since || needsHello(other);
+    return sign > since || (!hasLeft(other) && needsHello(other));
   };
   const isAnswered = isSamePlace(session, place) || isOpen(ctx, place);
   return isAnswered && ![...ctx.runs.values()].some(isThere);

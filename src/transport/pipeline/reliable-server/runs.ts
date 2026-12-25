@@ -38,6 +38,7 @@ import {
   type ServerContext
 } from "./context";
 import { leaveFleet } from "./fleet";
+import { doubtStreamsAt, trustStreamAgain } from "./fleet-recovery";
 import { helloNewer, type HelloOrder } from "./fleet-replay";
 import { resetDedupBaseline, restartFarWindow } from "./hello-resync";
 import { removeSession, sessionOf } from "./sessions";
@@ -224,7 +225,10 @@ function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place)
   run.from = { address, port };
   noteSign(ctx, run, run.from);
   run.heard = run.seenAt;
-  if (isSamePlace(run, run.from)) run.isReplaced = false;
+  if (isSamePlace(run, run.from)) {
+    run.replacedAt = Infinity;
+    trustStreamAgain(ctx, run);
+  }
   // Also after another client at that IP address has said hello.
   if (isOpen(ctx, run.from)) remember(ctx, peerKeyOf(run.from));
 }
@@ -276,7 +280,7 @@ function addRun(
     heard: 0,
     greeted: 0,
     cameAt: 0,
-    isReplaced: false,
+    replacedAt: Infinity,
     seenAt: 0,
     addressSeenAt: 0,
     statusRequests: [],
@@ -396,7 +400,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
     // Both are in ms, and it sends a packet in each at most.
     received.begin(sequence, order.ts - order.epoch, resent);
   }
-  const wasThere = !!known && isSamePlace(known, place) && !known.isReplaced;
+  const wasThere = !!known && isSamePlace(known, place) && known.replacedAt === Infinity;
   run.next = sequence;
   run.resent = resent;
   run.lastHello = order;
@@ -435,6 +439,7 @@ export function identify(
 ): void {
   run.identity = { clientId, sourceClientInstanceId, sender };
   const isNewThere = run.cameAt === run.greeted;
+  doubtStreamsAt(ctx, run);
   takeAddress(ctx, run, (other) =>
     isNewThere ? saidHelloLater(run, other) : hasFallenSilent(ctx, other, run)
   );

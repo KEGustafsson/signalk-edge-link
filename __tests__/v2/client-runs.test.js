@@ -18,7 +18,7 @@ jest.mock("zlib", () => {
 
 const createMetrics = require("../../lib/metrics");
 const { HELLO_REHANDSHAKE_ACK_IDLE_MS } = require("../../lib/foundation/constants");
-const { PacketType } = require("../../lib/packet");
+const { HEADER_SIZE, PacketType } = require("../../lib/packet");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { listLinkPeers } = require("../../lib/routes/link-health");
 
@@ -566,6 +566,27 @@ describe("when the network gives an address to another boat", () => {
     expect(received("borealis")).toHaveLength(10);
   });
 
+  test.each([
+    ["", {}],
+    [", in a fleet", { fleetSharing: { enabled: true } }]
+  ])("it gets its ACKs, though the last boat's heartbeats still come%s", async (_, fleet) => {
+    server.pipeline.stop();
+    startServer(fleet);
+    await start("aurora", 3000, SPOT, fleet);
+    await sail("aurora", 2);
+    const heartbeat = boats.aurora.pipeline.getPacketBuilder().buildHeartbeatPacket();
+    leave("aurora");
+    await pass(16);
+    await start("borealis", 1000, SPOT, { ...fleet, clockBehind: 3600 });
+    answers = [];
+    await sail("borealis", 140, () => arriveAt(SPOT, heartbeat));
+    // Its clock is behind, so the HELLO of the last boat seems to be the later one.
+    expect(isSentTo(SPOT, PacketType.ACK)).toBe(false);
+    await sail("borealis", 20, () => arriveAt(SPOT, heartbeat));
+    expect(isSentTo(SPOT, PacketType.ACK)).toBe(true);
+    expect(received("borealis")).toHaveLength(160);
+  });
+
   test("the boats that had it take no session from others behind the same IP address", async () => {
     await start("borealis", 5000, { ...SPOT, port: 1001 });
     for (let run = 0; run < 10; run++) {
@@ -636,6 +657,30 @@ describe("when the network gives an address to another boat", () => {
     answers = isMember ? [] : answers;
     await sail("cumulus", 10);
     expect(isSentTo(SPOT, PacketType.FLEET_DATA)).toBe(false);
+  });
+
+  test("nor more than single packets of it as long as its client has not confirmed its own stream", async () => {
+    const fleet = { fleetSharing: { enabled: true } };
+    const streams = () =>
+      answers
+        .filter(({ to, type }) => to === "10.0.0.1:1000" && type === PacketType.FLEET_DATA)
+        .map(({ packet }) => packet.readUInt32BE(HEADER_SIZE));
+    server.pipeline.stop();
+    startServer(fleet);
+    await start("aurora", 3000, SPOT, fleet);
+    await start("cumulus", 4000, ELSEWHERE, fleet);
+    await sail("cumulus", 2);
+    await fleetDelivers("cumulus", "aurora");
+    const [last] = streams();
+    leave("aurora");
+    await pass(1);
+    // One of 4.4.0-beta.1 does that with its first FLEET_DATA. Here it gets nothing.
+    deaf = true;
+    await start("borealis", 1000, SPOT, { ...fleet, clockBehind: 3600 });
+    answers = [];
+    await sail("cumulus", 19);
+    // One packet, and that three times more, because the last boat does not acknowledge it.
+    expect(streams().filter((stream) => stream === last)).toHaveLength(4);
   });
 });
 
@@ -2094,34 +2139,52 @@ describe("a boat", () => {
     await sail("borealis", 5);
   });
 
-  test("gets no ACK of another one that was heard once from its new IP address", async () => {
-    startServer();
-    await start("cumulus", 1000, { address: "10.0.0.3", port: 3000 });
-    boats.cumulus.at = null;
-    await sendValue("cumulus");
-    await start("aurora", 2000, SPOT);
-    boats.aurora.at = ELSEWHERE;
-    await sail("aurora", 2);
-    arriveAt(ELSEWHERE, recorded("cumulus", PacketType.DATA)[0]);
-    await settle();
-    await pass(2);
-    expect(received("cumulus")).toHaveLength(1);
-  });
+  test.each([
+    ["", 0],
+    [", also if somebody else has long had its last one", 160]
+  ])(
+    "gets no ACK of another one that was heard once from its new IP address%s",
+    async (_, time) => {
+      startServer();
+      await start("cumulus", 1000, { address: "10.0.0.3", port: 3000 });
+      boats.cumulus.at = null;
+      await sendValue("cumulus");
+      await start("aurora", 2000, SPOT);
+      if (time) {
+        boats.aurora.at = null;
+        await pass(1);
+        await start("borealis", 3000, SPOT);
+        await sail("borealis", time);
+      }
+      boats.aurora.at = ELSEWHERE;
+      await sail("aurora", 2);
+      arriveAt(ELSEWHERE, recorded("cumulus", PacketType.DATA)[0]);
+      await settle();
+      await pass(2);
+      expect(received("cumulus")).toHaveLength(1);
+    }
+  );
 
-  test("gets no ACK of the one that was there meanwhile once its first heartbeat comes from there", async () => {
-    startServer();
-    await start("borealis", 3000, SPOT);
-    boats.borealis.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
-    boats.borealis.at = null;
-    await start("aurora", 2000, SPOT);
-    await sail("aurora", 22);
-    leave("aurora");
-    boats.borealis.at = SPOT;
-    await pass(4);
-    // Before that, the server cannot know.
-    allowedForeignAcks = foreignAcks;
-    await pass(10);
-  });
+  test.each([
+    ["", 22],
+    [", also after a long time", 172]
+  ])(
+    "gets no ACK of the one that was there meanwhile once its first heartbeat comes from there%s",
+    async (_, time) => {
+      startServer();
+      await start("borealis", 3000, SPOT);
+      boats.borealis.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+      boats.borealis.at = null;
+      await start("aurora", 2000, SPOT);
+      await sail("aurora", time);
+      leave("aurora");
+      boats.borealis.at = SPOT;
+      await pass(4);
+      // Before that, the server cannot know.
+      allowedForeignAcks = foreignAcks;
+      await pass(10);
+    }
+  );
 
   test("gets no ACK for what another one sends again from elsewhere", async () => {
     startServer();
