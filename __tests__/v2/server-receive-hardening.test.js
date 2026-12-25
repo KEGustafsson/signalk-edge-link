@@ -384,21 +384,58 @@ test("a request for the full state that could not be sent is sent at the next HE
   expect(sending.map((data) => data[3])).toEqual([PacketType.FULL_STATUS_REQUEST]);
 });
 
-test("one that could only be sent to the last address of the client is sent again", async () => {
+test.each([
+  ["was only sent to the address before", (done) => done(null)],
+  ["is still being sent to the address before", () => {}]
+])(
+  "one that cannot be sent to the last address of the client and %s is sent again",
+  async (_, answer) => {
+    const ctx = makeCtx(makeApp());
+    const next = { address: "10.0.0.7", port: 6002 };
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+    await receivePacket(ctx, await dataPacket(1000, 1), SECRET, next);
+    const { send } = ctx.state.socketUdp;
+    const places = [];
+    ctx.state.socketUdp.send = (data, port, address, done) => {
+      places.push(port);
+      if (port === next.port) {
+        done(new Error("unreachable"));
+      } else {
+        answer(done);
+      }
+    };
+    const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+    const result = await Promise.race([request.catch((err) => err.message), sleep(50)]);
+    expect(places).toEqual([next.port, client.port]);
+    expect(result).toBe("unreachable");
+    ctx.state.socketUdp.send = send;
+    ctx.sent.length = 0;
+    await receivePacket(ctx, await dataPacket(1001, 1), SECRET, next);
+    const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+    expect(requests.map(({ port }) => port)).toContain(next.port);
+  }
+);
+
+test("one that can only be sent to the last address of the client is not sent again", async () => {
   const ctx = makeCtx(makeApp());
   const next = { address: "10.0.0.7", port: 6002 };
   await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
   await receivePacket(ctx, await dataPacket(1000, 1), SECRET, next);
   const { send } = ctx.state.socketUdp;
-  ctx.state.socketUdp.send = (data, port, address, done) =>
-    address === next.address ? done(new Error("unreachable")) : send(data, port, address, done);
-  const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
-  await expect(request).rejects.toThrow("unreachable");
-  ctx.state.socketUdp.send = send;
+  const refused = [];
+  ctx.state.socketUdp.send = (data, port, address, done) => {
+    if (port === next.port) {
+      return send(data, port, address, done);
+    }
+    refused.push(data[3]);
+    done(new Error("unreachable"));
+  };
   ctx.sent.length = 0;
-  await receivePacket(ctx, await dataPacket(1001, 1), SECRET, next);
+  await sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+  expect(refused).toEqual([PacketType.FULL_STATUS_REQUEST]);
+  await receivePacket(ctx, await dataPacket(1001, 2), SECRET, next);
   const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
-  expect(requests.map(({ port }) => port)).toContain(next.port);
+  expect(requests.map(({ port }) => port)).toEqual([next.port]);
 });
 
 test("one that fails is sent again to its own client, not to another one at its last address", async () => {
@@ -492,23 +529,166 @@ test("one for an unknown client that fails is sent with its next packet where an
   expect(requests.map(({ port }) => port)).toEqual([client.port]);
 });
 
-test("one that fails after the client has said hello and moved on is sent with its next packet", async () => {
-  const ctx = makeCtx(makeApp());
-  const next = { address: "10.0.0.7", port: 6002 };
-  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
-  const { send } = ctx.state.socketUdp;
-  let answer;
-  ctx.state.socketUdp.send = (data, port, address, done) => (answer = done);
-  const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
-  ctx.state.socketUdp.send = send;
-  await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, client);
-  await receivePacket(ctx, await dataPacket(1001, 2), SECRET, next);
-  answer(new Error("unreachable"));
-  await expect(request).rejects.toThrow("unreachable");
+test.each([
+  ["and moved on", []],
+  ["and once more from elsewhere", ["it"]],
+  ["and once more from elsewhere, and another one where it was", ["it", "another one"]]
+])(
+  "one that fails after the client has said hello %s is sent with its next packet",
+  async (_, greets) => {
+    const ctx = makeCtx(makeApp());
+    const next = { address: "10.0.0.7", port: 6002 };
+    await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+    const { send } = ctx.state.socketUdp;
+    let answer;
+    ctx.state.socketUdp.send = (data, port, address, done) => (answer = done);
+    const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+    ctx.state.socketUdp.send = send;
+    await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, client);
+    if (greets.includes("it")) {
+      await sleep(2);
+      await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, next);
+    }
+    await receivePacket(ctx, await dataPacket(1001, 2), SECRET, next);
+    if (greets.includes("another one")) {
+      const other = helloPacket(900_000, { epoch: 2000, instanceId: "other" });
+      await receivePacket(ctx, other, SECRET, client);
+    }
+    answer(new Error("unreachable"));
+    await expect(request).rejects.toThrow("unreachable");
+    const requestsAfter = async (packet, from) => {
+      ctx.sent.length = 0;
+      await receivePacket(ctx, packet, SECRET, from);
+      const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+      return requests.map(({ port }) => port);
+    };
+    if (greets.includes("another one")) {
+      expect(await requestsAfter(await dataPacket(900_000, 3), client)).toEqual([]);
+    }
+    expect(await requestsAfter(await dataPacket(1002, 4), next)).toContain(next.port);
+  }
+);
+
+test.each([
+  ["an unknown client has lost is sent once if its HELLO", false],
+  ["a client has lost is sent once if its next DATA", true]
+])("one for what %s comes just then", async (_, isKnown) => {
+  useFakeTimers();
+  const ctx = makeCtx(makeApp(), { nakTimeout: 5, maxNakRounds: 1 });
+  if (isKnown) {
+    await receivePacket(ctx, helloPacket(10, { epoch: 1000 }), SECRET, client);
+  }
+  await receivePacket(ctx, await dataPacket(10, 1), SECRET, client);
+  await receivePacket(ctx, await dataPacket(12, 3), SECRET, client);
+  const next = isKnown ? await dataPacket(13, 4) : helloPacket(13, { epoch: 1000 });
   ctx.sent.length = 0;
-  await receivePacket(ctx, await dataPacket(1002, 3), SECRET, next);
+  jest.advanceTimersByTime(60);
+  expect(ctx.metrics.abandonedSequences).toBe(1);
+  await receivePacket(ctx, next, SECRET, client);
+  await new Promise(setImmediate);
   const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
-  expect(requests.map(({ port }) => port)).toContain(next.port);
+  expect(requests.map(({ port }) => port)).toEqual([client.port]);
+});
+
+describe("a client that says hello where an unknown one is", () => {
+  const next = { address: "10.0.0.7", port: 6002 };
+  /** The DATA of the unknown one: of the client, but too far ahead to tell, or of another one. */
+  const [OWN, OTHER] = [80_000, 2_000_000_000];
+  let ctx;
+  beforeEach(async () => {
+    ctx = makeCtx(makeApp());
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+    await sleep(2);
+  });
+  const helloIn = (ms, sequence, epoch) => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(Date.now() + ms);
+    const packet = helloPacket(sequence, { epoch });
+    now.mockRestore();
+    return packet;
+  };
+  /** The next one of the client. It has sent a packet in each millisecond at most. */
+  const hello = () => helloIn(OWN, OWN + 1, 1000);
+  /** Ask the client and the unknown one. Each send ends when told, with an error or null. */
+  const askBoth = async (sequence) => {
+    await receivePacket(ctx, await dataPacket(sequence, 1), SECRET, next);
+    const { send } = ctx.state.socketUdp;
+    const answers = [];
+    ctx.state.socketUdp.send = (data, port, address, done) => answers.push(done);
+    const asked = [client, next].map((place) =>
+      sendFullStatusRequest(ctx, sessionAt(ctx, place), SECRET).catch(() => {})
+    );
+    ctx.state.socketUdp.send = send;
+    return async (index, err) => {
+      answers[index](err);
+      await asked[index];
+    };
+  };
+  const requestsAfter = async (packet) => {
+    ctx.sent.length = 0;
+    await receivePacket(ctx, packet, SECRET, next);
+    const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+    return requests.map(({ port }) => port);
+  };
+  const refused = new Error("unreachable");
+
+  test.each([["was"], ["is being"]])(
+    "is asked with its HELLO if that is due, also if the unknown one %s asked",
+    async (when) => {
+      const end = await askBoth(OWN);
+      await end(0, refused);
+      if (when === "was") {
+        await end(1, null);
+      }
+      expect(await requestsAfter(hello())).toEqual([next.port]);
+      if (when === "is being") {
+        await end(1, null);
+      }
+      expect(await requestsAfter(await dataPacket(OWN + 1, 2))).toEqual([]);
+    }
+  );
+
+  test.each([
+    ["the one to its address before", 0],
+    ["the one to the unknown one", 1]
+  ])("is asked again if both are being sent, and %s fails", async (_, failing) => {
+    const end = await askBoth(OWN);
+    await requestsAfter(hello());
+    await end(failing, refused);
+    await end(1 - failing, null);
+    expect(await requestsAfter(await dataPacket(OWN + 1, 2))).toContain(next.port);
+    expect(await requestsAfter(await dataPacket(OWN + 2, 3))).toEqual([]);
+  });
+
+  test("does not keep the requests that were sent", async () => {
+    const end = await askBoth(OWN);
+    await end(0, null);
+    await end(1, null);
+    await requestsAfter(hello());
+    expect(runsAt(ctx, next).map((run) => run.statusRequests)).toEqual([[], []]);
+  });
+
+  test.each([
+    ["before it says hello", true],
+    ["after it has said hello", false]
+  ])("is not asked for another one: that one is, also if it fails %s", async (_, isBefore) => {
+    const end = await askBoth(OTHER);
+    await end(0, null);
+    // The client may have restarted, and this HELLO is late. Its DATA from elsewhere is its own.
+    const elsewhere = { address: "10.0.0.8", port: 6003 };
+    await receivePacket(ctx, await dataPacket(OWN, 2), SECRET, elsewhere);
+    await requestsAfter(hello());
+    const requests = [];
+    if (isBefore) {
+      await end(1, refused);
+      requests.push(await requestsAfter(await dataPacket(OWN + 1, 3)));
+    }
+    requests.push(await requestsAfter(helloIn(OWN + 1, OTHER + 1, 2000)));
+    if (!isBefore) {
+      await end(1, refused);
+      requests.push(await requestsAfter(await dataPacket(OTHER + 1, 3)));
+    }
+    expect(requests).toEqual([[], [next.port]]);
+  });
 });
 
 test("one for an unknown client is sent with its HELLO, also if that takes the last place for a run", async () => {

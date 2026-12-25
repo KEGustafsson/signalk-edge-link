@@ -23,7 +23,8 @@ import {
   runsAt,
   SILENT_MS,
   type ClientRun,
-  type Place
+  type Place,
+  type StatusRequest
 } from "./context";
 import { serialAhead } from "../../../foundation/serial";
 
@@ -408,25 +409,24 @@ export async function sendFullStatusRequest(
   const run = ctx.runs.get(session.key);
   if (!run) return;
   const place = lastPlaceOf(run);
-  run.isStatusKeptBack = !isAt(ctx, session, place);
-  if (run.isStatusKeptBack) return;
-  const request = ++ctx.mut.lastStatusRequest;
-  run.lastStatusRequest = request;
+  const request: StatusRequest = { state: "due" };
+  run.statusRequests = [request];
+  if (!isAt(ctx, session, place)) return;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
   // Its last sign can be a copy from elsewhere, or late: then the client is at the other place.
   const other = isSamePlace(run.from, place) ? session : run.from;
   const isAlsoThere = !isSamePlace(other, place) && isAt(ctx, session, other);
-  const send = async (to: Place) => {
-    await sendUDP(ctx, packet, to);
-  };
-  const [sent] = await Promise.allSettled([place, ...(isAlsoThere ? [other] : [])].map(send));
-  if (sent.status === "rejected") {
-    // An unknown client can have said hello meanwhile. Then it goes on in the run of that.
-    const goesOnIn = ({ greeted }: ClientRun) => !run.lastHello && greeted > run.heard;
-    const current = runsAt(ctx, run).find(goesOnIn) ?? run;
-    if (current.lastStatusRequest <= request) current.isStatusKeptBack = true;
-    throw sent.reason;
+  request.state = "sending";
+  try {
+    const sending = sendUDP(ctx, packet, place);
+    // Whether this one can be sent does not matter.
+    if (isAlsoThere) sendUDP(ctx, packet, other).catch(() => {});
+    await sending;
+    request.state = "sent";
+  } catch (err: unknown) {
+    request.state = "due";
+    throw err;
   }
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
 }
@@ -441,7 +441,8 @@ export function requestStatusIfDue(
   secretKey: string
 ): void {
   const isFirst = !session.statusRequested && ctx.state.options?.requestFullStatusOnRestart;
-  if (!isFirst && !ctx.runs.get(session.key)?.isStatusKeptBack) return;
+  const isDue = ctx.runs.get(session.key)?.statusRequests.some(({ state }) => state === "due");
+  if (!isFirst && !isDue) return;
   session.statusRequested = true;
   sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
     ctx.app.debug(
@@ -466,21 +467,16 @@ export function requestStatusIfDue(
  * ends, covers all of them; a later gap gets its own.
  */
 function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
-  if (session.gapResyncPending || !ctx.state.options?.secretKey) {
-    return;
-  }
+  const run = ctx.runs.get(session.key);
+  const secretKey = ctx.state.options?.secretKey;
+  if (session.gapResyncPending || !secretKey || !run) return;
   session.gapResyncPending = true;
+  // A packet of the client can come before that turn ends. Then it is sent with that one.
+  run.statusRequests = [{ state: "due" }];
   setImmediate(() => {
     session.gapResyncPending = false;
-    const secretKey = ctx.state.options?.secretKey;
-    if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
-      return;
-    }
-    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-      ctx.app.debug(
-        `[v2-server] FULL_STATUS_REQUEST (gap trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
+    if (ctx.clientSessions.get(session.key) !== session) return;
+    requestStatusIfDue(ctx, session, secretKey);
   });
 }
 

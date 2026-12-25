@@ -137,6 +137,16 @@ export interface EnvelopeOrder {
   chunks: Map<number, Set<number>>;
 }
 
+/** A FULL_STATUS_REQUEST. When its client goes on in another run, it goes along. */
+export interface StatusRequest {
+  /**
+   * "due": It is sent at the next DATA, HEARTBEAT or HELLO, also if the client has another
+   * session by then. Another client can be there ({@link isAt}), the socket has refused it, or
+   * nobody has tried yet.
+   */
+  state: "due" | "sending" | "sent";
+}
+
 /**
  * What a client sends from one start to the next (runs.ts), and what of it arrived:
  * the anti-replay guard (H3). It outlives its {@link ClientSession}, so a captured
@@ -173,12 +183,8 @@ export interface ClientRun extends Place {
   seenAt: number;
   /** The same for its address. */
   addressSeenAt: number;
-  /** The last FULL_STATUS_REQUEST was not sent, because another client can be there
-   *  ({@link isAt}) or the socket refused it. It is tried again at the next DATA, HEARTBEAT or
-   *  HELLO, also if the client has another session by then. */
-  isStatusKeptBack: boolean;
-  /** The number of that request: if one before it fails, it does not matter. */
-  lastStatusRequest: number;
+  /** The last one to its client, and those to an unknown client that goes on in this run. */
+  statusRequests: StatusRequest[];
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
   /** Kept apart, so source resends cannot make in-flight metadata chunks look stale. */
@@ -206,8 +212,6 @@ export interface ServerMutableState {
   lastHeard: number;
   /** The last {@link ClientRun.id}. */
   lastRunId: number;
-  /** The number of the last FULL_STATUS_REQUEST to any client. */
-  lastStatusRequest: number;
 }
 
 export interface ServerContext {
@@ -553,8 +557,7 @@ function createMutableState(): ServerMutableState {
     telemetryOwnerSessionKey: null,
     telemetryOwnerLastSeen: 0,
     lastHeard: 0,
-    lastRunId: 0,
-    lastStatusRequest: 0
+    lastRunId: 0
   };
 }
 
