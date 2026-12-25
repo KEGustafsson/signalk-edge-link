@@ -37,6 +37,7 @@ import {
 } from "./reliable-server/sessions";
 import { publishServerMetrics } from "./reliable-server/metrics-publish";
 import { receivePacket } from "./reliable-server/receive";
+import { releaseVessels } from "./reliable-server/fleet";
 import { startFleet, stopFleet } from "./reliable-server/fleet-sender";
 
 /** Start the periodic ACK timer (also expires idle sessions each tick). */
@@ -46,6 +47,8 @@ function startACKTimer(ctx: ServerContext): void {
   }
   ctx.mut.ackTimer = setInterval(() => {
     expireIdleSessions(ctx);
+    // Not with the fleet tick, which waits until its packets are sent.
+    releaseVessels(ctx);
     sendPeriodicACKs(ctx).catch((err: unknown) => {
       ctx.app.error(`Periodic ACK error: ${err instanceof Error ? err.message : String(err)}`);
     });

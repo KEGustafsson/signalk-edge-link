@@ -49,6 +49,8 @@ let deaf;
 let outrun;
 /** While true, the HELLOs of the boats get lost. Clients before 4.1 say only one. */
 let mute;
+/** While true, the socket of the server never ends sending fleet data. */
+let stuck;
 /** What the server sent, and where to. */
 let answers;
 /** How many ACKs came to a boat that has not sent what they acknowledge, and may. */
@@ -118,7 +120,9 @@ function startServer(options = {}) {
       if (boat && !deaf) {
         inFlight.push(boat.pipeline.handleControlPacket(Buffer.from(packet), HUB));
       }
-      done?.(null);
+      if (!stuck || packet[3] !== PacketType.FLEET_DATA) {
+        done?.(null);
+      }
     },
     VESSELS.hub
   );
@@ -285,6 +289,7 @@ beforeEach(() => {
   deaf = false;
   outrun = null;
   mute = false;
+  stuck = false;
 });
 
 afterEach(() => {
@@ -1069,6 +1074,24 @@ describe("the fleet", () => {
     await sail("borealis", 1);
     await fleetDelivers("aurora", "borealis");
     await fleetDelivers("borealis", "aurora");
+  });
+
+  test("lets others send the data of a boat 5 minutes after it left, though it cannot send itself", async () => {
+    await start("cumulus", 4000, FAR);
+    const copies = async (value) => {
+      const context = `vessels.urn:mrn:imo:mmsi:${VESSELS.aurora.mmsi}`;
+      const delta = { context, updates: [{ values: [{ path: "navigation.state", value }] }] };
+      await boats.cumulus.pipeline.sendDelta([delta], SECRET_KEY, HUB.address, HUB.port);
+      await settle();
+      return received("aurora").filter((received) => received === value).length;
+    };
+    stuck = true;
+    await sail("aurora", 1);
+    leave("aurora");
+    await pass(290);
+    expect(await copies("aurora-copy-1")).toBe(0);
+    await pass(15);
+    expect(await copies("aurora-copy-2")).toBe(1);
   });
 
   test("does not take a boat's metadata from before its restart", async () => {

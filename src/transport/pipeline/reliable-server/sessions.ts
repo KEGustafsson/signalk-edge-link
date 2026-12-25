@@ -204,11 +204,7 @@ export function expireIdleSessions(ctx: ServerContext): void {
     }
   }
   for (const key of toEvict) {
-    const vessel = clientSessions.get(key)?.fleet?.self;
     removeSession(ctx, key);
-    // The client is gone, so others can send the data of its vessel. One whose session had to
-    // make room keeps the vessel until the next fleet tick (fleetOriginRejected).
-    if (vessel) ctx.fleet?.members.delete(vessel);
     app.debug(`[v2-server] session expired (idle): ${key}`);
   }
 }

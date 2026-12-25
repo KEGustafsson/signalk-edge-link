@@ -20,6 +20,7 @@ const {
   createSessionState,
   fleetOriginRejected,
   onFleetDelta,
+  releaseVessels,
   requeuePending
 } = require("../../src/transport/pipeline/reliable-server/fleet");
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
@@ -486,16 +487,20 @@ test.each([
   expect(ctx.metrics.fleet.originDrops).toBe(isRejected ? 2 : 0);
 });
 
-test("others can send the data of a member's vessel as soon as its session has expired", () => {
+test.each([
+  ["has expired", (ctx) => expireIdleSessions(ctx)],
+  ["had to make room for another one", (ctx, { key }) => removeSession(ctx, key)]
+])("others can send the data of a member's vessel once its session %s", (_, end) => {
   const { ctx, session } = makeServer({});
   const other = sessionAt(ctx, ELSEWHERE);
   const isRejected = () => fleetOriginRejected(ctx, { context: "vessels.me", updates: [] }, other);
-  session.lastPacketTime -= ctx.SESSION_IDLE_TTL_MS - 1000;
-  expireIdleSessions(ctx);
-  expect([ctx.clientSessions.size, isRejected()]).toEqual([2, true]);
-  session.lastPacketTime -= 2000;
-  expireIdleSessions(ctx);
-  expect([ctx.clientSessions.size, isRejected()]).toEqual([1, false]);
+  session.lastPacketTime -= ctx.SESSION_IDLE_TTL_MS + 1000;
+  releaseVessels(ctx);
+  expect(isRejected()).toBe(true);
+  end(ctx, session);
+  expect([...ctx.clientSessions.values()]).toEqual([other]);
+  releaseVessels(ctx);
+  expect(isRejected()).toBe(false);
 });
 
 // The run of the session has started at 2000 and said hello at 5000.
