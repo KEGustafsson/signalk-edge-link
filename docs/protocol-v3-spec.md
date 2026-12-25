@@ -218,13 +218,7 @@ Several runs can be at one address and port, because the client has restarted or
 
 An ACK goes to where the last new DATA or HELLO of the client came from. If DATA that has arrived already comes from the address and port of its last HELLO, the ACK for that goes there, since somebody else can have been faster with a copy.
 
-An ACK can do harm at another client. Clients before 4.5 accept one that is ahead of all that they have sent. Then they drop packets that have not arrived, and ignore their own ACKs. So the server sends an ACK only to an address and port that belongs to its client, or to none as far as it knows:
-
-- Of the clients that were heard last there, by a HELLO or new DATA, it belongs to the last one to say HELLO there, in the order above. If none has, it belongs to the last one to say HELLO elsewhere, and if there is none either, to one without a HELLO.
-- No ACK is repeated where another of these clients has been heard since, unless its own client sends DATA once more from the address of its last HELLO.
-- In both, one that has sent nothing from there for 150 s, not even a HEARTBEAT, does not count if another one has, or if the client of the ACK has just done so.
-
-A client that has to wait for its ACK gets it after its own next HELLO, which it says after 30 s without an ACK from 4.1 on. Before 4.1, or if its clock is behind, it waits until the other one has been silent for 150 s. Its DATA counts meanwhile, and it gets NAKs, so what got lost is sent again.
+An ACK or a FULL_STATUS_REQUEST can do harm at another client. Clients before 4.5 accept an ACK that is ahead of all that they have sent. Then they drop packets that have not arrived, and ignore their own ACKs. A proxy passes a FULL_STATUS_REQUEST on to all of its own clients. So the server keeps both back while another client can be at the address and port, as far as it knows. As a rule, that takes until new DATA or a HELLO of their own client comes from there. It has to be a HELLO if the other client has said one there after their own client, or has said one anywhere and their own client none there. Clients from 4.1 on say one after 30 s without an ACK. For a client that does not, or whose `timestamp` is earlier than that of the other one, it takes until the other one has been silent for 150 s. The DATA of the client counts meanwhile, and it gets NAKs, so what got lost is sent again.
 
 **DATA without a bound epoch.** The server knows which sequence a client sends next, from its last HELLO and the DATA since. One packet that is more than 1024 ahead of it, or behind what the client can send again, does not change that, since it can be of somebody else. Two in a row do. Up to 1024 sequences before the next one count as sent again, or 65,536 after a HELLO with `resync`.
 
@@ -402,9 +396,9 @@ The server also sends it, independent of those options and of their limits:
   does not hold, at most once per second per session. It is repeated while
   such references keep arriving, so a lost request is not final.
 
-A request that cannot be sent, for example because another client has the
-address by now, waits for the client's next DATA or HELLO from where the server
-answers, as long as the session lasts.
+A request that cannot be sent, or that another client could get instead (see
+[HELLO](#hello-packet)), is tried again whenever the server hears the client, as
+long as the session lasts.
 
 On receipt the client clears its value-dedup and `pathThrottle` baselines and
 sends every structured `source` again on its next update, even when the

@@ -325,8 +325,10 @@ async function dispatchByType(
     case PacketType.HEARTBEAT: {
       ctx.app.debug("v2 heartbeat received");
       const run = verified ?? (rinfo && runOfHeartbeat(ctx, rinfo, parsed.sequence));
-      if (run && rinfo) noteHeartbeat(run, rinfo);
-      noteHeard(ctx, run && ctx.clientSessions.get(run.key));
+      const session = run && ctx.clientSessions.get(run.key);
+      if (run && rinfo) noteHeartbeat(ctx, run, rinfo);
+      noteHeard(ctx, session);
+      if (session) requestStatusIfDue(ctx, session, secretKey);
       return;
     }
     case PacketType.HELLO:

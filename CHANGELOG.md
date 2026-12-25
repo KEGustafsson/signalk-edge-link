@@ -71,8 +71,8 @@ All notable changes to signalk-edge-link are documented here.
   restarted. The same could happen without an attacker, when a network gave a
   client an address that another one had used before. The server now keeps that
   record for each client, wherever its packets come from (what recorded packets
-  can still do: `docs/security.md`). It also sends an ACK only to an address that
-  belongs to its client, as far as it knows. Clients before 4.5.0 could take that of
+  can still do: `docs/security.md`). It also keeps an ACK back while another client
+  can be at the address, as far as it knows. Clients before 4.5.0 could take that of
   another one for their own, and dropped packets that had not arrived. Servers from
   3.0.0 to 4.5.0 are affected. Clients need no update.
 

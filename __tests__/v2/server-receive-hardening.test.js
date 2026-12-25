@@ -534,23 +534,36 @@ describe("an ACK goes to its own client only", () => {
 
   // Clients before 4.5 can take it for their own, and drop what has not arrived.
   test.each([
-    ["another one that is late there", 1005, false],
-    ["one that has not said hello", 900_000, false],
-    ["one that was there before", 50_000, true]
-  ])("so none at the address of another client for a packet of %s", async (_, seq, wasThere) => {
-    if (wasThere) {
-      const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
-      const hello = helloPacket(seq, { epoch: 3 });
-      clock.mockRestore();
-      await receivePacket(ctx, hello, SECRET, client);
-    }
-    ctx.sent.length = 0;
+    ["another one that is late there", 1005],
+    ["one that has not said hello", 900_000]
+  ])("so none at the address of another client for a packet of %s", async (_, seq) => {
     for (const packet of [await dataPacket(seq, 1), await dataPacket(1001, 1)]) {
       await receivePacket(ctx, packet, SECRET, client);
       await sendPeriodicACKs(ctx);
     }
     expect(ctx.metrics.dataPacketsReceived).toBe(8);
     expect(acksAt(ctx, client)).toEqual([1001]);
+  });
+
+  /** A HELLO of a third client, with a time that is minutes later or earlier. */
+  const helloAt = (minutes, sequence) => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() + minutes * 60_000);
+    const hello = helloPacket(sequence, { epoch: 3 });
+    clock.mockRestore();
+    return hello;
+  };
+
+  test("so none for either of two clients while the times of their HELLOs do not tell", async () => {
+    await receivePacket(ctx, helloAt(-1, 50_000), SECRET, client);
+    for (const packet of [await dataPacket(50_000, 1), await dataPacket(1001, 1)]) {
+      await receivePacket(ctx, packet, SECRET, client);
+      await sendPeriodicACKs(ctx);
+    }
+    expect(ctx.metrics.dataPacketsReceived).toBe(8);
+    expect(acksAt(ctx, client)).toEqual([]);
+    await receivePacket(ctx, helloPacket(1002, { epoch: 1 }), SECRET, client);
+    await receivePacket(ctx, await dataPacket(1002, 1), SECRET, client);
+    expect(acksAt(ctx, client)).toEqual([1002]);
   });
 
   test("not for a copy of an earlier run that the server has forgotten", async () => {
@@ -575,18 +588,19 @@ describe("an ACK goes to its own client only", () => {
   });
 
   test.each([
-    ["also when somebody has sent a recorded HELLO from there", -1, [1004]],
-    ["not when another one is there by now", 1, []]
-  ])("for a copy from its address, %s", async (_, later, acks) => {
-    const now = Date.now();
-    const clock = jest.spyOn(Date, "now").mockReturnValue(now + later * 60_000);
-    const hello = helloPacket(9000, { epoch: 3 });
-    clock.mockRestore();
-    await receivePacket(ctx, hello, SECRET, other);
-    ctx.sent.length = 0;
-    await receivePacket(ctx, packets[0], SECRET, other);
-    expect(acksAt(ctx, other)).toEqual(acks);
-  });
+    ["earlier", -1, [1004]],
+    ["later", 1, []]
+  ])(
+    "not for a copy once another one says hello there, with a time that is %s",
+    async (_, minutes, acksAfterHello) => {
+      await receivePacket(ctx, helloAt(minutes, 9000), SECRET, other);
+      await receivePacket(ctx, packets[0], SECRET, other);
+      expect(acksAt(ctx, other)).toEqual([]);
+      await receivePacket(ctx, helloPacket(1005, { epoch: 2 }), SECRET, other);
+      await receivePacket(ctx, packets[0], SECRET, other);
+      expect(acksAt(ctx, other)).toEqual(acksAfterHello);
+    }
+  );
 });
 
 describe("a client whose HELLO can have got lost gets no answer that would end its repeats", () => {

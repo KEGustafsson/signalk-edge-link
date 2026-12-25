@@ -15,7 +15,8 @@ import { rememberDeparted } from "./senders";
 import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
-  canAckAt,
+  isAt,
+  isSamePlace,
   placesOf,
   preAuthRateLimited,
   runsAt,
@@ -135,7 +136,7 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     }),
     lastAckSeq: null,
     lastAckSentAt: 0,
-    lastAckHeard: null,
+    isAckKeptBack: false,
     hasReceivedData: false,
     lastPacketTime: Date.now(),
     heardAt: null,
@@ -152,7 +153,7 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
-    isStatusDue: false,
+    isStatusKeptBack: false,
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
     lastSourceRefRequestAt: 0,
@@ -247,16 +248,12 @@ export function sendUDP(
 }
 
 /**
- * Send a packet to a client, wherever it can be. It is enough if one can be sent.
+ * Send a packet to each place where a client can be. It is enough if one can be sent.
  *
- * @returns false if another client has its place
+ * @returns false if there is none
  */
-async function sendToClient(
-  ctx: ServerContext,
-  session: ClientSession,
-  packet: Buffer
-): Promise<boolean> {
-  const sending = placesOf(ctx, session).map((place) => sendUDP(ctx, packet, place));
+async function sendToEach(ctx: ServerContext, places: Place[], packet: Buffer): Promise<boolean> {
+  const sending = places.map((place) => sendUDP(ctx, packet, place));
   const results = await Promise.allSettled(sending);
   const isSent = results.some(({ status }) => status === "fulfilled");
   const [failure] = results as PromiseRejectedResult[];
@@ -286,7 +283,8 @@ export async function sendNAK(
   const sending = chunks.map(async (chunk) => {
     try {
       bindBuilderEpochForPeer(ctx, key);
-      if (!(await sendToClient(ctx, session, packetBuilder.buildNAKPacket(chunk)))) return;
+      const packet = packetBuilder.buildNAKPacket(chunk);
+      if (!(await sendToEach(ctx, placesOf(ctx, session), packet))) return;
 
       metrics.naksSent = (metrics.naksSent ?? 0) + 1;
       app.debug(`Sent NAK for client ${key}: missing=${chunk.join(", ")}`);
@@ -352,14 +350,11 @@ export function buildSessionAck(
   });
 }
 
-/**
- * Send the cumulative ACK of a session now, to where the last new packet of its client came
- * from, or to where the client has just sent DATA from again.
- */
+/** Send the cumulative ACK of a session now, to where the last new packet of its client came from. */
 export async function sendAck(
   ctx: ServerContext,
   session: ClientSession,
-  sentAgainFrom?: Place
+  place: Place = ctx.runs.get(session.key)?.from ?? session
 ): Promise<void> {
   const { app, metrics } = ctx;
   const { key, sequenceTracker } = session;
@@ -368,14 +363,10 @@ export async function sendAck(
     return;
   }
   const ackSeq = (expectedSeq - 1) >>> 0;
-  const { from = session, heard = null } = ctx.runs.get(key) ?? {};
-  const place = sentAgainFrom ?? from;
-  const isThere = !!sentAgainFrom || heard !== session.lastAckHeard;
-  const isPossible = canAckAt(ctx, session, place, isThere);
-  session.lastAckHeard = heard;
+  session.isAckKeptBack = !isAt(ctx, session, place);
   session.lastAckSeq = ackSeq;
   session.lastAckSentAt = Date.now();
-  if (!isPossible) return;
+  if (session.isAckKeptBack) return;
   try {
     await sendUDP(ctx, buildSessionAck(ctx, session, ackSeq), place);
     metrics.acksSent = (metrics.acksSent ?? 0) + 1;
@@ -416,23 +407,24 @@ export async function sendFullStatusRequest(
   session: ClientSession,
   secretKey: string
 ): Promise<void> {
+  const { from = session } = ctx.runs.get(session.key) ?? {};
+  const known = isSamePlace(from, session) ? [from] : [session, from];
+  const places = known.filter((place) => isAt(ctx, session, place));
+  session.isStatusKeptBack = places.length === 0;
+  if (session.isStatusKeptBack) return;
   bindBuilderEpochForPeer(ctx, session.key);
-  const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  session.isStatusDue = false;
-  let isSent = false;
   try {
-    isSent = await sendToClient(ctx, session, packet);
-  } finally {
-    session.isStatusDue = !isSent;
+    await sendToEach(ctx, places, ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey }));
+  } catch (err: unknown) {
+    session.isStatusKeptBack = true;
+    throw err;
   }
-  if (isSent) {
-    ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
-  }
+  ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
 }
 
 /**
  * Ask a client that has just been heard for its full state: once in a session, if the
- * operator enabled full-status-on-restart, and if an earlier request could not be sent.
+ * operator enabled full-status-on-restart, and if an earlier request was kept back.
  */
 export function requestStatusIfDue(
   ctx: ServerContext,
@@ -440,7 +432,7 @@ export function requestStatusIfDue(
   secretKey: string
 ): void {
   const isFirst = !session.statusRequested && ctx.state.options?.requestFullStatusOnRestart;
-  if (!isFirst && !session.isStatusDue) return;
+  if (!isFirst && !session.isStatusKeptBack) return;
   session.statusRequested = true;
   sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
     ctx.app.debug(
@@ -494,7 +486,7 @@ export async function sendMetaRequest(
   // Errors propagate to the caller's .catch() so they are recorded once.
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildMetaRequestPacket({ secretKey });
-  if (await sendToClient(ctx, session, packet)) {
+  if (await sendToEach(ctx, placesOf(ctx, session), packet)) {
     ctx.app.debug(`[v2-server] META_REQUEST sent for client ${session.key}`);
   }
 }

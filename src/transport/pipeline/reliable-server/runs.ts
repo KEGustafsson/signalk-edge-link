@@ -142,7 +142,8 @@ export function noteData(ctx: ServerContext, run: ClientRun, sequence: number, p
 
 /**
  * The run that a HEARTBEAT comes from. It has the sequence of the client's next DATA, so it
- * tells which one is there, if several have been.
+ * tells which one is there, if several have been. None if the DATA would not be of that run
+ * either: then it can be of another client.
  */
 export function runOfHeartbeat(
   ctx: ServerContext,
@@ -156,8 +157,8 @@ export function runOfHeartbeat(
 }
 
 /** A HEARTBEAT shows that a client is still where it was heard last, if it comes from there. */
-export function noteHeartbeat(run: ClientRun, place: Place): void {
-  if (isSamePlace(run.from, place)) run.seenAt = Date.now();
+export function noteHeartbeat(ctx: ServerContext, run: ClientRun, place: Place): void {
+  if (isSamePlace(run.from, place)) run.seenAt = nextMoment(ctx);
 }
 
 const MAX_KNOWN_PLACES = 2 * MAX_CLIENT_RUNS;
@@ -184,13 +185,17 @@ export function likelyRuns(ctx: ServerContext, place: Place, dataSequence?: numb
   return ([...runs] as ClientRun[]).slice(0, MAX_LIKELY_RUNS);
 }
 
-/** A new packet of a run has arrived. No two at the same time. */
-function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
-  const { mut } = ctx;
+/** The performance.now(), but later than the last time. So it tells which packet came first. */
+function nextMoment({ mut }: ServerContext): number {
   mut.lastHeard = Math.max(performance.now(), mut.lastHeard + 0.001);
-  run.heard = mut.lastHeard;
+  return mut.lastHeard;
+}
+
+/** A new packet of a run has arrived. */
+function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
+  run.heard = nextMoment(ctx);
+  run.seenAt = run.heard;
   run.from = { address, port };
-  run.seenAt = Date.now();
   // Also after another client at that IP address has said hello.
   if (isOpen(ctx, run.from)) remember(ctx, peerKeyOf(run.from));
 }
@@ -240,6 +245,7 @@ function addRun(
     resent: WINDOW,
     lastHello: null,
     heard: 0,
+    greeted: 0,
     seenAt: 0,
     envelopes: {
       metadata: { last: null, chunks: new Map() },
@@ -360,6 +366,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   run.lastHello = order;
   remember(ctx, place.address, peerKeyOf(place));
   markHeard(ctx, run, place);
+  run.greeted = run.heard;
   move(ctx, run, place);
   if (hasMore) goOnInSession(ctx, run, sequence);
   return run;

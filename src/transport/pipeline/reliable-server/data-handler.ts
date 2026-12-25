@@ -25,6 +25,7 @@ import { ParsedPacket } from "../../../codec/packet-codec";
 import {
   recordDataReceipt,
   requestStatusIfDue,
+  sendAck,
   sendFullStatusRequest,
   sessionOf,
   udpPacketRateLimited
@@ -238,8 +239,8 @@ function trackDataSequence(
   if (session) {
     session.hasReceivedData = true;
     session.heardAt = metrics.lastHeardAt;
-  }
-  if (session) {
+    // Now the client is there, and in a moment another one can be.
+    if (session.isAckKeptBack) void sendAck(ctx, session);
     requestStatusIfDue(ctx, session, secretKey);
     updateLossWindow(ctx, session, parsed.sequence >>> 0, seqResult.resynced);
   }

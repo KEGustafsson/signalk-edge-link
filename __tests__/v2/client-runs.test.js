@@ -253,6 +253,10 @@ const peers = () => listLinkPeers({ pipelineServer: server.pipeline }).map(({ na
 const isSentTo = ({ address, port }, wanted) =>
   answers.some(({ to, type }) => to === `${address}:${port}` && type === wanted);
 
+/** Where the server has asked for the full state. */
+const askedAt = () =>
+  answers.filter(({ type }) => type === PacketType.FULL_STATUS_REQUEST).map(({ to }) => to);
+
 /** Where the server sends to the boats that are there. */
 const addresses = () => server.pipeline.getMetrics().sessions.map(({ address }) => address);
 
@@ -846,15 +850,30 @@ describe("a recorded packet that the server never got", () => {
     expect(jest.getTimerCount()).toBeGreaterThan(0);
   });
 
-  test("does not keep the answers of the server from the boat", async () => {
+  test("does not keep the answers of the server from the boat, unless it is a HELLO", async () => {
     startServer();
-    const packets = await unheard("borealis", 3000, {}, 40);
+    const sent = await unheard("borealis", 3000, {}, 40);
+    const packets = sent.filter((packet) => packet[3] !== PacketType.HELLO);
     await start("aurora", 2000, SPOT);
     // Each arrives right after one of the boat, before the server acknowledges that.
     await sail("aurora", 40, (i) => arriveAt(SPOT, packets[i]));
     expect(boats.aurora.metrics.linkStatus.state).toBe("connected");
     expect(recorded("aurora", PacketType.HELLO)).toHaveLength(1);
     expect(boats.aurora.metrics.retransmissions ?? 0).toBe(0);
+  });
+
+  test("keeps the ACKs from the boat until its next HELLO if it is one", async () => {
+    startServer();
+    const [hello] = await unheard("borealis", 3000);
+    await start("aurora", 2000, SPOT);
+    arriveAt(SPOT, hello);
+    await sail("aurora", 20);
+    expect(received("aurora")).toHaveLength(20);
+    expect(boats.aurora.metrics.queueDepth).toBe(20);
+    await sail("aurora", 20);
+    expect(received("aurora")).toHaveLength(40);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+    expect(boats.aurora.metrics.linkStatus.state).toBe("connected");
   });
 
   test("does not disturb the fleet", async () => {
@@ -1368,28 +1387,18 @@ describe("a boat", () => {
     expect(addresses()).toEqual(["10.0.0.2:2000"]);
   });
 
-  describe("is asked for all its values", () => {
-    const requests = () =>
-      answers
-        .filter(({ type }) => type === PacketType.FULL_STATUS_REQUEST)
-        .map(({ to }) => to)
-        .sort();
-    const askedAt = async () => {
-      answers = [];
-      server.pipeline.requestFullStatusFromAllClients();
-      await settle();
-      return requests();
-    };
-
-    test("also when a recorded packet of another one has just come from its address", async () => {
-      startServer();
-      await unheard("borealis", 3000);
-      await start("aurora", 2000, SPOT);
-      await sail("aurora", 2);
-      arriveAt(SPOT, recorded("borealis", PacketType.DATA)[0]);
-      await settle();
-      expect(await askedAt()).toContain("10.0.0.1:1000");
-    });
+  test("is asked for its state with its next packet after a recorded one of another boat", async () => {
+    startServer();
+    await unheard("borealis", 3000);
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    arriveAt(SPOT, recorded("borealis", PacketType.DATA)[0]);
+    await settle();
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(isSentTo(SPOT, PacketType.FULL_STATUS_REQUEST)).toBe(false);
+    await sail("aurora", 1);
+    expect(isSentTo(SPOT, PacketType.FULL_STATUS_REQUEST)).toBe(true);
   });
 
   test("is not asked again for what came from its new address before its HELLO", async () => {
@@ -1699,6 +1708,18 @@ describe("a boat", () => {
     expect(queues).toEqual([0, 0]);
   });
 
+  test("gets its ACKs at once when it is back and the one that was there has moved on", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    boats.aurora.at = null;
+    await start("borealis", 3000, SPOT);
+    boats.borealis.at = ELSEWHERE;
+    await sail("borealis", 2);
+    boats.aurora.at = SPOT;
+    await sail("aurora", 2);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
   test("gets no answers any more where another one is by now", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -1763,6 +1784,19 @@ describe("a boat", () => {
     expect(boats.aurora.metrics.queueDepth).toBe(0);
   });
 
+  test("gets its ACKs there in the end if the clock of the server is set back", async () => {
+    startServer();
+    await start("borealis", 3000, ELSEWHERE);
+    await start("aurora", 2000, SPOT);
+    leave("borealis");
+    jest.setSystemTime(Date.now() - 3600 * SECOND);
+    mute = true;
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 160);
+    expect(received("aurora")).toHaveLength(160);
+    expect(boats.aurora.metrics.queueDepth).toBe(0);
+  });
+
   test("gets no ACK of the last boat there after an outage in which the server hears nobody", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
@@ -1809,6 +1843,107 @@ describe("a boat", () => {
     await start("borealis", 3000, SPOT);
     await sail("borealis", 10);
     expect(received("borealis")).toHaveLength(10);
+  });
+
+  test.each([
+    ["though its clock is behind", (hello) => hello],
+    ["though its HELLO got lost", () => null]
+  ])("gets no ACK of the last boat there for what that has just sent, %s", async (_, arrives) => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now - 600_000);
+    const [hello] = (await start("borealis", 3000, null)).sent;
+    clock.mockRestore();
+    await sail("aurora", 1);
+    // The server has not acknowledged this one yet when the other boat gets the address.
+    await sendValue("aurora");
+    await settle();
+    leave("aurora");
+    boats.borealis.at = SPOT;
+    const packet = arrives(hello);
+    if (packet) {
+      arriveAt(SPOT, packet);
+    }
+    mute = true;
+    await sail("borealis", 3);
+    expect(received("borealis")).toHaveLength(3);
+  });
+
+  test("gets no ACK of the last boat there for a packet of that one that is late", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 1);
+    boats.aurora.at = null;
+    await sendValue("aurora");
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now - 600_000);
+    const [hello] = (await start("borealis", 3000, null)).sent;
+    clock.mockRestore();
+    boats.borealis.at = SPOT;
+    arriveAt(SPOT, hello);
+    await settle();
+    arriveAt(SPOT, recorded("aurora", PacketType.DATA).pop());
+    await settle();
+    await pass(2);
+    expect(received("aurora")).toHaveLength(2);
+  });
+
+  test("gets no ACK of the last boat there for a recorded heartbeat, though its HELLO got lost", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 1);
+    boats.aurora.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    await pass(25);
+    leave("aurora");
+    mute = true;
+    await start("borealis", 3000, SPOT);
+    await sail("borealis", 1);
+    arriveAt(SPOT, recorded("aurora", PacketType.HEARTBEAT).pop());
+    await settle();
+    await pass(3);
+    expect(received("borealis")).toHaveLength(1);
+  });
+
+  test("gets no ACK of the last boat there while somebody is faster with copies", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    leave("aurora");
+    await start("borealis", 3000, SPOT);
+    outrun = FAR;
+    await sail("borealis", 5);
+    expect(boats.borealis.metrics.queueDepth).toBe(0);
+  });
+
+  test("gets no ACK of another one that was heard once from its new IP address", async () => {
+    startServer();
+    await start("cumulus", 1000, { address: "10.0.0.3", port: 3000 });
+    boats.cumulus.at = null;
+    await sendValue("cumulus");
+    await start("aurora", 2000, SPOT);
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 2);
+    arriveAt(ELSEWHERE, recorded("cumulus", PacketType.DATA)[0]);
+    await settle();
+    await pass(2);
+    expect(received("cumulus")).toHaveLength(1);
+  });
+
+  test("gets no ACK of the one that was there meanwhile when it is back with heartbeats only", async () => {
+    startServer();
+    await start("borealis", 3000, SPOT);
+    await sail("borealis", 1);
+    boats.borealis.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+    boats.borealis.at = null;
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    leave("aurora");
+    boats.borealis.at = SPOT;
+    await pass(25);
+    // Before its first heartbeat from there, the server cannot know.
+    allowedForeignAcks = foreignAcks;
+    await pass(60);
   });
 
   test("gets no ACK for what another one sends again from elsewhere", async () => {
@@ -1923,8 +2058,88 @@ describe("a boat", () => {
     await settle();
     boats.aurora.at = ELSEWHERE;
     await sail("aurora", 3);
-    const requests = answers.filter(({ type }) => type === PacketType.FULL_STATUS_REQUEST);
-    expect(requests.map(({ to }) => to)).toEqual(["10.0.0.1:1000", "10.0.0.2:2000"]);
+    expect(askedAt()).toEqual(["10.0.0.1:1000", "10.0.0.2:2000"]);
+  });
+
+  test.each([
+    ["a heartbeat", () => pass(25)],
+    ["what it has sent before", () => arriveAt(SPOT, recorded("aurora", PacketType.DATA)[0])]
+  ])(
+    "is asked for its state then as soon as %s comes from where the server answers",
+    async (_, hear) => {
+      startServer();
+      await start("aurora", 2000, SPOT);
+      await sail("aurora", 1);
+      boats.aurora.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
+      boats.aurora.at = null;
+      await start("borealis", 3000, SPOT);
+      server.pipeline.requestFullStatusFromAllClients();
+      await settle();
+      boats.borealis.at = ELSEWHERE;
+      await boats.borealis.pipeline.sendHello(HUB.address, HUB.port);
+      await settle();
+      answers = [];
+      boats.aurora.at = SPOT;
+      await hear();
+      await settle();
+      expect(isSentTo(SPOT, PacketType.FULL_STATUS_REQUEST)).toBe(true);
+    }
+  );
+
+  test("is asked for its state also if somebody is faster with copies", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    outrun = FAR;
+    await sail("aurora", 2);
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(isSentTo(SPOT, PacketType.FULL_STATUS_REQUEST)).toBe(true);
+  });
+
+  test("is not asked for it at an address where one that has not said hello is by now", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    boats.aurora.at = ELSEWHERE;
+    await sail("aurora", 1);
+    mute = true;
+    await start("borealis", 3000, SPOT);
+    await sail("borealis", 1);
+    await sail("aurora", 1);
+    answers = [];
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(askedAt()).toEqual(["10.0.0.2:2000", "10.0.0.1:1000"]);
+  });
+
+  test("is not asked for it at an address where another one has been silent for long", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    boats.aurora.at = ELSEWHERE;
+    await start("borealis", 3000, SPOT);
+    await sail("aurora", 160);
+    answers = [];
+    server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(askedAt()).toEqual(["10.0.0.2:2000", "10.0.0.1:1000"]);
+  });
+
+  test("is not asked for the state of another one that is late there", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    boats.aurora.at = null;
+    await sendValue("aurora");
+    boats.aurora.at = SPOT;
+    await start("borealis", 3000, ELSEWHERE);
+    answers = [];
+    arriveAt(ELSEWHERE, recorded("aurora", PacketType.DATA).pop());
+    await settle();
+    server.pipeline.requestFullStatusFromAllClients();
+    await sail("aurora", 1);
+    expect(askedAt()).toEqual(["10.0.0.1:1000"]);
+    // Its own one waits for its next packet.
+    await sail("borealis", 1);
+    expect(askedAt()).toEqual(["10.0.0.1:1000", "10.0.0.2:2000"]);
   });
 
   // As clients before 4.1.

@@ -10,7 +10,7 @@
  */
 
 import { ParsedPacket } from "../../../codec/packet-codec";
-import { sendAck } from "./sessions";
+import { requestStatusIfDue, sendAck } from "./sessions";
 import { isSamePlace, peerKeyOf, runsAt } from "./context";
 import type { ServerContext, ClientRun, Place } from "./context";
 import { labelOf, noteData, runOfData } from "./runs";
@@ -53,6 +53,7 @@ function refuse(
     // The client sends it again, so it has not got the ACK. If that comes from the address of
     // its last HELLO, it is there, even if somebody was faster with a copy from elsewhere.
     void sendAck(ctx, session, isSamePlace(session, place) ? place : undefined);
+    requestStatusIfDue(ctx, session, ctx.state.options?.secretKey ?? "");
     return;
   }
   app.debug(`v2 replayed DATA rejected from ${peerKeyOf(place)}: seq=${sequence}`);
