@@ -1076,6 +1076,16 @@ describe("the fleet", () => {
     await fleetDelivers("borealis", "aurora");
   });
 
+  test("does not get the data of a boat that restarts without fleet sharing", async () => {
+    leave("aurora");
+    [server, boats.borealis].forEach(({ app }) => app.handleMessage.mockClear());
+    await start("aurora", 2001, SPOT);
+    await sail("aurora", 3);
+    await pass(3);
+    expect(received("aurora")).toHaveLength(3);
+    expect(received("aurora", boats.borealis)).toEqual([]);
+  });
+
   test("lets others send the data of a boat 5 minutes after it left, though it cannot send itself", async () => {
     await start("cumulus", 4000, FAR);
     const copies = async (value) => {

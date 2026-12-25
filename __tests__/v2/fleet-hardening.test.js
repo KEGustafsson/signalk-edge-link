@@ -417,6 +417,26 @@ describe("fleet return routability", () => {
   });
 });
 
+describe.each([
+  ["does not ask for the fleet", {}],
+  ["asks for it with an identity that cannot be read", { capabilities: [FLEET_CAPABILITY] }]
+])("a client whose HELLO %s", (_, info) => {
+  test.each([
+    ["", 1],
+    [" after a restart", 2]
+  ])("leaves it%s", (_when, epoch) => {
+    const { ctx } = makeServer({});
+    const place = { address: "10.0.0.2", port: 2 };
+    const member = sessionOf(ctx, greet(ctx, place, { epoch: 1, ts: 1000 }));
+    member.fleet = createSessionState(ctx, { self: "vessels.us", nonce: "0123456789abcdef" });
+    ctx.fleet.members.set("vessels.us", member.key);
+    const session = sessionOf(ctx, greet(ctx, place, { epoch, ts: 2000 }));
+    handleFleetHello(ctx, session, { ...info, epoch, timestamp: 2000 });
+    expect(member.fleet).toBeNull();
+    expect([...ctx.fleet.members.keys()]).toEqual(["vessels.me"]);
+  });
+});
+
 describe("two clients have said hello from one address", () => {
   const place = { address: "10.0.0.2", port: 2 };
   /** The second one has replaced the first one. */

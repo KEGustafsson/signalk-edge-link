@@ -13,7 +13,7 @@
 import { decodeFleetIdentity, type FleetIdentity } from "../../../codec/fleet-identity";
 import { FLEET_CAPABILITY } from "../../../foundation/constants";
 import { ensureFleetMetrics } from "../../fleet/common";
-import { isSamePlace, type ServerContext, type ClientSession } from "./context";
+import { goesOnFor, isSamePlace, type ServerContext, type ClientSession } from "./context";
 import {
   createSessionState,
   leaveFleet,
@@ -31,7 +31,21 @@ function helloRequestsFleet(info: Record<string, unknown>): boolean {
   return Array.isArray(info.capabilities) && info.capabilities.includes(FLEET_CAPABILITY);
 }
 
-/** Decrypt the HELLO identity; null (and session leaves) when unusable. */
+/**
+ * Take a client out of the fleet, and with it its last start (§15.7). Its vessel would stay
+ * shared until that session ends.
+ */
+function leaveWithLastStart(ctx: ServerContext, session: ClientSession): void {
+  leaveFleet(ctx, session);
+  const run = ctx.runs.get(session.key);
+  for (const context of ctx.fleet?.members.keys() ?? []) {
+    const member = memberSession(ctx, context);
+    const owner = member && ctx.runs.get(member.key);
+    if (run && owner && goesOnFor(owner, run, context)) leaveFleet(ctx, member);
+  }
+}
+
+/** Decrypt the HELLO identity; null (and the client leaves) when unusable. */
 function readHelloIdentity(
   ctx: ServerContext,
   session: ClientSession,
@@ -39,7 +53,7 @@ function readHelloIdentity(
 ): FleetIdentity | null {
   if (!helloRequestsFleet(info)) {
     // The client no longer asks for fleet data (option turned off).
-    leaveFleet(ctx, session);
+    leaveWithLastStart(ctx, session);
     return null;
   }
   const identity = decodeFleetIdentity(info.fleet, secretKeyOf(ctx), {
@@ -48,7 +62,7 @@ function readHelloIdentity(
   if (!identity) {
     ensureFleetMetrics(ctx.metrics).identityRejected++;
     ctx.app.debug(`[fleet] ${session.key} requested fleet sharing with an unreadable identity`);
-    leaveFleet(ctx, session);
+    leaveWithLastStart(ctx, session);
   }
   return identity;
 }
