@@ -178,6 +178,9 @@ export interface ClientRun extends Place {
   heard: number;
   /** The same of its last HELLO; 0 before that. */
   greeted: number;
+  /** The same of the last HELLO with which it took over its address: new DATA has followed from
+   *  there, and the others have left (runs.ts). 0 before that. */
+  cameAt: number;
   /** The same of the last sign that it is still at {@link from}: also a HEARTBEAT, or DATA that
    *  has arrived before. */
   seenAt: number;
@@ -322,9 +325,13 @@ export const currentSessions = (ctx: ServerContext): ClientSession[] =>
   [...ctx.clientSessions.values()].filter((session) => isCurrent(ctx, session));
 
 /**
- * The times of the HELLOs tell, also for different clients. But the clock of a client can
- * be set back when it restarts. Its epoch only goes up. It has the same name then, and is on
- * the same vessel: two clients can be on one.
+ * Whether the HELLO of a client is the later one of two at an address.
+ *
+ * If a client has restarted, its epoch tells. That only goes up, while its clock can be set
+ * back. It has the same name then, and is on the same vessel: two clients can be on one.
+ *
+ * Of different clients, the times tell. But a clock can be wrong. So it is also the later one
+ * if it has taken over the address, and nothing new has come from the other one since.
  */
 function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
   const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
@@ -332,13 +339,13 @@ function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
   const vessel = sender?.vessel?.context;
   const isSameClient =
     !!vessel && vessel === otherSender?.vessel?.context && sender?.name === otherSender?.name;
-  return isSameClient ? helloNewer(a, b) : a.ts > b.ts;
+  if (isSameClient) return helloNewer(a, b);
+  return a.ts > b.ts || run.cameAt > (isAway(other) ? other.greeted : other.heard);
 }
 
 /**
  * Whether another client has the address of a session by now: it was heard there after that,
- * and said hello later as well. A recorded HELLO that is older than the last one of the
- * session's client does not count.
+ * and said hello later as well.
  */
 export function isReplaced(ctx: ServerContext, session: ClientSession): boolean {
   const run = ctx.runs.get(session.key);
@@ -367,7 +374,7 @@ export function placesOf(ctx: ServerContext, session: ClientSession): Place[] {
 export const SILENT_MS = 150_000;
 
 /** Hardly any network gives an address and port to somebody else this soon after a packet. */
-const LATELY_MS = 15_000;
+export const LATELY_MS = 15_000;
 
 /** When the last sign of a client came from a place, as {@link ClientRun.seenAt}. */
 function lastSignAt(run: ClientRun, place: Place): number {

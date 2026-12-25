@@ -16,6 +16,7 @@ import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
   isAt,
+  isReplaced,
   isSamePlace,
   lastPlaceOf,
   placesOf,
@@ -178,15 +179,23 @@ export function removeSession(ctx: ServerContext, key: string): void {
   rememberDeparted(ctx, session);
 }
 
+/**
+ * Keep a session whose client sends nothing new, for example an idle one's heartbeats. Not that
+ * of a fleet member whose address another client has by now: the packet can be late or recorded,
+ * and the member's claim to its vessel ends with its session. If the member is still there, it
+ * gets nothing from the fleet, and says hello again.
+ */
+export function keepSession(ctx: ServerContext, session: ClientSession): void {
+  if (!session.fleet || !isReplaced(ctx, session)) session.lastPacketTime = Date.now();
+}
+
 /** An authenticated packet arrived: its sender is there, whatever happens to its data. */
 export function noteHeard(ctx: ServerContext, session: ClientSession | null | undefined): void {
   const now = performance.now();
   ctx.metrics.lastHeardAt = now;
   if (!session) return;
   session.heardAt = now;
-  // An idle client sends nothing but heartbeats. It is still there, so its
-  // session must not expire.
-  session.lastPacketTime = Date.now();
+  keepSession(ctx, session);
 }
 
 /**

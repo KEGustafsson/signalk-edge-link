@@ -163,7 +163,18 @@ async function start(name, epoch, at, options = {}) {
     )
   );
   boats[name] = boat;
-  boat.first = boat.pipeline.getPacketBuilder().getCurrentSequence();
+  const builder = boat.pipeline.getPacketBuilder();
+  boat.first = builder.getCurrentSequence();
+  if (options.clockBehind) {
+    const { buildHelloPacket } = builder;
+    builder.buildHelloPacket = (...args) => {
+      const time = Date.now() - options.clockBehind * SECOND;
+      const clock = jest.spyOn(Date, "now").mockReturnValue(time);
+      const packet = buildHelloPacket.apply(builder, args);
+      clock.mockRestore();
+      return packet;
+    };
+  }
   boat.pipeline.startMetricsPublishing();
   await boat.pipeline.sendHello(HUB.address, HUB.port);
   await settle();
@@ -595,7 +606,11 @@ describe("when the network gives an address to another boat", () => {
     expect(received("borealis")).toEqual(["borealis-1"]);
   });
 
-  test("it does not get the fleet data meant for the last boat", async () => {
+  test.each([
+    ["", 0, true],
+    [", also if its clock is behind", 3600, true],
+    [", also if its clock is behind and it has no fleet sharing", 3600, false]
+  ])("it does not get the last boat's fleet data%s", async (_, clockBehind, isMember) => {
     const fleet = { fleetSharing: { enabled: true } };
     server.pipeline.stop();
     startServer(fleet);
@@ -604,11 +619,21 @@ describe("when the network gives an address to another boat", () => {
     await sail("cumulus", 2);
     await fleetDelivers("cumulus", "aurora");
     leave("aurora");
-    await start("borealis", 1000, SPOT, fleet);
-    await sail("borealis", 1);
+    await pass(1);
+    await start("borealis", 1000, SPOT, { ...(isMember && fleet), clockBehind });
+    // With a wrong clock, it takes until nothing has come from the last boat for 15 seconds.
+    await sail("borealis", clockBehind ? 17 : 1);
+    const rejected = () => boats.borealis.metrics.fleet?.rejectedPackets ?? 0;
+    const before = rejected();
+    answers = [];
     await sail("cumulus", 30);
-    await fleetDelivers("cumulus", "borealis");
-    expect(boats.borealis.metrics.fleet.rejectedPackets).toBe(0);
+    if (isMember) {
+      await fleetDelivers("cumulus", "borealis");
+      expect(rejected()).toBe(before);
+    } else {
+      expect(isSentTo(SPOT, PacketType.FLEET_DATA)).toBe(false);
+    }
+    expect(clockBehind ? 0 : before).toBe(0);
   });
 });
 

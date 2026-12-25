@@ -26,8 +26,10 @@ import { ReceivedSequences } from "../../reliability/received-sequences";
 import {
   isOpen,
   isSamePlace,
+  LATELY_MS,
   peerKeyOf,
   runsAt,
+  SILENT_MS,
   type ClientRun,
   type Place,
   type ServerContext
@@ -126,12 +128,28 @@ export function runOfData(ctx: ServerContext, place: Place, sequence: number): C
 }
 
 /**
+ * Whether the other clients have left the address of a run: nothing that keeps their sessions
+ * has come since its HELLO from there, nor lately. Else both can be there, or the HELLO is a
+ * recorded one. If the run has taken over the address before, one that came back can be idle.
+ */
+function haveOthersLeft({ clientSessions }: ServerContext, run: ClientRun): boolean {
+  const silence = run.cameAt ? SILENT_MS : LATELY_MS;
+  const since = Date.now() - Math.max(silence, performance.now() - run.greeted);
+  return [...clientSessions.values()].every(
+    (other) => other.key === run.key || !isSamePlace(other, run) || other.lastPacketTime < since
+  );
+}
+
+/**
  * Record DATA of a run. The client is where its packets go on from each other: one alone,
  * further ahead or behind, can be of somebody else.
  */
 export function noteData(ctx: ServerContext, run: ClientRun, sequence: number, place: Place): void {
   const { next, resent, received } = run;
   markHeard(ctx, run, place);
+  if (isSamePlace(run, place) && run.cameAt < run.greeted && haveOthersLeft(ctx, run)) {
+    run.cameAt = run.greeted;
+  }
   received.add(sequence);
   if (next === null) return;
   const behind = serialDistance(sequence, next);
@@ -248,6 +266,7 @@ function addRun(
     lastHello: null,
     heard: 0,
     greeted: 0,
+    cameAt: 0,
     seenAt: 0,
     addressSeenAt: 0,
     statusRequests: [],
@@ -396,7 +415,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
 function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
   if (isSamePlace(run, { address, port })) return;
   ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
-  Object.assign(run, { address, port });
+  Object.assign(run, { address, port, cameAt: 0 });
   const session = ctx.clientSessions.get(run.key);
   if (!session) return;
   // Metadata that it has sent on the way can have been refused. Its last ACK is due again, but

@@ -26,7 +26,7 @@ import {
   type ServerContext
 } from "./context";
 import type { FleetSessionState } from "./fleet";
-import { sendUDP } from "./sessions";
+import { keepSession, sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
 import { serialAhead, serialDistance } from "../../../foundation/serial";
 
@@ -174,8 +174,7 @@ function sessionOfStream(
     }
     return null;
   }
-  // A late one of a client that has left keeps neither its session nor its vessel.
-  if (!isReplaced(ctx, session)) session.lastPacketTime = Date.now();
+  keepSession(ctx, session);
   return session as ClientSession & { fleet: FleetSessionState };
 }
 
