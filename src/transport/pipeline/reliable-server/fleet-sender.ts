@@ -25,7 +25,6 @@ import type { ServerContext, ClientSession } from "./context";
 import { bindBuilderEpochForPeer } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
-import { awaitReport, isConfirmationDue, isHeld } from "./fleet-confirm";
 import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
@@ -213,7 +212,7 @@ async function sendChunk(
       `[fleet] ${values[0].context} ${values[0].path} needs ${packet.length} bytes; sent alone`
     );
   }
-  if (isHeld(fleetSession, values.length > 0)) {
+  if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
     // Until the client proves it receives here: one FLEET_DATA in flight,
     // and a new one at most once per keepalive interval, so a lost first
     // packet cannot stall the stream and a spoofed address gets a trickle.
@@ -227,6 +226,15 @@ async function sendChunk(
   fleetSession.deferredBytes = 0;
   await transmitFleetData(ctx, session, fleetSession, packet, values.length);
   return true;
+}
+
+/** An unconfirmed stream waits while a packet is in flight or one went out recently. */
+function unconfirmedHeld(fleetSession: FleetSessionState): boolean {
+  return (
+    fleetSession.retransmitQueue.getSize() > 0 ||
+    (fleetSession.unconfirmedSentAt !== 0 &&
+      Date.now() - fleetSession.unconfirmedSentAt < FLEET_KEEPALIVE_MS)
+  );
 }
 
 /** Take the next sequence, queue the packet for recovery, charge and send it. */
@@ -246,7 +254,6 @@ async function transmitFleetData(
   if (!fleetSession.confirmed) {
     fleetSession.unconfirmedSentAt = fleetSession.lastSentAt;
   }
-  awaitReport(fleetSession, seq);
   await sendFleetPacket(ctx, session, packet);
   const metrics = ensureFleetMetrics(ctx.metrics);
   metrics.packetsSent++;
@@ -254,32 +261,23 @@ async function transmitFleetData(
   metrics.valuesSent += valueCount;
 }
 
-/** Whether values wait, and may go to the client's address. */
-const canSendValues = (fleetSession: FleetSessionState): boolean =>
-  fleetSession.pending.size > 0 && !isHeld(fleetSession);
-
-/**
- * Send as much of one session's pending values as its byte budget allows.
- *
- * @param isAsked - whether the client is to report a packet, if need be one without values
- */
-export async function flushSession(
-  ctx: ServerContext,
-  session: ClientSession,
-  isAsked = !!session.fleet && isConfirmationDue(session.fleet)
-): Promise<void> {
+/** Send as much of one session's pending values as its byte budget allows. */
+async function flushSession(ctx: ServerContext, session: ClientSession): Promise<void> {
   const fleetSession = session.fleet;
-  if (!fleetSession || fleetSession.flushing || !ctx.state.options) {
+  if (!fleetSession || fleetSession.flushing || fleetSession.pending.size === 0) {
+    return;
+  }
+  if (!ctx.state.options) {
     return;
   }
   fleetSession.flushing = true;
   try {
     refillTokens(fleetSession, Date.now());
-    if (isAsked && !canSendValues(fleetSession)) {
-      await sendChunk(ctx, session, fleetSession, []);
-    }
-    // While they may not, do not encode values only to put them back.
-    while (canSendValues(fleetSession)) {
+    while (fleetSession.pending.size > 0) {
+      if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
+        // Nothing can go out yet; do not encode values only to put them back.
+        return;
+      }
       if (
         fleetSession.tokens < MAX_SAFE_UDP_PAYLOAD / 4 ||
         (fleetSession.deferredBytes > 0 && !budgetCovers(fleetSession, fleetSession.deferredBytes))
@@ -299,25 +297,6 @@ export async function flushSession(
   } finally {
     fleetSession.flushing = false;
   }
-}
-
-/**
- * Go on with the stream of a client at its new address. The sooner it confirms that, the
- * sooner it gets the values that wait.
- */
-export async function goOnAtNewAddress(ctx: ServerContext, session: ClientSession): Promise<void> {
-  const { fleet } = session;
-  if (fleet && !fleet.confirmedAt && fleet.unconfirmedSentAt === 0) {
-    // It has changed its address for the first time and may not know the stream: the answer
-    // to its HELLO went to the old one. Later, if a newer HELLO of it got lost, an answer to
-    // the older one would only delay the next.
-    await sendHelloAck(ctx, session, true, fleet.nonce).catch((err: unknown) => {
-      ctx.app.debug(
-        `[fleet] HELLO_ACK to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
-  }
-  await flushSession(ctx, session);
 }
 
 /** One fleet tick: retransmit, flush, keepalive, member bookkeeping. */
@@ -352,8 +331,6 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
           resumeSnapshot(ctx, session);
         } else if (
           session.fleet.snapshotDue &&
-          // Its values would have to wait. Those for the others need not.
-          (session.fleet.fanOutDue || !isHeld(session.fleet)) &&
           now - session.fleet.lastSnapshotAt >= FLEET_SNAPSHOT_MIN_INTERVAL_MS
         ) {
           queueJoinSnapshots(ctx, session, session.fleet.self, session.fleet.fanOutDue);
@@ -391,10 +368,9 @@ export function startFleet(ctx: ServerContext): void {
   // stopped growing, so a join served from it would send pre-stop values.
   fleet.snapshotCache = null;
   // Sessions that kept their stream across a stop (socket recovery) missed
-  // every live delta while unsubscribed; resend current values. Also one at whose
-  // address another client is by now: it can be moving.
-  for (const { fleet: fleetSession } of ctx.clientSessions.values()) {
-    if (fleetSession) fleetSession.snapshotDue = true;
+  // every live delta while unsubscribed; resend current values.
+  for (const session of acceptedSessions(ctx)) {
+    session.fleet!.snapshotDue = true;
   }
   const manager = ctx.app.subscriptionmanager;
   if (manager && typeof manager.subscribe === "function") {

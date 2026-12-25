@@ -13,11 +13,6 @@ const {
   runsAt
 } = require("../../lib/transport/pipeline/reliable-server/context");
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
-const {
-  followClients,
-  noteCopyFrom,
-  noteHeardFrom
-} = require("../../lib/transport/pipeline/reliable-server/runs");
 const { sendPeriodicACKs } = require("../../lib/transport/pipeline/reliable-server/sessions");
 const { RecentPackets } = require("../../lib/transport/reliability/recent-packets");
 const { PacketBuilder, PacketFlags, PacketType } = require("../../lib/packet");
@@ -225,20 +220,6 @@ describe("H3 anti-replay", () => {
       expect(values()).toEqual([500, 9_000_000, 100_000, 100_002]);
     });
 
-    test("is known if it is of no client, after packets of many others", async () => {
-      const packet = await data(9_000_000);
-      await receive(packet);
-      await receive(await data(500));
-      await receive(helloPacket(1000, 501));
-      ctx.clientSessions.clear();
-      for (let run = 1; run <= 300; run++) {
-        await receive(await data(run * 10_000_000), { address: `10.0.${run % 5}.6`, port: run });
-      }
-      expect(ctx.runs.size).toBe(256);
-      await sendCopies(packet);
-      expect(values().filter((value) => value === 9_000_000)).toHaveLength(1);
-    });
-
     test("is known after packets of many others, if its client has said hello", async () => {
       await receive(helloPacket(1000, 500));
       const packet = await data(500);
@@ -264,12 +245,12 @@ describe("H3 anti-replay", () => {
     });
 
     test("is known where a HELLO of a client before 3.0 came from", async () => {
-      await receive(helloPacket(1000, 1_000_000));
-      const packet = await data(1_000_000);
+      await receive(helloPacket(1000, 1_000_000_000));
+      const packet = await data(1_000_000_000);
       await receive(packet);
       await receive(helloPacket(undefined, 500), stranger);
       await sendCopies(packet);
-      expect(values()).toEqual([1_000_000]);
+      expect(values()).toEqual([1_000_000_000]);
     });
 
     test("is told from the client's own by the next HELLO, after very many of others", async () => {
@@ -284,10 +265,17 @@ describe("H3 anti-replay", () => {
       expect(values()).toEqual([500]);
       await receive(helloPacket(1000, 601, { at: 1_200_000 }));
       await receive(await data(601));
-      await receive(await data(603), stranger);
       await receive(helloPacket(1000, 602, { at: 1_300_000 }));
       await receive(await data(602));
       expect(values()).toEqual([500, 601, 602]);
+    });
+
+    test("does not keep out a client before 3.0 after an outage of any length", async () => {
+      // It does not say hello again.
+      await receive(helloPacket(undefined, 5000));
+      await receive(await data(5000));
+      await receive(await data(1_000_000));
+      expect(values()).toEqual([5000, 1_000_000]);
     });
 
     // They count from 0 at every start and say no epoch.
@@ -300,17 +288,6 @@ describe("H3 anti-replay", () => {
       }
       expect(values()).toEqual([0, 1, 0, 1, 0, 1]);
       expect(ctx.clientSessions.size).toBe(1);
-    });
-
-    test("is no packet of another client before 3.0, whose HELLO got lost", async () => {
-      for (const seq of [0, 1, 2000]) {
-        await receive(await data(seq));
-      }
-      await receive(helloPacket(undefined, 2001));
-      ctx.recent.data = new RecentPackets();
-      await receive(await data(0), stranger);
-      await receive(await data(1), stranger);
-      expect(values()).toEqual([0, 1, 2000, 0, 1]);
     });
 
     test("can also say that it is bound to a run, without authenticated headers", async () => {
@@ -406,17 +383,6 @@ describe("H3 anti-replay", () => {
       expect(app.handleMessage).toHaveBeenCalledTimes(1);
     });
 
-    test("are not told by a flag that anybody can set, without authenticated headers", async () => {
-      const app = makeApp();
-      const ctx = makeCtx(app);
-      await receivePacket(ctx, helloPacket(1000, 9000, { at: 1_004_000 }), SECRET, client);
-      const plain = await dataPacket(5000, 4);
-      plain[4] |= PacketFlags.EPOCH_BOUND_AUTH;
-      plain.writeUInt16BE(crc16(plain.subarray(0, 13)), 13);
-      await receivePacket(ctx, plain, SECRET, client);
-      expect(app.handleMessage).toHaveBeenCalledTimes(1);
-    });
-
     test("are sent again after a change of the client's link", async () => {
       const app = makeApp();
       const ctx = makeCtx(app, bound);
@@ -434,7 +400,7 @@ describe("H3 anti-replay", () => {
       const pkt = await dataPacket(500, 4);
       await receivePacket(ctx, pkt, SECRET, client);
       await receivePacket(ctx, helloPacket(1000, 501), SECRET, client);
-      expect([ctx.runs.size, ctx.clientSessions.size, epochAt(ctx, client)]).toEqual([1, 1, 1000]);
+      expect([ctx.clientSessions.size, epochAt(ctx, client)]).toEqual([1, 1000]);
       ctx.recent.data = new RecentPackets();
       await receivePacket(ctx, pkt, SECRET, client);
       expect(app.handleMessage).toHaveBeenCalledTimes(1);
@@ -508,10 +474,13 @@ describe("H3 anti-replay", () => {
       expect(run.received.has(5003)).toBe(true);
     });
 
-    test("is the one at the address of two that are as near", async () => {
+    test.each([
+      ["first", client, true],
+      ["second", stranger, false]
+    ])("is the one at the address of two that are as near: the %s", async (_, place, isFirst) => {
       await receive(helloPacket(2000, 5012), stranger);
-      await send([5007], stranger);
-      expect(run.received.has(5007)).toBe(false);
+      await send([5007], place);
+      expect(run.received.has(5007)).toBe(isFirst);
     });
 
     test("is the one that has not had it, if another one used its sequences", async () => {
@@ -540,50 +509,8 @@ describe("H3 anti-replay", () => {
       ctx = makeCtx(makeApp(), signed);
       await receive(helloPacket(1000, 100_000, more));
       await send([sequence]);
+      expect(ctx.app.handleMessage).toHaveBeenCalledTimes(1);
       expect(ctx.runs.size).toBe(1);
-    });
-
-    // With the fleet data that it was sent last.
-    test.each([
-      ["answers", null, false],
-      ["has not answered yet", 1900, false],
-      ["does not answer any more", 2000, true]
-    ])("is where its copies come from only if it %s", (_, ms, isMoving) => {
-      const awaiting = ms === null ? undefined : { sequence: 1, since: performance.now() - ms };
-      ctx.clientSessions.get(run.key).fleet = { awaiting };
-      const isVisited = () => run.visit !== undefined;
-      noteCopyFrom(ctx, run, stranger, 5001);
-      expect(isVisited()).toBe(isMoving);
-      noteCopyFrom(ctx, run, client, 5001);
-      expect(isVisited()).toBe(isMoving);
-      ctx.clientSessions.get(run.key).fleet = null;
-      noteCopyFrom(ctx, run, client, 5001);
-      expect(isVisited()).toBe(false);
-    });
-
-    // Somebody who is faster sends what it sends. What it has sent before can be late.
-    test.each([
-      ["the first one", [5002], 5002, true],
-      ["the first one, after another", [5002, 5003], 5002, true],
-      ["the last one", [5002, 5003], 5003, true],
-      ["the last one, when the number has gone round", [0xffffffff, 0], 0, true],
-      ["one before them", [5002, 5003], 5001, false],
-      ["one before them, when the number has gone round", [0, 1], 0xffffffff, false]
-    ])(
-      "is still there if a copy comes from there of %s that came from elsewhere",
-      (_, sequences, copied, isThere) => {
-        sequences.forEach((seq, i) =>
-          noteHeardFrom(ctx, run, { ...stranger, port: 6001 + i }, seq)
-        );
-        noteCopyFrom(ctx, run, client, copied);
-        expect(run.visit === undefined).toBe(isThere);
-      }
-    );
-
-    test("is not still there if a copy of its last HELLO comes from there", async () => {
-      await send([5002], stranger);
-      await receive(helloPacket(1000, 5000, { at: 1_000_000 }));
-      expect(run.visit).toMatchObject(stranger);
     });
 
     test("goes before what is of nobody, also if that is nearer", async () => {
@@ -593,25 +520,6 @@ describe("H3 anti-replay", () => {
       await send([5000, 5900, 6800, 7001]);
       const named = [...ctx.runs.values()].find(({ epoch }) => epoch === 1000);
       expect(named.received.has(7001)).toBe(true);
-    });
-
-    test("changes with its data, also if the server does not know it", async () => {
-      ctx = makeCtx(makeApp(), signed);
-      await send([500, 501]);
-      await send([502], stranger);
-      expect(ctx.runs.size).toBe(1);
-    });
-
-    test("is not where something of nobody has arrived", async () => {
-      ctx = makeCtx(makeApp(), signed);
-      await send([9_000_000, 500]);
-      await receive(helloPacket(1000, 501));
-      await send([9_000_001], stranger);
-      expect([...ctx.runs.values()].map(({ address }) => address)).toEqual([
-        client.address,
-        "",
-        stranger.address
-      ]);
     });
 
     test("is in the same run when it says hello after packets of somebody else", async () => {
@@ -669,34 +577,15 @@ describe("H3 anti-replay", () => {
       expect(epochAt(ctx, client)).toBe(9000);
     });
 
-    test("are at an address in the order in which they were heard there", async () => {
+    test("are at an address in the order in which they were heard", async () => {
       const ctx = makeCtx(makeApp());
       const there = () => runsAt(ctx, client).map(({ epoch }) => epoch);
-      await receivePacket(ctx, hello(1), SECRET, client);
-      await receivePacket(ctx, hello(2), SECRET, client);
-      const [, second] = ctx.runs.values();
-      // Somebody who is faster sends what the second one sends.
-      noteHeardFrom(ctx, second, place(9));
-      expect(there()).toEqual([1002, 1001]);
-      await receivePacket(ctx, hello(3), SECRET, client);
-      noteHeardFrom(ctx, second, place(9));
+      for (const run of [1, 2, 3]) {
+        await receivePacket(ctx, hello(run), SECRET, client);
+      }
       expect(there()).toEqual([1003, 1002, 1001]);
-      expect(runsAt(ctx, place(9))).toEqual([second]);
-    });
-
-    test("and so where one of them went, also when it is heard elsewhere then", async () => {
-      const ctx = makeCtx(makeApp());
-      await receivePacket(ctx, hello(1), SECRET, client);
-      await receivePacket(ctx, hello(2), SECRET, place(9));
-      const [first, second] = ctx.runs.values();
-      noteHeardFrom(ctx, first, place(9));
-      first.visit.since -= 2000;
-      followClients(ctx);
-      noteHeardFrom(ctx, first, client);
-      expect(runsAt(ctx, place(9))).toEqual([first, second]);
-      // Copies come last: anybody can send them.
-      second.visit = { ...client, since: 0 };
-      expect(runsAt(ctx, client)).toEqual([first, second]);
+      await receivePacket(ctx, await dataPacket(2_000_000, 1), SECRET, client);
+      expect(there()).toEqual([1002, 1003, 1001]);
     });
 
     describe("have a session each", () => {
@@ -723,36 +612,14 @@ describe("H3 anti-replay", () => {
       });
 
       test("but without a HELLO only five at one IP address, which take none from others", async () => {
-        await receivePacket(ctx, hello(1), SECRET, at(1));
+        await receivePacket(ctx, hello(1), SECRET, client);
         for (let port = 2; port <= 8; port++) {
           await receivePacket(ctx, await dataPacket(port * 10_000_000, port), SECRET, at(port));
         }
+        expect(sessionsOf(ctx).map(({ port }) => port)).toEqual([client.port, 4, 5, 6, 7, 8]);
+        // One that says hello takes none from them either.
         await receivePacket(ctx, hello(2), SECRET, at(9));
-        expect(sessionsOf(ctx).map(({ port }) => port)).toEqual([1, 4, 5, 6, 7, 8, 9]);
-        await receivePacket(ctx, await dataPacket(5, 9), SECRET, client);
-        expect(ctx.clientSessions.size).toBe(8);
-      });
-
-      test("also of those that come there from elsewhere", async () => {
-        const signed = { authenticatedHeaders: true };
-        ctx = makeCtx(makeApp(), signed);
-        const data = async (sequence, from) =>
-          receivePacket(ctx, await dataPacket(sequence, 1, signed), SECRET, from);
-        const goOn = () => {
-          ctx.runs.forEach(({ visit }) => visit && (visit.since -= 2000));
-          followClients(ctx);
-        };
-        for (let i = 1; i <= 8; i++) {
-          await data(i * 10_000_000, { address: `10.0.1.${i}`, port: 1 });
-          await data(i * 10_000_000 + 1, at(i));
-        }
-        expect(ctx.clientSessions.size).toBe(8);
-        goOn();
-        expect(sessionsOf(ctx)).toMatchObject([4, 5, 6, 7, 8].map(at));
-        // One that only gets another port there does not need more room.
-        await data(80_000_002, at(9));
-        goOn();
-        expect(sessionsOf(ctx)).toMatchObject([4, 5, 6, 7, 9].map(at));
+        expect(ctx.clientSessions.size).toBe(7);
       });
 
       test("until there are too many: those go first whose client is gone", async () => {
@@ -830,7 +697,7 @@ describe("H3 anti-replay", () => {
       });
 
       test("until there are too many: then the one goes that was silent for the longest", async () => {
-        const another = (port) => ({ ...client, port });
+        const another = (n) => ({ address: `10.0.2.${n}`, port: 1 });
         // Each has a time of its own.
         const [ninth, tenth, last] = [101, 102, 103].map(hello);
         for (let run = 1; run <= MAX_CLIENT_SESSIONS; run++) {
@@ -890,7 +757,7 @@ describe("H3 anti-replay", () => {
       await receivePacket(ctx, packet, SECRET, { ...client, port: 6001 });
       expect(ctx.metrics.duplicatePackets).toBe(1);
       // The ACK.
-      expect(send.mock.calls.map(([data, port]) => [data[3], port])).toEqual([[2, 6001]]);
+      expect(send.mock.calls.map(([data, port]) => [data[3], port])).toEqual([[2, client.port]]);
     });
 
     test("are tried from the one on that misses the packet", async () => {
@@ -1033,53 +900,40 @@ describe("H3 anti-replay", () => {
     expect(ctx.metrics.replayedPackets).toBe(2);
   });
 
+  // Without authenticated headers, anybody can give a recorded packet the client's next sequence.
   test.each([
-    ["of the same client", 1, { authenticatedHeaders: true }],
-    ["of another one until its next HELLO, without authenticated headers", 2, {}]
-  ])("new DATA of a client counts from any port, once, as %s", async (_, sessions, options) => {
+    ["at once", { authenticatedHeaders: true }, 2],
+    ["after its next HELLO, without authenticated headers", {}, 1]
+  ])("DATA from another port of the client's router counts %s", async (_, options, count) => {
     const app = makeApp();
     const ctx = makeCtx(app, options);
-
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    await receivePacket(ctx, await dataPacket(500, 1, options), SECRET, client);
-    // Its router can have given it another port.
-    const moved = await dataPacket(501, 2, options);
-    await receivePacket(ctx, moved, SECRET, { address: client.address, port: 55555 });
-    await receivePacket(ctx, moved, SECRET, { address: client.address, port: 55556 });
-
-    expect(app.handleMessage).toHaveBeenCalledTimes(2);
-    expect(ctx.clientSessions.size).toBe(sessions);
     const there = { address: client.address, port: 55555 };
+
+    await receivePacket(ctx, helloPacket(1000, 500), SECRET, client);
+    await receivePacket(ctx, await dataPacket(500, 1, options), SECRET, client);
+    const moved = await dataPacket(501, 2, options);
+    await receivePacket(ctx, moved, SECRET, there);
+    await receivePacket(ctx, moved, SECRET, { address: client.address, port: 55556 });
+    expect(app.handleMessage).toHaveBeenCalledTimes(count);
+
     const hello = helloPacket(1000, 502, { at: Date.now() + 1000 });
     await receivePacket(ctx, hello, SECRET, there);
+    await receivePacket(ctx, await dataPacket(502, 3, options), SECRET, there);
+    expect(app.handleMessage).toHaveBeenCalledTimes(count + 1);
     expect(ctx.clientSessions.size).toBe(1);
-    // The value is the same as the last one. If that came to another session, the server asks.
-    const { send } = ctx.state.socketUdp;
-    send.mockClear();
-    await receivePacket(ctx, await dataPacket(502, { $$: "dup" }, options), SECRET, there);
-    const values = app.handleMessage.mock.calls.map(
-      ([, { updates }]) => updates[0].values[0].value
-    );
-    const isAsked = send.mock.calls.some(
-      ([packet]) => packet[3] === PacketType.FULL_STATUS_REQUEST
-    );
-    expect([values, isAsked]).toEqual(sessions === 1 ? [[1, 2, 2], false] : [[1, 2], true]);
   });
 
-  test("a client whose first DATA came from another port gets its ACK again if that is lost", async () => {
+  test("a client whose first DATA came from elsewhere gets its ACK again if that is lost", async () => {
     const ctx = makeCtx(makeApp());
-    const there = { address: client.address, port: 55555 };
+    const there = { address: "10.0.0.6", port: 55555 };
     await receivePacket(ctx, helloPacket(1000, 500), SECRET, client);
     // Without authenticated headers, only the next HELLO tells that this is of the same client.
     await receivePacket(ctx, await dataPacket(500, 1), SECRET, there);
     await receivePacket(ctx, helloPacket(1000, 501, { at: Date.now() + 1000 }), SECRET, there);
     expect(ctx.clientSessions.size).toBe(1);
-    const clock = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 3000);
-    followClients(ctx);
     const { send } = ctx.state.socketUdp;
     send.mockClear();
     await sendPeriodicACKs(ctx);
-    clock.mockRestore();
     const acks = send.mock.calls.filter(([packet]) => packet[3] === PacketType.ACK);
     expect(acks.map(([, port]) => port)).toEqual([55555]);
   });

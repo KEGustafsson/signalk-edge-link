@@ -8,15 +8,9 @@
 
 const {
   createServerContext,
-  isReplaced,
-  runsAt
+  isReplaced
 } = require("../../src/transport/pipeline/reliable-server/context");
-const {
-  followClients,
-  noteCopyFrom,
-  noteHeardFrom,
-  unnamedRunAt
-} = require("../../src/transport/pipeline/reliable-server/runs");
+const { runOfData, runOfHello } = require("../../src/transport/pipeline/reliable-server/runs");
 const {
   removeSession,
   sessionOf
@@ -27,10 +21,7 @@ const {
   onFleetDelta,
   requeuePending
 } = require("../../src/transport/pipeline/reliable-server/fleet");
-const {
-  fleetTick,
-  flushSession
-} = require("../../src/transport/pipeline/reliable-server/fleet-sender");
+const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { receivePacket } = require("../../src/transport/pipeline/reliable-server/receive");
 const {
   handleFleetAck,
@@ -38,23 +29,24 @@ const {
 } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
 const { handleFleetHello } = require("../../src/transport/pipeline/reliable-server/fleet-hello");
 const { encodeFleetIdentity } = require("../../src/codec/fleet-identity");
-const {
-  FLEET_CAPABILITY,
-  FLEET_MAX_RETRANSMITS,
-  MAX_CLIENT_SESSIONS
-} = require("../../src/foundation/constants");
-const { PacketBuilder, PacketParser, PacketType } = require("../../src/codec/packet-codec");
+const { FLEET_CAPABILITY, FLEET_MAX_RETRANSMITS } = require("../../src/foundation/constants");
+const { PacketParser, PacketType } = require("../../src/codec/packet-codec");
 const { decodeFleetPayload } = require("../../src/codec/fleet-payload");
 const { makeMetricsApi } = require("../helpers/metrics-fixture");
 
-const { randomBytes } = require("node:crypto");
 const { brotliCompressSync } = require("node:zlib");
 const { encryptBinary } = require("../../src/codec/crypto");
 
 const secretKey = "12345678901234567890123456789012";
 
+/** The session of a client that the server does not know, as its first DATA starts it. */
+const sessionAt = (ctx, place) => sessionOf(ctx, runOfData(ctx, place, 1));
+
+/** The run of a client that has said hello. */
+const greet = (ctx, place, order) => runOfHello(ctx, place, { order, sequence: 1, resync: false });
+
 /** A server context with one accepted fleet session and a captured socket. */
-function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000", ...options } = {}) {
+function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000" } = {}) {
   const packets = [];
   const app = {
     debug: () => {},
@@ -62,12 +54,7 @@ function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000", 
     getSelfPath: (path) => (path === "mmsi" ? serverMmsi : undefined)
   };
   const state = {
-    options: {
-      secretKey,
-      protocolVersion: 3,
-      fleetSharing: { enabled: true, ...fleetSharing },
-      ...options
-    },
+    options: { secretKey, protocolVersion: 3, fleetSharing: { enabled: true, ...fleetSharing } },
     socketUdp: {
       send: (pkt, _port, _address, cb) => {
         packets.push(Buffer.from(pkt));
@@ -76,7 +63,7 @@ function makeServer(fleetSharing, { confirmed = true, serverMmsi = "999000000", 
     }
   };
   const ctx = createServerContext({ app, state, metricsApi: makeMetricsApi() });
-  const session = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.1", port: 1 }));
+  const session = sessionAt(ctx, { address: "10.0.0.1", port: 1 });
   session.fleet = createSessionState(ctx, { self: "vessels.me", nonce: "0123456789abcdef" });
   // Unless a test says otherwise, the client has already confirmed the
   // stream with a FLEET_ACK (§15.4).
@@ -232,41 +219,42 @@ describe("fleet HELLO hardening", () => {
     const { ctx, session } = makeServer({});
     session.fleet.lastHello = { epoch: 100, ts: 5000 };
     // Captured earlier, before the client asked for fleet sharing.
-    handleFleetHello(ctx, session, { epoch: 100, timestamp: 4000 });
+    handleFleetHello(ctx, session, { epoch: 100, timestamp: 4000 }, false);
     expect(session.fleet).not.toBeNull();
     expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
     expect(ctx.metrics.fleet.replayedHellos).toBe(1);
     // A garbled identity in an old HELLO is ignored the same way.
-    const garbled = { capabilities: [FLEET_CAPABILITY], fleet: "not-an-identity" };
-    handleFleetHello(ctx, session, { ...garbled, epoch: 100, timestamp: 4500 });
+    handleFleetHello(
+      ctx,
+      session,
+      { capabilities: [FLEET_CAPABILITY], fleet: "not-an-identity", epoch: 100, timestamp: 4500 },
+      false
+    );
     expect(session.fleet).not.toBeNull();
     expect(ctx.metrics.fleet.identityRejected).toBe(0);
     // A newer HELLO without the request is the client turning sharing off.
-    handleFleetHello(ctx, session, { epoch: 100, timestamp: 6000 });
+    handleFleetHello(ctx, session, { epoch: 100, timestamp: 6000 }, false);
     expect(session.fleet).toBeNull();
     expect(ctx.fleet.members.has("vessels.me")).toBe(false);
   });
 
   test("a client restarted with its clock set back is accepted by its higher epoch", () => {
     const { ctx, session } = makeServer({});
-    const [last] = ctx.runs.values();
-    last.lastHello = { epoch: 100, ts: 5000 };
-    ctx.fleet.helloMarks.set("vessels.me", { epoch: 100, ts: 5000 });
-    const restarted = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.1", port: 1 }));
+    session.fleet.lastHello = { epoch: 100, ts: 5000 };
     // The epoch is persisted and raised on every restart; the clock is not.
-    handleFleetHello(ctx, restarted, fleetHelloInfoAt(101, 1000, "vessels.me"));
-    expect(ctx.metrics.fleet).toMatchObject({ replayedHellos: 0, identityConflicts: 0 });
-    expect(ctx.fleet.members.get("vessels.me")).toBe(restarted.key);
+    handleFleetHello(ctx, session, fleetHelloInfoAt(101, 1000));
+    expect(ctx.metrics.fleet.replayedHellos).toBe(0);
+    expect(session.fleet.lastHello).toEqual({ epoch: 101, ts: 1000 });
     // A HELLO captured in the previous run stays a replay.
-    handleFleetHello(ctx, session, fleetHelloInfoAt(100, 9000, "vessels.me"));
+    handleFleetHello(ctx, session, fleetHelloInfoAt(100, 9000));
     expect(ctx.metrics.fleet.replayedHellos).toBe(1);
-    expect(ctx.fleet.members.get("vessels.me")).toBe(restarted.key);
+    expect(session.fleet.lastHello).toEqual({ epoch: 101, ts: 1000 });
   });
 
   test("a restarted vessel on a new port takes over from its stale session by epoch", () => {
     const { ctx, session } = makeServer({});
     ctx.fleet.helloMarks.set("vessels.me", { epoch: 100, ts: 5000 });
-    const restarted = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.1", port: 2 }));
+    const restarted = sessionAt(ctx, { address: "10.0.0.1", port: 2 });
     // A replay of the old run from the new port is refused...
     handleFleetHello(ctx, restarted, fleetHelloInfoAt(100, 4000, "vessels.me"));
     expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
@@ -274,17 +262,13 @@ describe("fleet HELLO hardening", () => {
     // ...the restarted run, clock behind, is not.
     handleFleetHello(ctx, restarted, fleetHelloInfoAt(101, 1000, "vessels.me"));
     expect(ctx.fleet.members.get("vessels.me")).toBe(restarted.key);
-    // Another port looks like another client.
-    expect(ctx.metrics.fleet.identityConflicts).toBe(1);
   });
 
   test("an older HELLO does not keep out the values of the vessel's newest run", () => {
     const { ctx, session } = makeServer({});
     const accept = (place, order, vessel = "vessels.me") => {
-      const run = unnamedRunAt(ctx, place);
-      const info = fleetHelloInfoAt(order.epoch, order.ts, vessel);
-      run.lastHello = order;
-      handleFleetHello(ctx, sessionOf(ctx, run), info);
+      const run = greet(ctx, place, order);
+      handleFleetHello(ctx, sessionOf(ctx, run), fleetHelloInfoAt(order.epoch, order.ts, vessel));
       return run;
     };
     removeSession(ctx, session.key);
@@ -295,32 +279,18 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.fleet.members.get("vessels.me")).toBe(old.key);
 
     const other = accept({ address: "10.0.0.4", port: 4 }, { epoch: 102, ts: 1 }, "vessels.you");
-    const isRejected = (run, context = "vessels.me") =>
-      fleetOriginRejected(ctx, { context, updates: [] }, sessionOf(ctx, run));
+    const isRejected = (run) =>
+      fleetOriginRejected(ctx, { context: "vessels.me", updates: [] }, sessionOf(ctx, run));
     expect([isRejected(newest), isRejected(other)]).toEqual([false, true]);
     // The other way round it is kept out.
     accept({ address: "10.0.0.5", port: 5 }, { epoch: 103, ts: 1 });
     expect(isRejected(newest)).toBe(true);
   });
 
-  test("a vessel that joins at the address of another one is sent to that as well", () => {
-    const { ctx, session } = makeServer({});
-    const value = { value: 1, $source: "gps", timestamp: new Date().toISOString() };
-    ctx.app.signalk = { retrieve: () => ({ vessels: { you: { design: { draft: value } } } }) };
-    const [known] = ctx.runs.values();
-    known.lastHello = { epoch: 1, ts: 1000 };
-    const other = unnamedRunAt(ctx, { address: "10.0.0.1", port: 1 });
-    Object.assign(other, { lastHello: { epoch: 2, ts: 2000 }, heard: 1 });
-    // It can be moving, and then it needs them where it is.
-    expect(isReplaced(ctx, session)).toBe(true);
-    handleFleetHello(ctx, sessionOf(ctx, other), fleetHelloInfoAt(2, 2000, "vessels.you"));
-    expect([...session.fleet.pending.values()]).toMatchObject([{ context: "vessels.you" }]);
-  });
-
   test("a client cannot declare the server's own vessel", () => {
     const { ctx } = makeServer({}, { serverMmsi: "999000999" });
-    const other = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.2", port: 2 }));
-    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000));
+    const other = sessionAt(ctx, { address: "10.0.0.2", port: 2 });
+    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000), false);
     expect(other.fleet).toBeNull();
     expect(ctx.fleet.members.has("vessels.urn:mrn:imo:mmsi:999000999")).toBe(false);
     expect(ctx.metrics.fleet.identityRejected).toBe(1);
@@ -338,8 +308,8 @@ describe("fleet HELLO hardening", () => {
       epoch: 1,
       timestamp
     });
-    handleFleetHello(ctx, session, helloAsking(4096, 1000));
-    handleFleetHello(ctx, session, helloAsking(1024, 2000));
+    handleFleetHello(ctx, session, helloAsking(4096, 1000), false);
+    handleFleetHello(ctx, session, helloAsking(1024, 2000), false);
     await new Promise((resolve) => setImmediate(resolve));
     expect(session.fleet.stream).toBe(stream);
     expect(session.fleet.bytesPerSec).toBe(1024);
@@ -353,8 +323,8 @@ describe("fleet HELLO hardening", () => {
 
   test("refusing the server's own vessel answers, so the client reports declined", async () => {
     const { ctx, packets } = makeServer({}, { serverMmsi: "999000999" });
-    const other = sessionOf(ctx, unnamedRunAt(ctx, { address: "10.0.0.2", port: 2 }));
-    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000));
+    const other = sessionAt(ctx, { address: "10.0.0.2", port: 2 });
+    handleFleetHello(ctx, other, fleetHelloInfo("vessels.urn:mrn:imo:mmsi:999000999", 1000), false);
     await new Promise((resolve) => setImmediate(resolve));
     const parser = new PacketParser({ secretKey });
     const acks = packets
@@ -413,516 +383,7 @@ describe("fleet return routability", () => {
     expect(session.fleet.confirmed).toBe(true);
     session.lastPacketTime = now;
     await fleetTick(ctx);
-    expect(fleetDataSent(packets).distinct).toBeGreaterThan(2);
-  });
-
-  // Up to 4 it was sent to the last address, where the client can have got it.
-  test.each([
-    ["FLEET_ACK of the last packet before it", (b, s) => b.buildFleetAckPacket(s, 4), false],
-    ["FLEET_ACK of the first one after it", (b, s) => b.buildFleetAckPacket(s, 5), true],
-    [
-      "FLEET_ACK that reports the first one after it behind a gap",
-      (b, s) => b.buildFleetAckPacket(s, 2, { received: 1 << 2 }),
-      true
-    ],
-    ["FLEET_NAK of ones before it", (b, s) => b.buildFleetNakPacket(s, [2, 3]), false],
-    [
-      "FLEET_NAK that shows that one after it arrived",
-      (b, s) => b.buildFleetNakPacket(s, [4]),
-      true
-    ],
-    [
-      "FLEET_NAK that shows that, with some from before the number went round",
-      (b, s) => b.buildFleetNakPacket(s, [0xffffffff, 4]),
-      true
-    ],
-    ["FLEET_NAK of none", (b, s) => b.buildFleetNakPacket(s, []), false]
-  ])("after a change of address, a %s confirms the new one: %#", async (_, build, isProof) => {
-    const { ctx, session } = makeServer();
-    const to = { address: "10.0.0.2", port: 2 };
-    session.fleet.nextSeq = 5;
-    const since = performance.now() - 2000;
-    session.fleet.awaiting = { sequence: 4, since };
-    ctx.runs.get(session.key).visit = { ...to, since };
-    followClients(ctx);
-    expect(session).toMatchObject(to);
-    expect(session.fleet).toMatchObject({ confirmed: false, awaiting: undefined });
-    const packet = build(ctx.packetBuilder, session.fleet.stream);
-    const parsed = ctx.packetParser.parseHeader(packet, { epoch: 0 });
-    const isAck = parsed.type === PacketType.FLEET_ACK;
-    await (isAck ? handleFleetAck : handleFleetNak)(ctx, parsed, to);
-    expect(session.fleet.confirmed).toBe(isProof);
-  });
-
-  test.each([
-    ["keeps the client there if it was sent since the client is heard elsewhere", 4, 4, false],
-    ["does so too if an earlier one has not been reported", 2, 4, false],
-    ["does not if it was sent before", 4, 5, true]
-  ])("a report of a packet at the old address %s", (_, awaited, nextSeq, isVisiting) => {
-    const { ctx, session } = makeServer();
-    const run = ctx.runs.get(session.key);
-    session.fleet.nextSeq = 5;
-    session.fleet.awaiting = { sequence: awaited, since: performance.now() - 2500 };
-    const { stream } = session.fleet;
-    run.visit = { address: "10.0.0.2", port: 2, since: performance.now() - 1900, stream, nextSeq };
-    const ack = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, 4);
-    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { epoch: 0 }), { ...session });
-    expect(session.fleet.awaiting).toBe(undefined);
-    expect(!!run.visit).toBe(isVisiting);
-  });
-
-  test.each([
-    ["FLEET_ACK", (builder, stream) => builder.buildFleetAckPacket(stream, 4)],
-    ["FLEET_NAK", (builder, stream) => builder.buildFleetNakPacket(stream, [3])]
-  ])("a %s shows contact with the client", async (_, build) => {
-    const { ctx, session } = makeServer();
-    session.lastPacketTime = 0;
-    const packet = build(ctx.packetBuilder, session.fleet.stream);
-    await receivePacket(ctx, packet, secretKey, { address: session.address, port: session.port });
-    expect(session.lastPacketTime).toBe(now);
-    expect(session.heardAt).toBeGreaterThan(0);
-    expect(ctx.metrics.lastHeardAt).toBe(session.heardAt);
-  });
-
-  test.each([
-    ["FLEET_ACK", (builder, stream) => builder.buildFleetAckPacket(stream, 4)],
-    ["FLEET_NAK", (builder, stream) => builder.buildFleetNakPacket(stream, [3])]
-  ])("a %s counts for the stream of the run that it is bound to only", async (_, build) => {
-    const bound = { authenticatedHeaders: true, epochBoundAuth: true };
-    const { ctx, session } = makeServer({}, bound);
-    const { address, port, fleet } = session;
-    const receive = (packet) => receivePacket(ctx, packet, secretKey, { address, port });
-    const of = (connectionEpoch) =>
-      new PacketBuilder({ protocolVersion: 3, secretKey, ...bound, connectionEpoch });
-    ctx.runs.get(session.key).epoch = 5;
-    await receive(of(6).buildHelloPacket({ clientId: "c", instanceId: "c", epoch: 6 }));
-    expect(runsAt(ctx, session).map(({ epoch }) => epoch)).toEqual([6, 5]);
-    fleet.awaiting = { sequence: 4, since: performance.now() };
-    await receive(build(of(6), fleet.stream));
-    expect(fleet.awaiting).toBeDefined();
-    await receive(build(of(5), fleet.stream));
-    expect(fleet.awaiting).toBe(undefined);
-    // Another client has started in the same millisecond.
-    await receive(of(5).buildHelloPacket({ clientId: "d", instanceId: "d", epoch: 5 }));
-    expect(runsAt(ctx, session).map(({ epoch }) => epoch)).toEqual([5, 6, 5]);
-    fleet.awaiting = { sequence: 4, since: performance.now() };
-    await receive(build(of(5), fleet.stream));
-    expect(fleet.awaiting).toBe(undefined);
-  });
-
-  describe("after a change of address, what was in flight before", () => {
-    const to = { address: "10.0.0.2", port: 2 };
-    let ctx;
-    let session;
-    let packets;
-    const flushed = async () => {
-      while (session.fleet?.flushing) {
-        await new Promise(setImmediate);
-      }
-    };
-    const move = async (place = to) => {
-      const since = performance.now() - 2000;
-      ctx.runs.get(session.key).visit = { ...place, since };
-      // What it is asked with has not been reported.
-      session.fleet.awaiting = { sequence: session.fleet.nextSeq, since };
-      followClients(ctx);
-      await flushed();
-    };
-    /** The sequences of the FLEET_DATA that was sent since the last call. */
-    const sent = () =>
-      packets
-        .splice(0)
-        .map((packet) => ctx.packetParser.parseHeader(packet, { epoch: 0 }))
-        .filter(({ type }) => type === PacketType.FLEET_DATA)
-        .map(({ sequence }) => sequence);
-    /** What goes out in a second in which so many values change. */
-    const tick = async (values = 0) => {
-      enqueueValues(ctx, values, now);
-      session.lastPacketTime = now;
-      await fleetTick(ctx);
-      now += 1000;
-      return sent();
-    };
-    const nakFrom = (place, ...sequences) => {
-      const packet = ctx.packetBuilder.buildFleetNakPacket(session.fleet.stream, sequences);
-      return handleFleetNak(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), place);
-    };
-    const nak = (...sequences) => nakFrom(to, ...sequences);
-    /** As clients before 4.5.0 do: without the packets after it. */
-    const ack = (sequence, from = to) => {
-      const packet = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, sequence);
-      handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), from);
-    };
-
-    beforeEach(async () => {
-      ({ ctx, session, packets } = makeServer({ scope: "all" }));
-      for (let i = 0; i < 4; i++) {
-        await tick(1);
-      }
-      now += 5000;
-    });
-
-    test("is sent again without anything else while the address stays the same", async () => {
-      expect(await tick()).toEqual([0, 1, 2, 3]);
-      expect(session.fleet.nextSeq).toBe(4);
-    });
-
-    test("waits until the client has got a new packet there", async () => {
-      // It has just confirmed the last address.
-      Object.assign(session.fleet, { confirmed: false, unconfirmedSentAt: now });
-      ack(0xffffffff, session);
-      await move();
-      expect(await tick(1)).toEqual([4]);
-      expect(await tick(1)).toEqual([]);
-      expect(await tick(1)).toEqual([4]);
-      await nak(0, 1, 2, 3);
-      expect(sent()).toEqual([0, 1, 2, 3]);
-    });
-
-    test("and values wait until the client has got one without values there", async () => {
-      const valuesOf = (sequence) =>
-        decodeAll([session.fleet.retransmitQueue.get(sequence).packet]);
-      ack(3, session);
-      await move();
-      expect(await tick(3)).toEqual([4]);
-      expect(await valuesOf(4)).toEqual([]);
-      for (let i = 0; i < 20; i++) {
-        await tick();
-      }
-      // The first one got lost each time.
-      expect(session.fleet.nextSeq).toBe(6);
-      expect(await valuesOf(5)).toEqual([]);
-      ack(5);
-      expect(await tick()).toEqual([6]);
-      expect(await valuesOf(6)).toHaveLength(3);
-    });
-
-    test("does not count as lost there", async () => {
-      await move();
-      expect(await tick(1)).toEqual([4]);
-      const { rateBackoffs } = ctx.metrics.fleet;
-      await nak(0, 1, 2, 3);
-      expect(ctx.metrics.fleet.rateBackoffs).toBe(rateBackoffs);
-      await nak(4);
-      expect(ctx.metrics.fleet.rateBackoffs).toBe(rateBackoffs + 1);
-    });
-
-    test("is no reason for a snapshot before the client is there", async () => {
-      ctx.app.signalk = { retrieve: () => ({ vessels: {} }) };
-      await move();
-      const before = ctx.metrics.fleet.snapshotsSent;
-      for (let i = 0; i < 50; i++) {
-        await tick();
-      }
-      expect(ctx.metrics.fleet.snapshotsSent).toBe(before);
-      ack(session.fleet.nextSeq - 1);
-      await tick();
-      expect(ctx.metrics.fleet.snapshotsSent).toBe(before + 1);
-    });
-
-    test("that cannot be sent again is no error of the packet that asks for it", async () => {
-      ctx.state.socketUdp.send = (_packet, _port, _address, done) => done(new Error("EPERM"));
-      await expect(nakFrom(session, 0, 1)).resolves.toBe(undefined);
-    });
-
-    test("and values wait also that are just being encoded", async () => {
-      ack(3, session);
-      enqueueValues(ctx, 3, now);
-      const flushing = flushSession(ctx, session);
-      void move();
-      await flushing;
-      expect(sent()).toEqual([]);
-      expect(session.fleet.pending.size).toBe(3);
-    });
-
-    test("the client is there also if only its FLEET_NAKs arrive", async () => {
-      await move();
-      await tick(1);
-      await nak(0, 1, 2, 3);
-      const [run] = runsAt(ctx, to);
-      const mono = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 3000);
-      // Somebody sends a packet again that the client has sent from the last address.
-      noteCopyFrom(ctx, run, { address: "10.0.0.1", port: 1 }, 1);
-      mono.mockRestore();
-      expect(run.visit).toBe(undefined);
-    });
-
-    test("does not keep the new packet from being sent again, however many wait", async () => {
-      session.fleet.bytesPerSec = 1_000_000;
-      now += 1000;
-      expect((await tick(1000)).length).toBeGreaterThan(20);
-      now += 5000;
-      await move();
-      const first = session.fleet.confirmFrom;
-      expect(await tick(1)).toEqual([first]);
-      now += 1000;
-      expect(await tick()).toEqual([first]);
-    });
-
-    test("waits as well when there is nothing new: then an empty one goes there", async () => {
-      await move();
-      const { socketUdp } = ctx.state;
-      const send = jest.spyOn(socketUdp, "send");
-      const each = [];
-      for (let i = 0; i < 6; i++) {
-        each.push(await tick());
-      }
-      expect(each).toEqual([[4], [], [4], [], [4], []]);
-      expect(await decodeAll([send.mock.calls[0][0]])).toEqual([]);
-      await nak(2, 3);
-      expect(sent()).toEqual([2, 3]);
-      expect(await tick()).toEqual([0, 1, 4]);
-    });
-
-    test("or nothing: the client gets an empty one there at once, until it has got one", async () => {
-      const wait = async () => {
-        const each = [];
-        for (let i = 0; i < 22; i++) {
-          each.push(...(await tick()));
-        }
-        return each;
-      };
-      ack(3, session);
-      await move();
-      // Four times each, one after 20 s.
-      expect(await wait()).toEqual([4, 4, 4, 4, 5]);
-      ack(5);
-      expect(await wait()).toEqual([]);
-    });
-
-    test.each([
-      // A FLEET_ACK reports 32 packets after the one up to which it acknowledges all.
-      [null, 31, 31, 0],
-      [null, 32, 32 + 1025, 4],
-      [1, 33, 33, 0],
-      [1, 34, 34 + 1025, 2]
-    ])(
-      "with %p as the last one acknowledged, packet %i goes out as %i, and %i are given up",
-      async (acknowledged, next, first, givenUp) => {
-        if (acknowledged !== null) {
-          ack(acknowledged, session);
-        }
-        session.fleet.nextSeq = next;
-        await move();
-        expect(session.fleet).toMatchObject({ confirmFrom: first, snapshotDue: givenUp > 0 });
-        expect(ctx.metrics.fleet.packetsAbandoned).toBe(givenUp);
-        expect(await tick()).toEqual([first]);
-      }
-    );
-
-    test("goes to one address after another, but a new packet only every 20 s", async () => {
-      const each = [];
-      for (let i = 0; i < 45; i++) {
-        if (i % 3 === 0) {
-          await move({ ...to, port: 2 + (i % 2) });
-        }
-        each.push(...(await tick()));
-      }
-      expect([...new Set(each)]).toEqual([4, 5, 6]);
-    });
-
-    test("waits also when the client is back where it was, but it is asked at once", async () => {
-      const last = { address: "10.0.0.1", port: 1 };
-      await move();
-      expect(await tick(1)).toEqual([4]);
-      // Somebody else can be there by now.
-      await move(last);
-      expect(await tick(1)).toEqual([5]);
-      expect(await decodeAll([session.fleet.retransmitQueue.get(5).packet])).toEqual([]);
-      // Away again, it has not confirmed anything since the last packet that asked it to.
-      await move({ ...to, port: 3 });
-      expect(await tick(1)).toEqual([]);
-      await move(last);
-      expect(await tick(1)).toEqual([6]);
-      await nakFrom(last, 0, 1, 2, 3, 4, 5);
-      expect(sent()).toEqual([0, 1, 2, 3, 4, 5]);
-      expect(await tick()).toEqual([7]);
-    });
-
-    test("is not all that a client gets that is heard elsewhere: it is asked with a new one", async () => {
-      const run = ctx.runs.get(session.key);
-      noteHeardFrom(ctx, run, to);
-      await flushed();
-      expect(sent()).toEqual([4]);
-      expect(await decodeAll([session.fleet.retransmitQueue.get(4).packet])).toEqual([]);
-      await move();
-      expect(sent()).toEqual([5]);
-      // Not where it has not confirmed its address.
-      run.askAt = 0;
-      noteHeardFrom(ctx, run, { ...to, port: 3 });
-      await flushed();
-      expect(sent()).toEqual([]);
-    });
-
-    test("is asked for twice a second at most, also if the client reports it each time", async () => {
-      const run = ctx.runs.get(session.key);
-      ack(3, session);
-      const start = performance.now();
-      const mono = jest.spyOn(performance, "now");
-      const asked = [];
-      for (let ms = 0; ms < 2000; ms += 100) {
-        mono.mockReturnValue(start + ms);
-        noteHeardFrom(ctx, run, to);
-        followClients(ctx);
-        await flushed();
-        for (const sequence of sent()) {
-          asked.push(ms);
-          ack(sequence, session);
-          expect(run.visit).toBe(undefined);
-        }
-      }
-      mono.mockRestore();
-      expect(asked).toEqual([0, 500, 1000, 1500]);
-    });
-
-    test.each([
-      ["without values if there are none", 0],
-      ["with the values that wait", 3]
-    ])("is asked for %s", async (_, waiting) => {
-      ack(3, session);
-      enqueueValues(ctx, waiting, now);
-      noteHeardFrom(ctx, ctx.runs.get(session.key), to);
-      await flushed();
-      const { packet } = session.fleet.retransmitQueue.get(4);
-      expect(sent()).toEqual([4]);
-      expect(await decodeAll([packet])).toHaveLength(waiting);
-      expect(session.fleet.pending.size).toBe(0);
-    });
-
-    test.each([
-      ["none", null],
-      ["another one", { stream: 1, nextSeq: 500 }]
-    ])("shows that the client is there also if there was %s before", async (_, before) => {
-      const run = ctx.runs.get(session.key);
-      const { fleet } = session;
-      session.fleet = before && { ...fleet, ...before };
-      noteHeardFrom(ctx, run, to);
-      await flushed();
-      session.fleet = fleet;
-      // It knows the stream, but has not got anything yet.
-      ack(0xffffffff, session);
-      expect(run.visit).toMatchObject(to);
-      ack(0, session);
-      expect(run.visit).toBe(undefined);
-    });
-
-    test("shows that the client is there also if another one has been sent since", async () => {
-      const run = ctx.runs.get(session.key);
-      ack(3, session);
-      noteHeardFrom(ctx, run, to);
-      await flushed();
-      run.askAt = 0;
-      followClients(ctx);
-      await flushed();
-      expect(sent()).toEqual([4, 5]);
-      ack(4, session);
-      expect(run.visit).toBe(undefined);
-    });
-
-    test("is not waited for if the byte budget allows none", async () => {
-      ack(3, session);
-      enqueueValues(ctx, 3, now);
-      Object.assign(session.fleet, { tokens: -3000, lastRefillAt: now });
-      const run = ctx.runs.get(session.key);
-      noteHeardFrom(ctx, run, to);
-      await flushed();
-      expect(sent()).toEqual([]);
-      run.visit.since -= 1900;
-      followClients(ctx);
-      expect(session.port).toBe(1);
-      run.visit.since -= 100;
-      followClients(ctx);
-      expect(session.port).toBe(2);
-    });
-
-    test("ends with the session of the client, also when it is being sent", async () => {
-      enqueueValues(ctx, 1, now);
-      const ticking = fleetTick(ctx);
-      removeSession(ctx, session.key);
-      await ticking;
-      expect(sent()).toEqual([0]);
-    });
-
-    test("is not drawn there by a copy of an earlier FLEET_NAK", async () => {
-      await move();
-      await nak(0, 1, 2);
-      expect(sent()).toEqual([4]);
-    });
-
-    test("waits also when it is just being sent again", async () => {
-      const { socketUdp } = ctx.state;
-      const { send } = socketUdp;
-      const targets = [];
-      socketUdp.send = (packet, port, address, done) => {
-        targets.push(address);
-        if (targets.length === 2) {
-          void move();
-        }
-        send(packet, port, address, done);
-      };
-      expect(await tick()).toEqual([0, 1]);
-      await flushed();
-      expect(sent()).toEqual([4]);
-      expect(targets).toEqual(["10.0.0.1", "10.0.0.1", "10.0.0.2"]);
-    });
-  });
-
-  test("the server waits for a report of what is new, not of what it sends again", async () => {
-    const { ctx, session } = makeServer({ scope: "all" });
-    const mono = jest.spyOn(performance, "now").mockReturnValue(5000);
-    const tick = async (at) => {
-      now += at - performance.now();
-      mono.mockReturnValue(at);
-      session.lastPacketTime = now;
-      await fleetTick(ctx);
-    };
-    const report = (...what) => {
-      const packet = ctx.packetBuilder.buildFleetAckPacket(session.fleet.stream, ...what);
-      handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), session);
-    };
-    const first = session.fleet.nextSeq;
-    enqueueValues(ctx, 1, now);
-    await tick(6000);
-    enqueueValues(ctx, 1, now);
-    await tick(7000);
-    expect(session.fleet.awaiting).toEqual({ sequence: first, since: 6000 });
-    report((first - 1) >>> 0);
-    expect(session.fleet.awaiting).toBeDefined();
-    // The second one, behind the first one.
-    report((first - 1) >>> 0, { received: 1 << 1 });
-    expect(session.fleet.awaiting).toBe(undefined);
-    const { retransmits } = ctx.metrics.fleet;
-    await tick(10_000);
-    expect(ctx.metrics.fleet.retransmits).toBe(retransmits + 1);
-    expect(session.fleet.awaiting).toBe(undefined);
-    mono.mockRestore();
-  });
-
-  test("a session gets no second packet while the first one waits for the budget", async () => {
-    const { ctx, session, packets } = makeServer({ scope: "all" }, { confirmed: false });
-    const send = async (length) => {
-      onFleetDelta(ctx, {
-        context: "vessels.other",
-        updates: [
-          { $source: "x", values: [{ path: "p", value: randomBytes(length).toString("hex") }] }
-        ]
-      });
-      session.lastPacketTime = now;
-      await fleetTick(ctx);
-    };
-    await send(500);
-    expect(fleetDataSent(packets).distinct).toBe(1);
-    now += 21_000;
-    // Enough for the next one, but not to send this one again.
-    Object.assign(session.fleet, { tokens: packets[0].length - 1, lastRefillAt: now });
-    await send(10);
-    expect(fleetDataSent(packets)).toEqual({ sends: 1, distinct: 1 });
-  });
-
-  test("a session that is not confirmed gets nothing when there is nothing for it", async () => {
-    const { ctx, packets } = makeServer({ scope: "all" }, { confirmed: false });
-    await fleetTick(ctx);
-    expect(fleetDataSent(packets).sends).toBe(0);
+    expect(fleetDataSent(packets).distinct).toBeGreaterThan(1);
   });
 
   test("an ACK for another stream does not confirm the session", () => {
@@ -937,36 +398,19 @@ describe("fleet return routability", () => {
   });
 });
 
-function metadataPacket(ctx, contexts) {
-  const entries = contexts.map((context) => ({ context, path: "a", meta: { units: "m" } }));
-  const envelope = { v: 1, kind: "snapshot", seq: 1, idx: 0, total: 1, entries };
-  const content = brotliCompressSync(Buffer.from(JSON.stringify(envelope)));
-  return ctx.packetBuilder.buildMetadataPacket(encryptBinary(content, secretKey), {
-    compressed: true,
-    encrypted: true
+test("a FLEET_ACK is for the session whose stream it names, also if another has its address", () => {
+  const { ctx } = makeServer({});
+  const place = { address: "10.0.0.2", port: 2 };
+  const [first, second] = [1, 2].map((epoch) => {
+    const session = sessionOf(ctx, greet(ctx, place, { epoch, ts: epoch * 1000 }));
+    const identity = { self: `vessels.${epoch}`, nonce: "0123456789abcdef" };
+    session.fleet = createSessionState(ctx, identity);
+    return session;
   });
-}
-
-test.each([
-  ["of the vessel", ["vessels.me"], 0],
-  ["of the vessel and another one", ["vessels.me", "vessels.other"], 1]
-])("when all sessions are used, metadata %s does not count for its owner", async (_, of, count) => {
-  const { ctx, session } = makeServer();
-  ctx.app.handleMessage = jest.fn();
-  // The one of the owner is needed least.
-  for (let port = 2; ctx.clientSessions.size < MAX_CLIENT_SESSIONS; port++) {
-    const run = unnamedRunAt(ctx, { address: "10.0.1.1", port });
-    run.epoch = port;
-    sessionOf(ctx, run);
-  }
-  const packet = metadataPacket(ctx, of);
-  await receivePacket(ctx, packet, secretKey, { address: "10.0.0.2", port: 2 });
-  expect(ctx.metrics.fleet.originDrops).toBe(1);
-  expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
-  const contexts = ctx.app.handleMessage.mock.calls.map(([, { context }]) => context);
-  expect(contexts).not.toContain("vessels.me");
-  // Refused as a whole, it takes no place.
-  expect(ctx.clientSessions.has(session.key)).toBe(count === 0);
+  const packet = ctx.packetBuilder.buildFleetAckPacket(first.fleet.stream, 0xffffffff);
+  handleFleetAck(ctx, ctx.packetParser.parseHeader(packet, { epoch: 0 }), place);
+  expect([first.fleet.confirmed, second.fleet.confirmed]).toEqual([true, false]);
+  expect(ctx.metrics.fleet.staleStreamPackets).toBe(0);
 });
 
 test.each([
@@ -975,7 +419,13 @@ test.each([
 ])("metadata that was refused %s", async (_, contexts, counts) => {
   const { ctx } = makeServer();
   ctx.app.handleMessage = jest.fn();
-  const packet = metadataPacket(ctx, contexts);
+  const entries = contexts.map((context) => ({ context, path: "a", meta: { units: "m" } }));
+  const envelope = { v: 1, kind: "snapshot", seq: 1, idx: 0, total: 1, entries };
+  const content = brotliCompressSync(Buffer.from(JSON.stringify(envelope)));
+  const packet = ctx.packetBuilder.buildMetadataPacket(encryptBinary(content, secretKey), {
+    compressed: true,
+    encrypted: true
+  });
   for (const [i, count] of counts.entries()) {
     // A copy can come from anywhere.
     await receivePacket(ctx, packet, secretKey, { address: "10.0.0.2", port: 2 + i });
@@ -983,146 +433,84 @@ test.each([
     ctx.fleet.members.delete("vessels.me");
   }
   expect(ctx.metrics.fleet.originDrops).toBe(1);
-  // That of the member, and one for the packet that counted.
-  expect(ctx.clientSessions.size).toBe(2);
+  // It starts no session: only that of the member is there.
+  expect(ctx.clientSessions.size).toBe(1);
 });
 
-const HERE = { address: "10.0.0.1", port: 1 };
-const THERE = { address: "10.0.0.2", port: 2 };
+const HERE = { address: "10.0.0.2", port: 2 };
+const ELSEWHERE = { address: "10.0.0.3", port: 3 };
 const NEWER = { epoch: 3, ts: 3000 };
 const OLDER = { epoch: 1, ts: 1000 };
 const on = (context) => ({ identity: { sender: { vessel: { context } } } });
 
-// The last packet of the owner came from there. The server still sends to it here.
 test.each([
-  ["its client has not said hello again, and sends from there", {}, THERE, false],
-  ["it has not said hello, and sends from elsewhere", {}, HERE, true],
-  ["it does not say its vessel, and sends from there", { lastHello: NEWER }, THERE, false],
-  ["it does not say its vessel, and did so before the owner", { lastHello: OLDER }, THERE, true],
-  ["it is on the vessel", { lastHello: NEWER, ...on("vessels.me") }, THERE, false],
-  ["it is on the vessel, and elsewhere", { lastHello: NEWER, ...on("vessels.me") }, HERE, true],
-  ["it is on another vessel", { lastHello: NEWER, ...on("vessels.you") }, THERE, true],
-  ["the fleet has it for the vessel", { lastHello: NEWER, vessel: "vessels.me" }, HERE, false],
-  ["the fleet had it before", { lastHello: OLDER, vessel: "vessels.me" }, THERE, true],
-  ["the fleet has it for another one", { lastHello: NEWER, vessel: "vessels.you" }, THERE, true],
+  ["it has not said hello, and is where the owner is", HERE, {}, false],
+  ["it has not said hello, and is elsewhere", ELSEWHERE, {}, true],
+  ["it does not say its vessel, and is there", HERE, { lastHello: NEWER }, false],
+  ["it does not say its vessel, and did so before the owner", HERE, { lastHello: OLDER }, true],
+  ["it is on the vessel", HERE, { lastHello: NEWER, ...on("vessels.us") }, false],
   [
-    "the fleet had it for the vessel, and it is on another one now",
-    { lastHello: NEWER, vessel: "vessels.me", ...on("vessels.you") },
-    THERE,
+    "it is on the vessel, but elsewhere",
+    ELSEWHERE,
+    { lastHello: NEWER, ...on("vessels.us") },
+    true
+  ],
+  ["it is on another vessel", HERE, { lastHello: NEWER, ...on("vessels.you") }, true],
+  ["the fleet has it for it", ELSEWHERE, { lastHello: NEWER, vessel: "vessels.us" }, false],
+  ["the fleet had it before", HERE, { lastHello: OLDER, vessel: "vessels.us" }, true],
+  ["the fleet has it for another one", HERE, { lastHello: NEWER, vessel: "vessels.you" }, true],
+  [
+    "the fleet had it for it, but it is on another one now",
+    HERE,
+    { lastHello: NEWER, vessel: "vessels.us", ...on("vessels.you") },
     true
   ],
   [
-    "the fleet had it for another one, and it is on the vessel now",
-    { lastHello: NEWER, vessel: "vessels.you", ...on("vessels.me") },
-    THERE,
+    "the fleet had it for another one, but it is on the vessel now",
+    HERE,
+    { lastHello: NEWER, vessel: "vessels.you", ...on("vessels.us") },
     false
   ]
-])("what a client sends for the vessel of a member: %s", (_, sender, from, isRejected) => {
-  const { ctx, session } = makeServer({});
-  Object.assign(ctx.runs.get(session.key), { from: THERE, lastHello: { epoch: 2, ts: 2000 } });
-  // Both have the same address for the answers.
-  const run = unnamedRunAt(ctx, HERE);
-  Object.assign(run, { from, ...sender });
-  const reject = () => fleetOriginRejected(ctx, { context: "vessels.me", updates: [] }, run);
+])("what a client sends for the vessel of a member: %s", (_, place, sender, isRejected) => {
+  const { ctx } = makeServer({});
+  const owner = greet(ctx, HERE, { epoch: 2, ts: 2000 });
+  sessionOf(ctx, owner);
+  ctx.fleet.members.set("vessels.us", owner.key);
+  const run = Object.assign(greet(ctx, place, NEWER), { lastHello: null, ...sender });
+  const reject = () => fleetOriginRejected(ctx, { context: "vessels.us", updates: [] }, run);
   expect(reject()).toBe(isRejected);
-  // Its session can just have made room for that of the other one.
-  removeSession(ctx, session.key);
+  // The session of the owner can just have made room for that of the other one.
+  removeSession(ctx, owner.key);
   expect(reject()).toBe(isRejected);
   expect(ctx.metrics.fleet.originDrops).toBe(isRejected ? 2 : 0);
 });
 
+// The run of the session has started at 2000 and said hello at 5000.
 test.each([
-  ["from there", THERE, 1],
-  ["from elsewhere, also if its last DATA came from there", HERE, 0]
-])(
-  "metadata for the vessel of a member that sends from there counts %s",
-  async (_, from, count) => {
-    const { ctx, session } = makeServer();
-    ctx.app.handleMessage = jest.fn();
-    Object.assign(ctx.runs.get(session.key), { ...THERE, from: THERE, epoch: 1 });
-    const run = unnamedRunAt(ctx, from);
-    sessionOf(ctx, run);
-    noteHeardFrom(ctx, run, THERE, 0);
-    expect(runsAt(ctx, from)[0]).toBe(run);
-    await receivePacket(ctx, metadataPacket(ctx, ["vessels.me"]), secretKey, from);
-    expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
-    expect(ctx.metrics.fleet.originDrops).toBe(1 - count);
-  }
-);
-
-test("metadata from where only copies of a member's packets came is not taken for its own", async () => {
-  const { ctx, session } = makeServer();
-  ctx.app.handleMessage = jest.fn();
-  const run = ctx.runs.get(session.key);
-  run.visit = { ...THERE, since: performance.now(), sequence: 0 };
-  const receive = () =>
-    receivePacket(ctx, metadataPacket(ctx, ["vessels.me"]), secretKey, { ...THERE });
-  await receive();
-  expect(ctx.app.handleMessage).not.toHaveBeenCalled();
-  expect(ctx.metrics.fleet.originDrops).toBe(1);
-  noteHeardFrom(ctx, run, THERE, 0);
-  await receive();
-  expect(ctx.app.handleMessage).toHaveBeenCalledTimes(1);
-});
-
-test.each([
-  ["whatever came from the last one", false, 1],
-  ["in its order if that is bound to the run", true, 0]
-])("after a change of address, metadata counts %s", async (_, epochBoundAuth, count) => {
-  const { ctx, session } = makeServer();
-  ctx.app.handleMessage = jest.fn();
-  session.lastMetaEnvSeq = 100;
-  const run = ctx.runs.get(session.key);
-  noteHeardFrom(ctx, run, THERE, 0);
-  run.visit.since -= 2000;
-  followClients({ ...ctx, epochBoundAuth });
-  await receivePacket(ctx, metadataPacket(ctx, ["vessels.me"]), secretKey, THERE);
-  expect(ctx.app.handleMessage).toHaveBeenCalledTimes(count);
-});
-
-describe("a client that is heard at the address of a session", () => {
-  const place = { address: "10.0.0.1", port: 1 };
-  const run = (key, heard, vessel, epoch, ts) => ({
-    ...place,
+  ["another vessel that said hello later", "a", "b", 1000, 6000, true],
+  ["another vessel that said hello before", "a", "b", 3000, 4000, false],
+  ["the same vessel after a restart that set its clock back", "a", "a", 3000, 1000, true],
+  ["an earlier run of the same vessel", "a", "a", 1000, 6000, false],
+  ["one that does not say its vessel, and said hello later", null, null, 1000, 6000, true],
+  ["one that does not say its vessel, and said hello before", null, null, 3000, 4000, false]
+])("the address of a session is taken: %s", (_, vessel, other, epoch, ts, isTaken) => {
+  const run = (key, heard, context, lastHello) => ({
+    ...HERE,
+    from: HERE,
     key,
     heard,
-    lastHello: { epoch, ts },
-    identity: { sender: { vessel: vessel && { context: vessel } } }
+    lastHello,
+    identity: { sender: { vessel: context && { context } } }
   });
-
-  // The run of the session has started at 2000 and said hello at 5000.
-  test.each([
-    ["another vessel that said hello later", "a", "b", 1000, 6000, true],
-    ["another vessel that said hello before", "a", "b", 3000, 4000, false],
-    ["the same vessel after a restart that set its clock back", "a", "a", 3000, 1000, true],
-    ["an earlier run of the same vessel", "a", "a", 1000, 6000, false],
-    [
-      "one that does not say its vessel, and said hello later",
-      undefined,
-      undefined,
-      1000,
-      6000,
-      true
-    ],
-    [
-      "one that does not say its vessel, and said hello before",
-      undefined,
-      undefined,
-      3000,
-      4000,
-      false
-    ]
-  ])("%s", (_, vessel, other, epoch, ts, isReplacement) => {
-    const runs = [run("known", 1, vessel, 2000, 5000), run("new", 2, other, epoch, ts)];
-    const ctx = { runs: new Map(runs.map((entry) => [entry.key, entry])) };
-    expect(isReplaced(ctx, { ...place, key: "known" })).toBe(isReplacement);
-    // The same if the last packet of the client came from elsewhere.
-    Object.assign(runs[0], { from: { ...place, port: 2 }, heardHere: 0.5 });
-    expect(isReplaced(ctx, { ...place, key: "known" })).toBe(isReplacement);
-    // But not while it is moving there.
-    runs[0].visit = { ...place, port: 2, since: 1 };
-    expect(isReplaced(ctx, { ...place, key: "known" })).toBe(false);
-  });
+  const known = run("known", 1, vessel, { epoch: 2000, ts: 5000 });
+  const runs = [known, run("new", 2, other, { epoch, ts })];
+  const ctx = { runs: new Map(runs.map((entry) => [entry.key, entry])) };
+  expect(isReplaced(ctx, known)).toBe(isTaken);
+  // Not once it is heard there again, but also if it is only heard elsewhere.
+  known.heard = 3;
+  expect(isReplaced(ctx, known)).toBe(false);
+  known.from = ELSEWHERE;
+  expect(isReplaced(ctx, known)).toBe(isTaken);
 });
 
 describe("fleet loss-adaptive rate", () => {

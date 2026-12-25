@@ -15,13 +15,8 @@ import { rememberDeparted } from "./senders";
 import { forgetTelemetry } from "./telemetry";
 import {
   bindBuilderEpochForPeer,
-  canAckTo,
   isCurrent,
-  isReplaced,
-  isTaken,
-  isSamePlace,
-  mayAnswer,
-  peerKeyOf,
+  placesOf,
   preAuthRateLimited,
   runsAt,
   type ClientRun,
@@ -45,7 +40,8 @@ const SILENT_MS = 150_000;
  * without DATA so far: a single recorded packet can have started it.
  */
 function needOf(ctx: ServerContext, session: ClientSession): number {
-  const isGone = session.lastPacketTime < Date.now() - SILENT_MS || isReplaced(ctx, session);
+  const isSilent = session.lastPacketTime < Date.now() - SILENT_MS;
+  const isGone = isSilent || placesOf(ctx, session).length === 0;
   return isGone ? -1 : Number(session.hasReceivedData && !!ctx.runs.get(session.key)?.epoch);
 }
 
@@ -68,11 +64,11 @@ function removeLeastNeeded(ctx: ServerContext, sessions: ClientSession[]): strin
  * session for each address and port, and anybody can start those with recorded packets. So
  * there are only a few of them for each IP address.
  */
-export function makeRoomAt(ctx: ServerContext, address: string, { key, epoch }: ClientRun): void {
+function makeRoomFor(ctx: ServerContext, { epoch, address }: ClientRun): void {
   if (epoch) return;
   const { app, clientSessions, runs, MAX_SESSIONS_PER_IP } = ctx;
   const others = [...clientSessions.values()].filter(
-    (other) => other.address === address && other.key !== key && !runs.get(other.key)?.epoch
+    (other) => other.address === address && !runs.get(other.key)?.epoch
   );
   if (others.length < MAX_SESSIONS_PER_IP) return;
   const removed = removeLeastNeeded(ctx, others);
@@ -91,7 +87,7 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     return existing;
   }
 
-  makeRoomAt(ctx, address, run);
+  makeRoomFor(ctx, run);
   if (clientSessions.size >= MAX_CLIENT_SESSIONS) {
     const all = [...clientSessions.values()];
     const isThere = (other: ClientSession) => other.address === address;
@@ -118,10 +114,8 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
       // gap is not abandoned while the retransmit is still on its way.
       nakBackoff: true,
       onLossDetected: (missing: number[]) => {
-        if (!mayAnswer(ctx, session)) return false;
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
         void sendNAK(ctx, missing, session);
-        return true;
       },
       onGapAbandoned: (sequence: number) => {
         // The sender never produced this packet within its retransmit budget.
@@ -255,40 +249,21 @@ export function sendUDP(
 }
 
 /**
- * Where a client can be: at its address, and where its last packet came from. Not where
- * another one is by now, which would take a request to this one for its own. If others are
- * at both, it is asked where it was heard last.
+ * Send a packet to a client, wherever it can be. It is enough if one can be sent.
+ *
+ * @returns false if another client has its place
  */
-function placesOf(ctx: ServerContext, { key, address, port }: Place & { key: string }): Place[] {
-  const run = ctx.runs.get(key);
-  const place = { address, port };
-  if (!run) return [place];
-  const { from = place } = run;
-  const places = isSamePlace(from, place) ? [place] : [place, from];
-  const free = places.filter((other) => !isTaken(ctx, run, other));
-  return free.length > 0 ? free : [from];
-}
-
-/** Send to a client, wherever it can be. Returns where that worked, and fails if it did nowhere. */
 async function sendToClient(
   ctx: ServerContext,
-  packet: Buffer,
-  client: Place & { key: string }
-): Promise<string> {
-  const places = placesOf(ctx, client);
-  // All at once: one that cannot be reached does not keep it from the other.
-  const results = await Promise.allSettled(places.map((place) => sendUDP(ctx, packet, place)));
-  const failures = results.flatMap((result, i) => {
-    if (result.status === "fulfilled") return [];
-    const reason: unknown = result.reason;
-    return [
-      `${peerKeyOf(places[i])}: ${reason instanceof Error ? reason.message : String(reason)}`
-    ];
-  });
-  if (failures.length === places.length) throw new Error(failures.join(", "));
-  for (const failure of failures) ctx.app.debug(`[v2-server] cannot send to ${failure}`);
-  const reached = places.filter((_, i) => results[i].status === "fulfilled");
-  return reached.map(peerKeyOf).join(" and ");
+  session: ClientSession,
+  packet: Buffer
+): Promise<boolean> {
+  const sending = placesOf(ctx, session).map((place) => sendUDP(ctx, packet, place));
+  const results = await Promise.allSettled(sending);
+  const isSent = results.some(({ status }) => status === "fulfilled");
+  const [failure] = results as PromiseRejectedResult[];
+  if (failure && !isSent) throw failure.reason;
+  return isSent;
 }
 
 /**
@@ -297,17 +272,11 @@ async function sendToClient(
 export async function sendNAK(
   ctx: ServerContext,
   missingSeqs: number[],
-  destination: Place & { key: string }
+  session: ClientSession
 ): Promise<void> {
   const { app, metrics, packetBuilder } = ctx;
-  if (missingSeqs.length === 0) {
-    return;
-  }
-  if (!destination) {
-    return;
-  }
-  const { key } = destination;
-  const [run, session] = [ctx.runs.get(key), ctx.clientSessions.get(key)];
+  const { key } = session;
+  const run = ctx.runs.get(key);
 
   // Split large (coalesced) loss batches into MTU-safe NAK datagrams so a big
   // burst loss does not build one oversized, fragmenting packet. Each chunk is
@@ -319,11 +288,10 @@ export async function sendNAK(
     const chunk = missingSeqs.slice(i, i + MAX_NAK_SEQUENCES_PER_PACKET);
     try {
       bindBuilderEpochForPeer(ctx, key);
-      const nakPacket = packetBuilder.buildNAKPacket(chunk);
-      const places = await sendToClient(ctx, nakPacket, destination);
+      if (!(await sendToClient(ctx, session, packetBuilder.buildNAKPacket(chunk)))) return;
 
       metrics.naksSent = (metrics.naksSent ?? 0) + 1;
-      app.debug(`Sent NAK to ${places}: missing=${chunk.join(", ")}`);
+      app.debug(`Sent NAK for client ${key}: missing=${chunk.join(", ")}`);
     } catch (err: unknown) {
       app.error(`Failed to send NAK chunk: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -385,33 +353,25 @@ export function buildSessionAck(
   });
 }
 
-/**
- * Send the cumulative ACK of a session now: to its client, or to another address that a
- * packet of it came from.
- */
-export async function sendAck(
-  ctx: ServerContext,
-  session: ClientSession,
-  { address, port }: Place = session
-): Promise<void> {
+/** Send the cumulative ACK of a session now. */
+export async function sendAck(ctx: ServerContext, session: ClientSession): Promise<void> {
   const { app, metrics } = ctx;
-  const { expectedSeq } = session.sequenceTracker;
-  if (expectedSeq === null || !mayAnswer(ctx, session)) {
+  const { key, sequenceTracker } = session;
+  const { expectedSeq } = sequenceTracker;
+  if (expectedSeq === null) {
     return;
   }
   const ackSeq = (expectedSeq - 1) >>> 0;
+  session.lastAckSeq = ackSeq;
+  session.lastAckSentAt = Date.now();
   try {
-    await sendUDP(ctx, buildSessionAck(ctx, session, ackSeq), { address, port });
-    if (isSamePlace(session, { address, port })) {
-      session.lastAckSeq = ackSeq;
-      session.lastAckSentAt = Date.now();
-    }
+    if (!(await sendToClient(ctx, session, buildSessionAck(ctx, session, ackSeq)))) return;
     metrics.acksSent = (metrics.acksSent ?? 0) + 1;
-    app.debug(`Sent ACK to ${address}:${port}: seq=${ackSeq}`);
+    app.debug(`Sent ACK for client ${key}: seq=${ackSeq}`);
   } catch (err: unknown) {
-    app.error(
-      `Failed to send ACK to ${address}:${port}: ${err instanceof Error ? err.message : String(err)}`
-    );
+    // It is due again.
+    session.lastAckSeq = null;
+    app.error(`Failed to send ACK to ${key}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -422,10 +382,9 @@ function isAckDue(ctx: ServerContext, session: ClientSession): boolean {
     return false;
   }
   if ((expectedSeq - 1) >>> 0 !== session.lastAckSeq) {
-    return canAckTo(ctx, session, session);
+    return true;
   }
-  // In case it got lost. While another client is heard there, it would not notice that none
-  // of its own packets arrive.
+  // In case it got lost. But another client that is there by now would take it for an answer.
   return Date.now() - session.lastAckSentAt >= ctx.ackResendInterval && isCurrent(ctx, session);
 }
 
@@ -445,11 +404,10 @@ export async function sendFullStatusRequest(
   session: ClientSession,
   secretKey: string
 ): Promise<void> {
-  if (!mayAnswer(ctx, session)) return;
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  const places = await sendToClient(ctx, packet, session);
-  ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${places}`);
+  await sendToClient(ctx, session, packet);
+  ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
 }
 
 /**
@@ -497,14 +455,14 @@ export async function sendMetaRequest(
   // Errors propagate to the caller's .catch() so they are recorded once.
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildMetaRequestPacket({ secretKey });
-  const places = await sendToClient(ctx, packet, session);
-  ctx.app.debug(`[v2-server] META_REQUEST sent to ${places}`);
+  await sendToClient(ctx, session, packet);
+  ctx.app.debug(`[v2-server] META_REQUEST sent for client ${session.key}`);
 }
 
 /**
  * Shared UDP rate limit for authenticated channels (DATA and METADATA).
- * An established session uses its own per-session window; a new peer, also one at an
- * address that a client may be moving to, falls back to the per-IP pre-auth limiter.
+ * An established session uses its own per-session window; a new peer falls back to
+ * the per-IP pre-auth limiter.
  * Returns true when the packet must be dropped (metrics already recorded).
  */
 export function udpPacketRateLimited(
@@ -513,8 +471,7 @@ export function udpPacketRateLimited(
   channel: "DATA" | "META"
 ): boolean {
   const { app, metrics, clientSessions } = ctx;
-  const run =
-    rinfo && runsAt(ctx, rinfo).find((r) => isSamePlace(r, rinfo) && clientSessions.has(r.key));
+  const run = rinfo && runsAt(ctx, rinfo).find((r) => clientSessions.has(r.key));
   const session = run && clientSessions.get(run.key);
   const recordLimited = (): true => {
     metrics.rateLimitedPackets = (metrics.rateLimitedPackets || 0) + 1;

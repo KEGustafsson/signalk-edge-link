@@ -200,30 +200,21 @@ export const SNAPSHOT_REPLAY_CHUNK_SIZE = 50; // Yield to event loop every N del
 export const HELLO_PAYLOAD_MAX_BYTES = 4096;
 
 // HELLO handshake retry. HELLO is unacknowledged at the packet level and a
-// single lost datagram leaves the server with no epoch for this peer, which
-// disables anti-replay enforcement for the session and drops its telemetry as
-// unidentified. Retry with exponential backoff until any control packet proves
-// the server has seen this source port.
+// single lost datagram leaves the server without the identity of this peer, so it
+// drops its telemetry. Retry with exponential backoff until any control packet
+// proves the server has seen this source port.
 export const HELLO_RETRY_BASE_MS = 1000;
 export const HELLO_RETRY_MAX_MS = 30000;
-
-/**
- * How long a server does not answer a new client that has not said HELLO, if that can have
- * got lost. Without an answer it comes again, after 1, 3 and 7 s.
- */
-export const HELLO_WAIT_MS = 10000;
 
 /**
  * ACK silence after which a confirmed handshake is treated as stale and the
  * client re-HELLOs.
  *
  * Confirming the handshake once is not enough: the peer can lose the session
- * it confirmed. A server restart clears its epoch and replay-guard state, and
- * a NAT/CGNAT rebind moves the client to a source port the server has never
- * handshaked. In both cases every DATA packet is then refused — on the
- * epoch-bound path it fails authentication, on the legacy path it trips the
- * unhandshaked-port rule — so no ACK is ever produced and nothing else would
- * ever prompt another HELLO. The link stays dead until the process restarts.
+ * it confirmed. A server restart clears the epoch that bound packets need, and
+ * a NAT/CGNAT rebind moves the client to a source port where the server does not
+ * answer. In both cases no ACK arrives, and without this the next HELLO would
+ * come only with the refresh below.
  *
  * Sized well above the ACK cadence and the recovery-burst window so a merely
  * quiet link is never mistaken for a lost session.
@@ -243,10 +234,9 @@ export const HELLO_REPEAT_MS = 30000;
  * that restarts in under that threshold while client traffic keeps flowing
  * re-mints the session from the first DATA packet — with no client identity
  * and epoch 0 — and resumes ACKing immediately, so the idle trigger never
- * fires. Telemetry then stays unattributed and anti-replay stays disarmed for
- * the remaining life of the connection. A periodic HELLO (idempotent
- * server-side) bounds that window to this cadence at the cost of one small
- * packet.
+ * fires. Telemetry then stays unattributed for the remaining life of the
+ * connection. A periodic HELLO (idempotent server-side) bounds that window to
+ * this cadence at the cost of one small packet.
  */
 export const HELLO_REFRESH_INTERVAL_MS = 300000;
 
@@ -350,11 +340,6 @@ export const FLEET_PATH_FILTER_MAX_PATTERNS = 32;
 export const FLEET_PATH_PATTERN_MAX_LENGTH = 128;
 /** Maximum missing sequences in one FLEET_NAK. */
 export const FLEET_MAX_NAK_SEQUENCES = 64;
-/**
- * A client takes a FLEET_DATA so far ahead of the one it expects for a new start, and
- * asks for nothing before it (SequenceTracker: more than 1024).
- */
-export const FLEET_STREAM_SKIP = 1025;
 /** Default and bounds for the per-session fleet byte rate. */
 export const FLEET_DEFAULT_MAX_BYTES_PER_SEC = 8192;
 export const FLEET_MIN_MAX_BYTES_PER_SEC = 256;

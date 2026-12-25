@@ -14,25 +14,30 @@ import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
 import { keyOptions, reportReceiveError } from "./receive-errors";
 import { helloOrder } from "./fleet-replay";
 import { identifySender } from "./senders";
-import { releaseSlotAt } from "./telemetry";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { PacketFlags, PacketType, ParsedPacket } from "../../../codec/packet-codec";
 import {
   noteHeard,
-  sendAck,
   sendUDP,
   sendMetaRequest,
+  sendFullStatusRequest,
   sessionOf,
   udpPacketRateLimited
 } from "./sessions";
 import { handleMetadataPacket } from "./metadata";
-import { handleDataPacket, requestWantedStatus } from "./data-handler";
+import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { ensureFleetMetrics } from "../../fleet/common";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
-import { isSamePlace, peerKeyOf, preAuthRateLimited, runsAt, verifyHbProbe } from "./context";
-import { placeWindow, resetDedupBaseline, resetMetadataOrder } from "./hello-resync";
+import { peerKeyOf, preAuthRateLimited, runsAt, verifyHbProbe } from "./context";
+import {
+  placeWindow,
+  resetDedupBaseline,
+  resetMetadataOrder,
+  restartFarWindow
+} from "./hello-resync";
 import { likelyRuns, runOfHello } from "./runs";
+import { releaseSlotAt } from "./telemetry";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -198,9 +203,10 @@ function applyHello(
   if (!ctx.epochBoundAuth) resetMetadataOrder(session);
   if (info.resync === true) {
     resetDedupBaseline(session);
+    // The client resends what is unacknowledged, from before this sequence.
+    restartFarWindow(session, helloSequence);
     ctx.app.debug(`v2 resync HELLO from ${session.key}; dedup state reset`);
   } else {
-    // After a `resync` the client resends what is unacknowledged, from before this sequence.
     placeWindow(session, run, helloSequence);
   }
   checkPathDictionary(ctx, session, info);
@@ -208,24 +214,33 @@ function applyHello(
 
 /**
  * Prime the one-per-session control requests off the back of a HELLO: demand a
- * fresh metadata snapshot, and a full values snapshot if that is wanted.
+ * fresh metadata snapshot, and (when enabled) a full values snapshot.
  */
 function primeSessionRequests(ctx: ServerContext, session: ClientSession, secretKey: string): void {
+  const { app, state } = ctx;
   // HELLO is the earliest reliable indication of a live peer, so use it to
   // demand a fresh metadata snapshot. Capped at one per session.
   if (!session.metaRequested) {
     session.metaRequested = true;
     sendMetaRequest(ctx, session, secretKey).catch((err: unknown) => {
-      session.metaRequested = false;
-      ctx.app.debug(
+      app.debug(
         `[v2-server] META_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
       );
     });
   }
-  requestWantedStatus(ctx, session, secretKey);
+  // If the operator enabled full-status-on-restart, also request a values
+  // snapshot. Capped at one per session.
+  if (!session.statusRequested && state.options?.requestFullStatusOnRestart) {
+    session.statusRequested = true;
+    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+      app.debug(
+        `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
+  }
 }
 
-/** Handle a HELLO (0x04) packet: bind identity and prime meta/status requests. */
+/** Handle a HELLO (0x05) packet: bind identity and prime meta/status requests. */
 function handleHelloPacket(
   ctx: ServerContext,
   parsed: ParsedPacket,
@@ -267,10 +282,6 @@ function handleHelloPacket(
   releaseSlotAt(ctx, rinfo);
   primeSessionRequests(ctx, session, secretKey);
   handleFleetHello(ctx, session, info);
-  if (!isSamePlace(session, rinfo)) {
-    // The client repeats its HELLO until it gets an answer where it is now.
-    void sendAck(ctx, session, rinfo);
-  }
 }
 
 /**
@@ -335,10 +346,10 @@ async function dispatchByType(
       }
       return;
     case PacketType.FLEET_ACK:
-      handleFleetAck(ctx, parsed, rinfo, verified);
+      handleFleetAck(ctx, parsed, rinfo);
       return;
     case PacketType.FLEET_NAK:
-      await handleFleetNak(ctx, parsed, rinfo, verified);
+      await handleFleetNak(ctx, parsed, rinfo);
       return;
     case PacketType.DATA:
       handleDataPacket(ctx, packet, parsed, secretKey, rinfo, verified);
@@ -350,7 +361,7 @@ async function dispatchByType(
 
 /**
  * Receive and process a v2 packet.
- * Pipeline: PacketParse → SequenceTrack → Decrypt → Decompress → Parse → handleMessage
+ * Pipeline: PacketParse → Decrypt → SequenceTrack → Decompress → Parse → handleMessage
  */
 export async function receivePacket(
   ctx: ServerContext,

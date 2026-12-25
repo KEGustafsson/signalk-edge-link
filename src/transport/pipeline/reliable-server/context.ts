@@ -66,8 +66,8 @@ export interface ClientSession {
   hasReceivedData: boolean;
   lastPacketTime: number;
   /**
-   * performance.now() of the last packet that shows its sender is there: a HELLO,
-   * a heartbeat, a FLEET_ACK or FLEET_NAK, or new DATA. Null before the first one.
+   * performance.now() of the last packet that shows its sender is there: a
+   * HELLO, a heartbeat or new data. Null before the first one.
    */
   heardAt: number | null;
   /** Who sends here, for the dashboard. Null until a HELLO says so. */
@@ -148,8 +148,6 @@ export interface ClientRun extends Place {
   readonly key: string;
   /** Another run can have the key once this one is forgotten, but not the number. */
   readonly id: number;
-  /** Without a HELLO, it gets no answer before this performance.now() ({@link mayAnswer}). */
-  readonly answerAt: number;
   /** The connection epoch in its HELLO; 0 before that, or if it has none. */
   epoch: number;
   /** The DATA that arrived, from whichever address. */
@@ -158,6 +156,8 @@ export interface ClientRun extends Place {
   next: number | null;
   /** How many of the packets before that one it can send once more. */
   resent: number;
+  /** Where its last new DATA or newer HELLO came from. Its address is that of the HELLO. */
+  from: Place;
   /**
    * Order (epoch, then timestamp) of its newest HELLO. One that is not newer is a copy
    * or late, and does nothing.
@@ -167,21 +167,8 @@ export interface ClientRun extends Place {
   identity?: Pick<ClientSession, "clientId" | "sourceClientInstanceId" | "sender">;
   /** The performance.now() of its last new DATA or newer HELLO. No two runs have the same. */
   heard: number;
-  /** The same of the last one from the address that the server sends to. */
-  heardHere: number;
   /** The vessel that the fleet has accepted its client for. */
   vessel?: string;
-  /** All values of its client are wanted, but it could not be asked yet. */
-  statusWanted?: boolean;
-  /** Where its last new DATA or newer HELLO came from. */
-  from?: Place;
-  /**
-   * Another address that its packets come from lately, the performance.now() and the
-   * sequence of the first, and its fleet stream with the next sequence then.
-   */
-  visit?: Place & { since: number; sequence: number; stream?: number; nextSeq?: number };
-  /** Its client is not asked before this performance.now() whether it has left (runs.ts). */
-  askAt?: number;
 }
 
 /**
@@ -244,6 +231,11 @@ export interface ServerContext {
   preAuthByIp: Map<string, { count: number; windowStart: number }>;
   /** The runs of the clients that the server knows, by {@link ClientRun.key}. Outlive sessions. */
   runs: Map<string, ClientRun>;
+  /**
+   * The IP addresses that clients have said hello from, and each address and port that the
+   * server has answered at ({@link isOpen}). The latest are last.
+   */
+  knownPlaces: Set<string>;
   /** The packets that arrived last, to recognise a copy. */
   recent: { metadata: RecentPackets; data: RecentPackets };
   /** Vessels whose session was removed, by context (see senders.ts). Some may be back by now. */
@@ -278,38 +270,33 @@ export function peerKeyOf({ address, port }: Place): string {
 export const isSamePlace = (a: Place, b: Place): boolean =>
   a.port === b.port && a.address === b.address;
 
-/** When new DATA or a newer HELLO of a run came from `place` last: 0 if only copies did. */
-function heardAt(run: ClientRun, place: Place): number | undefined {
-  const { from = run, visit = run } = run;
-  if (isSamePlace(from, place)) return run.heard;
-  if (isSamePlace(run, place)) return run.heardHere;
-  return isSamePlace(visit, place) ? 0 : undefined;
-}
+/**
+ * Whether the server takes packets of unknown clients from a place, and answers there: if
+ * nobody at that IP address has said hello, or if the server has answered there before. Else
+ * a client has to say hello first, for example one that has restarted with another port.
+ */
+export const isOpen = ({ knownPlaces }: ServerContext, place: Place): boolean =>
+  knownPlaces.has(peerKeyOf(place)) || !knownPlaces.has(place.address);
 
-/** The runs whose packets come from an address, the one heard there last first. */
-export function runsAt({ runs }: ServerContext, place: Place): ClientRun[] {
-  const found: { run: ClientRun; at: number }[] = [];
-  // For every packet, and there can be 256 of them.
-  for (const run of runs.values()) {
-    const at = heardAt(run, place);
-    if (at !== undefined) found.push({ run, at });
-  }
-  return found.sort((a, b) => b.at - a.at).map(({ run }) => run);
-}
+/** Whether a client was heard elsewhere since its HELLO, so it can have another address. */
+const isAway = (run: ClientRun): boolean => !isSamePlace(run.from, run);
 
-/** The run heard last at an address, unless only copies of its packets came from there. */
-export function runHeardAt(ctx: ServerContext, place: Place): ClientRun | undefined {
-  const [run] = runsAt(ctx, place);
-  return run && heardAt(run, place) ? run : undefined;
-}
+/** Of two runs at an address, the one heard later there first, and one that is away last. */
+const byPresence = (a: ClientRun, b: ClientRun): number =>
+  Number(isAway(a)) - Number(isAway(b)) || b.heard - a.heard;
+
+export const runsAt = ({ runs }: ServerContext, place: Place): ClientRun[] =>
+  [...runs.values()].filter((run) => isSamePlace(run, place)).sort(byPresence);
 
 /**
- * Whether a session's run is the one heard last at its address. An earlier one there is of
- * a client that restarted or left, or of the client that is there if somebody has just
- * sent a recorded packet from its address.
+ * Whether a session's run is the one heard last at its address, or was heard elsewhere since.
+ * An earlier one there is of a client that restarted or left, or of the client that is there
+ * if somebody has just sent a recorded packet from its address.
  */
-export const isCurrent = (ctx: ServerContext, session: ClientSession): boolean =>
-  (runsAt(ctx, session)[0]?.key ?? session.key) === session.key;
+export function isCurrent(ctx: ServerContext, session: ClientSession): boolean {
+  const run = ctx.runs.get(session.key);
+  return !run || isAway(run) || runsAt(ctx, run)[0] === run;
+}
 
 export const currentSessions = (ctx: ServerContext): ClientSession[] =>
   [...ctx.clientSessions.values()].filter((session) => isCurrent(ctx, session));
@@ -325,67 +312,44 @@ function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
 }
 
 /**
- * Whether another client is at a place by now: it was heard there after the run, and said
- * hello later as well. Recorded packets are of runs that did so before.
- */
-export function isTaken({ runs }: ServerContext, run: ClientRun, place: Place): boolean {
-  const last = heardAt(run, place) ?? 0;
-  for (const other of runs.values()) {
-    if ((heardAt(other, place) ?? 0) > last && saidHelloLater(other, run)) return true;
-  }
-  return false;
-}
-
-/**
- * Whether another client has the address of a session by now. But the client of the session
- * is not gone if it is just moving to another address.
+ * Whether another client has the address of a session by now: it was heard there after that,
+ * and said hello later as well. A recorded HELLO that is older than the last one of the
+ * session's client does not count.
  */
 export function isReplaced(ctx: ServerContext, session: ClientSession): boolean {
   const run = ctx.runs.get(session.key);
-  return !!run && !run.visit && isTaken(ctx, run, session);
+  if (!run) return false;
+  return [...ctx.runs.values()].some(
+    (other) => isSamePlace(other, run) && byPresence(other, run) < 0 && saidHelloLater(other, run)
+  );
 }
 
+/** Whether a client that has said hello from a place has been heard there since a time. */
+const isTaken = (ctx: ServerContext, place: Place, since: number): boolean =>
+  runsAt(ctx, place).some((run) => run.lastHello && !isAway(run) && run.heard > since);
+
 /**
- * Whether the server answers the client of a session. A client repeats its HELLO only until
- * it gets an answer, of whichever kind. So one whose HELLO can have got lost gets none yet.
+ * Where to answer a client: at its address and, if the server answers there ({@link isOpen}),
+ * where it was heard last, unless another one is there by now.
  */
-export function mayAnswer({ runs }: ServerContext, { key }: Pick<ClientRun, "key">): boolean {
-  const run = runs.get(key);
-  return !run || !!run.lastHello || performance.now() >= run.answerAt;
+export function placesOf(ctx: ServerContext, session: ClientSession): Place[] {
+  const { from, heard } = ctx.runs.get(session.key) ?? { from: session, heard: 0 };
+  const isAlsoThere =
+    !isSamePlace(from, session) && isOpen(ctx, from) && !isTaken(ctx, from, heard);
+  return [...(isReplaced(ctx, session) ? [] : [session]), ...(isAlsoThere ? [from] : [])];
 }
 
 /**
  * Whether a run goes on for the one that owns a vessel, because the client has restarted: the
- * fleet has accepted it for the vessel, or its packet comes from where the last new one of the
- * owner came from. Not if it says that it is on another vessel, or its HELLO is the older one.
+ * fleet has accepted it for the vessel, or it is at the address of the owner. Not if it says
+ * that it is on another vessel, or its HELLO is the older one.
  */
-export function goesOnFor(
-  owner: ClientRun,
-  run: ClientRun,
-  context: string,
-  from: Place = run.from ?? run
-): boolean {
+export function goesOnFor(owner: ClientRun, run: ClientRun, context: string): boolean {
   const { identity, lastHello } = run;
   const vessel = identity?.sender?.vessel?.context ?? run.vessel;
   if (vessel && vessel !== context) return false;
   if (lastHello && owner.lastHello && !helloNewer(lastHello, owner.lastHello)) return false;
-  return run.vessel === context || isSamePlace(from, owner.from ?? owner);
-}
-
-/**
- * Whether an ACK of a session can go to `place`. Another client that is there by now would
- * take it for the answer to its own packets, and not send again what did not arrive. But
- * from the client's own address, somebody can have sent a recorded packet of another one.
- *
- * The server may not have heard the other one there yet. It can only mistake the ACK if it
- * has the same sequences. With an epoch they start at random, and without one at 0.
- */
-export function canAckTo(ctx: ServerContext, session: ClientSession, place: Place): boolean {
-  const run = ctx.runs.get(session.key);
-  if (!run) return true;
-  const [there = run] = runsAt(ctx, place);
-  if (there === run) return run.epoch > 0 || isSamePlace(session, place);
-  return isSamePlace(run.from ?? run, place) && !saidHelloLater(there, run);
+  return run.vessel === context || isSamePlace(run, owner);
 }
 
 /**
@@ -493,6 +457,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     clientSessions: new Map<string, ClientSession>(),
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
     runs: new Map<string, ClientRun>(),
+    knownPlaces: new Set<string>(),
     recent: { metadata: new RecentPackets(), data: new RecentPackets() },
     departedVessels: new Map(),
     sourceRefs: createSourceRefCache(),

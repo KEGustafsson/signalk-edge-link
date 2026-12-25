@@ -198,9 +198,8 @@ export async function sendHello(
   }
 
   // HELLO is unacknowledged at the packet level, so a single lost datagram
-  // would otherwise leave the server with no epoch for this peer for the life
-  // of the session — anti-replay stays disarmed and telemetry is dropped as
-  // unidentified. Keep retrying until a control packet proves otherwise.
+  // would otherwise leave this peer unidentified for the life of the session,
+  // and its telemetry dropped. Keep retrying until a control packet proves otherwise.
   scheduleHelloRetry(ctx, udpAddress, udpPort);
 }
 
@@ -233,10 +232,9 @@ export function confirmHelloAcknowledged(ctx: ClientContext): void {
  *
  * `confirmHelloAcknowledged` latches, which is right for the initial handshake
  * but leaves no way back if the *peer* loses the session afterwards — a server
- * restart drops its epoch and replay-guard state, and a NAT rebind moves us to
- * a source port it never handshaked. Either way the server refuses every DATA
- * packet and therefore never sends the ACK that would tell us something is
- * wrong, so silence is the only signal available.
+ * restart drops the epoch that bound packets need, and a NAT rebind moves us to
+ * a source port where it does not answer. Either way no ACK tells us that
+ * something is wrong, so silence is the only signal available.
  *
  * Called from the metrics tick. Sending a redundant HELLO is cheap and
  * idempotent server-side; staying silent is not recoverable.
@@ -347,12 +345,12 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
 
 /**
  * Re-send HELLO on a fixed cadence so a server that lost its session state
- * without going silent regains this client's identity and anti-replay epoch.
+ * without going silent regains this client's identity.
  * `maybeRehandshake` only covers the silent case: a server restarted faster
  * than the ACK-idle threshold (or a session idle-expired and re-minted by
  * DATA) resumes ACKing immediately, so the idle triggers never fire and the
- * re-minted session keeps no client identity and epoch 0 — telemetry
- * unattributed, anti-replay disarmed — for the life of the connection.
+ * re-minted session keeps no client identity — telemetry unattributed — for the
+ * life of the connection.
  */
 export function maybeRefreshHello(ctx: ClientContext, udpAddress: string, udpPort: number): void {
   const { state, mut } = ctx;

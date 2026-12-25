@@ -16,8 +16,7 @@ interface SequenceTrackerConfig {
   nakTimeout?: number;
   maxGapTracking?: number;
   behindResyncThreshold?: number;
-  /** Asks for them. False if that is not possible yet: then the round does not count. */
-  onLossDetected?: (sequences: number[]) => boolean | void;
+  onLossDetected?: (sequences: number[]) => void;
   /** NAK rounds per missing sequence before it is declared permanently lost. */
   maxNakRounds?: number;
   /** Called when a sequence is given up on and the window advances past it. */
@@ -78,7 +77,7 @@ export class SequenceTracker {
   maxGapTracking: number;
   behindResyncThreshold: number;
   nakTimers: Map<number, ReturnType<typeof setTimeout>>;
-  onLossDetected: (sequences: number[]) => boolean | void;
+  onLossDetected: (sequences: number[]) => void;
   /**
    * Maximum NAK rounds per missing sequence before it is declared permanently
    * lost and the window advances past it. Without this bound, a sequence the
@@ -614,8 +613,8 @@ export class SequenceTracker {
       }
     }
     this._pendingNAKs.clear();
-    if (batch.length > 0 && this.onLossDetected(batch) === false) {
-      batch.forEach((seq) => this._nakAttempts.delete(seq));
+    if (batch.length > 0) {
+      this.onLossDetected(batch);
     }
   }
 

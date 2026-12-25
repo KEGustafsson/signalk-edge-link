@@ -6,11 +6,8 @@
  * behind a gap (I7), and a client does not learn its own uplink back (F11).
  */
 
-const {
-  createServerContext,
-  isReplaced
-} = require("../../lib/transport/pipeline/reliable-server/context");
-const { unnamedRunAt } = require("../../lib/transport/pipeline/reliable-server/runs");
+const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
+const { runOfData } = require("../../lib/transport/pipeline/reliable-server/runs");
 const fleet = require("../../lib/transport/pipeline/reliable-server/fleet");
 const {
   fleetTick,
@@ -29,7 +26,7 @@ const {
 } = require("../../lib/transport/pipeline/reliable-client/fleet-dispatch");
 const { LearnedContexts } = require("../../lib/transport/pipeline/reliable-client/fleet-learned");
 const { processDelta } = require("../../lib/app/connection/process-delta");
-const { PacketBuilder, PacketType } = require("../../lib/packet");
+const { PacketBuilder } = require("../../lib/packet");
 const createMetrics = require("../../lib/metrics");
 const { FLEET_RETRANSMIT_QUEUE_SIZE } = require("../../lib/constants");
 
@@ -81,7 +78,8 @@ function addMember(ctx, port, self) {
     fleet: fleet.createSessionState(ctx, { self, nonce: "00" })
   };
   ctx.clientSessions.set(key, session);
-  unnamedRunAt(ctx, session);
+  // The run of the client that sends from there, with the same key.
+  runOfData(ctx, session, 1);
   ctx.fleet.members.set(self, key);
   return session;
 }
@@ -115,37 +113,15 @@ describe("F10: lost fleet values are resent", () => {
     expect(session.fleet.fanOutDue).toBe(false);
   });
 
-  test.each([
-    ["", false],
-    [", also if another client is at the address, since they can be moving", true]
-  ])("restarting fleet after a stop owes kept sessions a snapshot%s", (_, isTaken) => {
+  test("restarting fleet after a stop owes kept sessions a snapshot", () => {
     const ctx = makeCtx();
     const session = addMember(ctx, 1000, MEMBER);
-    if (isTaken) {
-      ctx.runs.get(session.key).lastHello = { epoch: 1, ts: 1000 };
-      const other = unnamedRunAt(ctx, session);
-      Object.assign(other, { lastHello: { epoch: 2, ts: 2000 }, heard: 1 });
-    }
-    expect(isReplaced(ctx, session)).toBe(isTaken);
     startFleet(ctx);
     stopFleet(ctx);
     session.fleet.snapshotDue = false;
     startFleet(ctx);
     expect(session.fleet.snapshotDue).toBe(true);
     stopFleet(ctx);
-  });
-
-  test("the others get a member's values though it has not confirmed its new address", async () => {
-    const ctx = makeCtx();
-    mockWalk([sogDelta(MEMBER, 5)]);
-    const session = addMember(ctx, 1000, MEMBER);
-    addMember(ctx, 2000, OTHER);
-    // It has restarted within 10 s of its last snapshot, and then moved.
-    Object.assign(session.fleet, { snapshotDue: true, fanOutDue: true, confirmFrom: 5 });
-    await fleetTick(ctx);
-    const isValue = ({ pkt }) => pkt[3] === PacketType.FLEET_DATA;
-    expect(ctx.sent.filter(isValue).map(({ port }) => port)).toEqual([1000, 2000]);
-    expect(session.fleet.fanOutDue).toBe(false);
   });
 
   test("a snapshot cached before a stop is not reused after a restart", () => {

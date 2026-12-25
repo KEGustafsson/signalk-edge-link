@@ -38,7 +38,7 @@ import {
   type ResolvedFleetConfig
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
-import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
+import type { ServerContext, ClientRun, ClientSession } from "./context";
 import { bindBuilderEpochForPeer, goesOnFor, isReplaced } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
@@ -107,26 +107,13 @@ export interface FleetSessionState {
   lastHello: HelloOrder;
   /**
    * A FLEET_ACK or FLEET_NAK naming this stream has arrived, so the client
-   * receives at its source address. After a change of address, it has to report a
-   * packet that was sent there. Until then the stream has at most one
+   * receives at its source address. Until then the stream has at most one
    * FLEET_DATA in flight and starts a new one at most once per keepalive
    * interval (§15.1), so a HELLO replayed with a spoofed source cannot make
    * the server stream fleet data to that address.
    */
   confirmed: boolean;
-  /**
-   * The first sequence whose arrival confirms it, after the client's address has
-   * changed: somebody can send a copy of an older FLEET_ACK from there.
-   */
-  confirmFrom: number | null;
-  /**
-   * The first new FLEET_DATA that was sent since the client reported one, and when that was
-   * (performance.now()). If it reports none from there on, it is elsewhere by now (runs.ts).
-   */
-  awaiting?: { sequence: number; since: number };
-  /** The address that the client has left, if it had confirmed it. */
-  confirmedAt?: Place;
-  /** When the last new FLEET_DATA went out while unconfirmed (0: the next one need not wait). */
+  /** When the last new FLEET_DATA went out while unconfirmed (0 = none yet). */
   unconfirmedSentAt: number;
   /** Highest sequence counted as lost on this stream, by NAK or timeout. */
   highestLost: number | null;
@@ -453,7 +440,6 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     lastRateIncreaseAt: Date.now(),
     lastHello: { epoch: 0, ts: 0 },
     confirmed: false,
-    confirmFrom: null,
     unconfirmedSentAt: 0,
     highestLost: null
   };
@@ -521,8 +507,7 @@ export function queueJoinSnapshots(
     ensureFleetMetrics(ctx.metrics).snapshotsSent++;
     return;
   }
-  // Also to one whose address another client has by now: it can be moving.
-  for (const other of ctx.clientSessions.values()) {
+  for (const other of acceptedSessions(ctx)) {
     if (other === session) {
       continue;
     }
@@ -535,22 +520,17 @@ export function queueJoinSnapshots(
   ensureFleetMetrics(ctx.metrics).snapshotsSent++;
 }
 
-/**
- * §15.7 origin authority: true when an uplink delta must be dropped.
- *
- * @param from - where the packet came from, unless it was new DATA: its run knows that
- */
+/** §15.7 origin authority: true when an uplink delta must be dropped. */
 export function fleetOriginRejected(
   { fleet, runs, metrics }: ServerContext,
   { context }: Delta,
-  sender: Pick<ClientRun, "key"> | null,
-  from?: Place
+  sender: Pick<ClientRun, "key"> | null
 ): boolean {
   if (!fleet || !sender || typeof context !== "string") return false;
   // The run, because the session of the owner can just have made room for the sender's.
   const owner = runs.get(fleet.members.get(context) ?? "");
   const run = runs.get(sender.key);
-  if (!owner || !run || run === owner || goesOnFor(owner, run, context, from)) return false;
+  if (!owner || !run || run === owner || goesOnFor(owner, run, context)) return false;
   ensureFleetMetrics(metrics).originDrops++;
   return true;
 }

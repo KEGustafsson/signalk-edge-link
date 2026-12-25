@@ -298,6 +298,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
 
   test("server drops a stale META envelope arriving after a newer one", async () => {
     const { wire, client, server, serverApp, serverMetrics } = makeWiredPair();
+    await client.sendHello("127.0.0.1", 9100);
     await client.sendMetadata(
       [{ context: "vessels.self", path: "a", meta: { units: "m" } }],
       "snapshot",
@@ -313,7 +314,8 @@ describe("v2 metadata end-to-end (client → server)", () => {
       9100
     );
     // Deliver newer (#1) before older (#0).
-    await deliverWire(server, [wire[1], wire[0]]);
+    const [hello, older, newer] = wire;
+    await deliverWire(server, [hello, newer, older]);
     expect(serverApp.handleMessage).toHaveBeenCalledTimes(1);
     expect(serverMetrics.metrics.duplicatePackets).toBeGreaterThan(0);
   });

@@ -11,9 +11,9 @@
 
 import { ParsedPacket } from "../../../codec/packet-codec";
 import { sendAck } from "./sessions";
-import { canAckTo, peerKeyOf, runsAt } from "./context";
+import { peerKeyOf, runsAt } from "./context";
 import type { ServerContext, ClientRun, Place } from "./context";
-import { labelOf, noteCopyFrom, noteData, noteHeardFrom, runOfData } from "./runs";
+import { labelOf, noteData, runOfData } from "./runs";
 
 /**
  * The run that a copy is of. Its content tells, if nobody has changed its sequence. Without
@@ -32,8 +32,8 @@ function runOfCopy(
   return verified ?? runsAt(ctx, place).find(({ received }) => received.has(sequence));
 }
 
-/** Refuse DATA that has arrived before. */
-function refuseCopy(
+/** Refuse DATA that has arrived before, or whose client has to say hello first. */
+function refuse(
   ctx: ServerContext,
   parsed: ParsedPacket,
   place: Place,
@@ -50,9 +50,8 @@ function refuseCopy(
   if (session?.sequenceTracker.receivedSeqs.has(sequence)) {
     app.debug(`v2 duplicate DATA rejected: seq=${sequence}`);
     metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
-    noteCopyFrom(ctx, run!, place, sequence);
-    // The client stops sending it again. It can be at a new address by now.
-    if (canAckTo(ctx, session, place)) void sendAck(ctx, session, place);
+    // The client stops sending it again.
+    void sendAck(ctx, session);
     return;
   }
   app.debug(`v2 replayed DATA rejected from ${peerKeyOf(place)}: seq=${sequence}`);
@@ -66,11 +65,11 @@ function refuseCopy(
  * is gone. The last packets are remembered as such, and those of a run by their
  * sequences.
  *
- * It refuses what has arrived, and nothing because of what somebody else sent: a
- * window that follows the newest sequence could be led away from the client.
+ * Of a client that it knows, it refuses only what has arrived, or may have. A window
+ * that follows the newest sequence could be led away from the client.
  *
  * @param verified - the run whose epoch the tag of the packet is bound to
- * @returns the run, or null when the packet was a replay and must be dropped.
+ * @returns the run, or null when the packet is refused.
  */
 export function admitData(
   ctx: ServerContext,
@@ -85,11 +84,10 @@ export function admitData(
     ctx.recent.data.has(payload) || received?.has(sequence) || received?.isOld(sequence);
   const run = isCopy ? null : (verified ?? runOfData(ctx, place, sequence));
   if (!run) {
-    refuseCopy(ctx, parsed, place, verified);
+    refuse(ctx, parsed, place, verified);
     return null;
   }
-  noteData(run, sequence);
+  noteData(ctx, run, sequence, place);
   ctx.recent.data.add(payload, labelOf(run, sequence));
-  noteHeardFrom(ctx, run, place, sequence);
   return run;
 }

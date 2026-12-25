@@ -205,8 +205,8 @@ describe("ReceivedSequences", () => {
     received.begin(10, Infinity, 1024);
     const before = 2 ** 32 - 2000;
     expect(received.isOld(before)).toBe(true);
-    received.takeOver({ ranges: [{ first: 10, last: 19 }] });
-    received.takeOver({ ranges: [{ first: 30, last: 2 ** 31 + 100 }] });
+    received.takeOver({ part: () => [{ first: 10, last: 19 }] });
+    received.takeOver({ part: () => [{ first: 30, last: 2 ** 31 + 100 }] });
     // Of 2 ** 31 + 81, so 81 are too many.
     expect(arrived(received, [10, 19, 30, 100, 101])).toEqual([101]);
     received.add(2 ** 31 + 101);
@@ -232,22 +232,14 @@ describe("ReceivedSequences", () => {
       expect(arrived(received, [55, 1000, 100_001, 100_004, LAST - 1])).toEqual([100_001, 100_004]);
     });
 
-    test("says that some seem to have arrived, also after a part of it was taken out", () => {
-      expect(received.hasClosedGaps).toBe(true);
-      const run = new ReceivedSequences();
-      expect(run.hasClosedGaps).toBe(false);
-      run.takeOver(received);
-      expect(run.hasClosedGaps).toBe(true);
-      const rest = run.keep(0, 100_000);
-      expect([run.hasClosedGaps, rest.hasClosedGaps]).toEqual([false, true]);
-    });
-
-    test("and tells that of the rest of it if a part from the middle makes one more", () => {
-      const run = new ReceivedSequences();
-      add(run, [...range(0, 16_383).map((i) => i * 10), ...range(1_000_000, 100)]);
-      expect(run.hasClosedGaps).toBe(false);
-      const rest = run.keep(1_000_050, 1);
-      expect([run.hasClosedGaps, rest.hasClosedGaps]).toEqual([false, true]);
+    test("says that some seem to have arrived, until it forgets what is from there on", () => {
+      expect([received, new ReceivedSequences()].map((r) => r.hasClosedGaps)).toEqual([
+        true,
+        false
+      ]);
+      received.forgetFrom(100_000);
+      expect(received.hasClosedGaps).toBe(false);
+      expect(arrived(received, [50, 55, 60, 100_000, 100_001, LAST])).toEqual([50, 60]);
     });
   });
 
@@ -260,18 +252,18 @@ describe("ReceivedSequences", () => {
       add(received, all);
 
       const other = new ReceivedSequences();
-      other.takeOverPart((from + 15) >>> 0, 20, received);
-      expect(arrived(other, all)).toEqual(at([15, 16, 17, 18, 19, 30, 31, 32, 33, 34]));
+      const part = at([...range(15, 5), ...range(30, 5)]);
+      expect(received.arrivedOf((from + 15) >>> 0, 20)).toEqual(part);
+      expect(other.takeOver(received, (from + 15) >>> 0, 20)).toBe(true);
+      expect(arrived(other, all)).toEqual(part);
       expect(arrived(received, all)).toEqual(all);
+      // There is nothing new in these.
+      expect(other.takeOver(received, (from + 14) >>> 0, 0)).toBe(false);
+      expect(other.takeOver(received, (from + 16) >>> 0, 19)).toBe(false);
+      expect(other.takeOver(received, (from + 50) >>> 0, 9)).toBe(false);
 
-      const rest = received.keep((from + 12) >>> 0, 3);
-      expect(arrived(received, all)).toEqual(at([12, 13, 14]));
-      expect(arrived(rest, all)).toEqual(at([10, 11, ...range(15, 5), ...range(30, 10)]));
-      expect([received.isEmpty(), received.keep((from + 50) >>> 0, 9).isEmpty()]).toEqual([
-        false,
-        false
-      ]);
-      expect(received.isEmpty()).toBe(true);
+      received.forgetFrom((from + 32) >>> 0);
+      expect(arrived(received, all)).toEqual(at([...range(10, 10), 30, 31]));
     });
   });
 });

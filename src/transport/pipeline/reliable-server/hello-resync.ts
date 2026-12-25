@@ -6,15 +6,16 @@
  * After a bonding failover or failback the client re-handshakes on the new link with
  * `resync: true` (protocol-v3-spec §HELLO). It resends what the old link left
  * unacknowledged, and drops its value-dedup baseline. Its session goes on with the
- * sequences as they are, since what arrived over the old link is known, but a sentinel
- * must not expand to a value from before.
+ * sequences as they are, since what arrived over the old link is known. Only if more got
+ * lost than the window holds, that starts anew. But a sentinel must not expand to a value
+ * from before.
  *
  * @module transport/pipeline/reliable-server/hello-resync
  */
 
+import { REPLAY_WINDOW_SIZE } from "../../../foundation/constants";
 import { serialAhead, serialDistance } from "../../../foundation/serial";
-import type { ClientRun, ClientSession, ServerContext } from "./context";
-import { removeSession } from "./sessions";
+import type { ClientRun, ClientSession } from "./context";
 
 /**
  * Drop the value-dedup cache of a session. The one-per-session full-status requests are
@@ -28,6 +29,23 @@ export function resetDedupBaseline(session: ClientSession): void {
 }
 
 /**
+ * Let the window start anew if a HELLO with `resync` is further from it than it reaches.
+ *
+ * Else the first of the packets that the client sends again could still fit into it, and
+ * the others would move it past those that are missing.
+ */
+export function restartFarWindow(session: ClientSession, sequence: number): void {
+  const { sequenceTracker } = session;
+  const { expectedSeq } = sequenceTracker;
+  if (expectedSeq === null) return;
+  const ahead = serialDistance(expectedSeq, sequence);
+  if (Math.min(ahead, serialDistance(sequence, expectedSeq)) <= REPLAY_WINDOW_SIZE) return;
+  sequenceTracker.reset();
+  // As whenever the window jumps.
+  session.lossBaseSeq = null;
+}
+
+/**
  * Take the next METADATA whatever its number. The envelopes are numbered from 0 in every
  * run, so a recorded one of a longer run makes all that this one sends look stale.
  */
@@ -36,30 +54,6 @@ export function resetMetadataOrder(session: ClientSession): void {
   session.metaChunkWindow.clear();
   session.lastSourceEnvSeq = null;
   session.sourceChunkWindow.clear();
-}
-
-/**
- * Go on with one session if a HELLO tells that a client's packets came from its new address
- * in a run without a name. What arrived there is not missing. The client has to send its
- * values again: nothing tells which of its last ones came to which session.
- */
-export function joinSessions(ctx: ServerContext, run: ClientRun, unnamed: ClientRun): void {
-  const session = ctx.clientSessions.get(run.key);
-  const next = session?.sequenceTracker.expectedSeq ?? null;
-  if (unnamed.statusWanted) run.statusWanted = true;
-  const arrived = ctx.clientSessions.get(unnamed.key)?.sequenceTracker.arrived() ?? [];
-  // The others are from before.
-  const later = next === null ? [] : arrived.filter((seq) => !serialAhead(next, seq));
-  if (session && later.length > 0) {
-    // In their order, as if they came now: what is missing between them is asked for.
-    later.sort((a, b) => serialDistance(next!, a) - serialDistance(next!, b));
-    const results = later.map((seq) => session.sequenceTracker.processSequence(seq));
-    // More than the window remembers. Those that it has forgotten did not get lost.
-    if (results.some(({ resynced }) => resynced)) session.lossBaseSeq = null;
-    session.hasReceivedData = true;
-    resetDedupBaseline(session);
-  }
-  removeSession(ctx, unnamed.key);
 }
 
 /**
@@ -84,6 +78,6 @@ export function placeWindow(
     session.lossBaseSeq = null;
   }
   if (isPast || (expectedSeq === null && !hasReceivedData)) {
-    sequenceTracker.goOnAt(sequence);
+    sequenceTracker.goOnAt(sequence, received.arrivedOf(sequence, REPLAY_WINDOW_SIZE));
   }
 }

@@ -3,7 +3,7 @@
 /**
  * Signal K Edge Link - Reliable Server Pipeline: DATA packet handling
  *
- * Decrypt → decompress → sequence-track → decode → dispatch for DATA (0x05)
+ * Decrypt → sequence-track → decompress → decode → dispatch for DATA (0x01)
  * packets, including per-session rate limiting, duplicate-ACK reflection, and
  * packet-loss window accounting.
  *
@@ -24,7 +24,6 @@ import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../../codec/
 import { ParsedPacket } from "../../../codec/packet-codec";
 import {
   recordDataReceipt,
-  sendAck,
   sendFullStatusRequest,
   sessionOf,
   udpPacketRateLimited
@@ -39,14 +38,7 @@ import {
   type DeltaReceiveHooks
 } from "./source-refs";
 import { noteUplink } from "./fleet-relay";
-import {
-  isSamePlace,
-  mayAnswer,
-  type ClientRun,
-  type ClientSession,
-  type Place,
-  type ServerContext
-} from "./context";
+import type { ClientRun, ClientSession, Place, ServerContext } from "./context";
 import type { Delta } from "../../../foundation/types";
 
 import { MAX_PARSE_PAYLOAD_SIZE, MAX_DELTAS_PER_PACKET } from "../../../foundation/constants";
@@ -74,8 +66,7 @@ function updateLossWindow(
     session.lossReceivedCount++;
     const highest = session.lossHighestSeq ?? 0;
     if (isAhead(dataSeq, highest)) {
-      // Some of those between can have arrived before: the window has gone back, or has taken
-      // over what came to another session.
+      // Some of those between can have arrived before: the window has gone back.
       session.lossReceivedCount += session.sequenceTracker.arrivedBetween(highest, dataSeq);
       session.lossHighestSeq = dataSeq;
     }
@@ -222,7 +213,7 @@ function trackDataSequence(
   parsed: ParsedPacket,
   secretKey: string
 ): void {
-  const { app, metrics } = ctx;
+  const { app, state, metrics } = ctx;
 
   const seqResult = session
     ? session.sequenceTracker.processSequence(parsed.sequence)
@@ -246,32 +237,19 @@ function trackDataSequence(
   if (session) {
     session.hasReceivedData = true;
     session.heardAt = metrics.lastHeardAt;
-    requestWantedStatus(ctx, session, secretKey);
+  }
+  // On first DATA from a new session, request full-status replay if enabled.
+  if (session && !session.statusRequested && state.options?.requestFullStatusOnRestart) {
+    session.statusRequested = true;
+    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+      app.debug(
+        `[v2-server] FULL_STATUS_REQUEST (data trigger) send failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
+  }
+  if (session) {
     updateLossWindow(ctx, session, parsed.sequence >>> 0, seqResult.resynced);
   }
-}
-
-/**
- * Ask a client for all its values if they are wanted: once with `requestFullStatusOnRestart`,
- * and when an upstream server has asked for them. If it cannot be asked yet, its next HELLO
- * or DATA gets here again.
- */
-export function requestWantedStatus(
-  ctx: ServerContext,
-  session: ClientSession,
-  secretKey: string
-): void {
-  const run = ctx.runs.get(session.key);
-  const isEager = !session.statusRequested && ctx.state.options?.requestFullStatusOnRestart;
-  if (!run || !(run.statusWanted || isEager) || !mayAnswer(ctx, session)) return;
-  session.statusRequested = true;
-  run.statusWanted = false;
-  sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-    run.statusWanted = true;
-    ctx.app.debug(
-      `[v2-server] FULL_STATUS_REQUEST to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-  });
 }
 
 /** Log and record a DATA payload refused for exceeding MAX_PARSE_PAYLOAD_SIZE. */
@@ -352,8 +330,7 @@ function makeMissingBaselineHandler(
     // an earlier packet was lost for good stays unusable until the sender
     // re-baselines, which only a full-status replay makes it do.
     const now = Date.now();
-    const isRecent = now - (session.dedupResyncRequestedAt ?? 0) < DEDUP_RESYNC_REQUEST_INTERVAL_MS;
-    if (isRecent || !mayAnswer(ctx, session)) {
+    if (now - (session.dedupResyncRequestedAt ?? 0) < DEDUP_RESYNC_REQUEST_INTERVAL_MS) {
       return;
     }
     session.dedupResyncRequestedAt = now;
@@ -444,7 +421,7 @@ function decompressOrNull(decrypted: Buffer): Buffer | null {
 }
 
 /**
- * Handle a DATA (0x05) packet. Caller has already validated version /
+ * Handle a DATA (0x01) packet. Caller has already validated version /
  * authenticatedHeaders. Nothing in here waits, so a HELLO that arrives after the
  * packet cannot change whose data it is.
  */
@@ -480,10 +457,6 @@ export function handleDataPacket(
 
   // A payload that cannot be read counts as arrived: sent again, it would be the same.
   trackDataSequence(ctx, session, parsed, secretKey);
-  if (session && rinfo && !isSamePlace(session, rinfo)) {
-    // The periodic ACK goes to the address that the session is still at.
-    void sendAck(ctx, session, rinfo);
-  }
 
   const decompressed = decompressOrNull(decrypted);
   if (decompressed === null) {

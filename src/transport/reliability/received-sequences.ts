@@ -18,7 +18,7 @@ const MAX_SENT_BEFORE = 2 ** 24;
 /** The gaps between them are what got lost for good, or what somebody else skipped. */
 const MAX_RANGES = 16_384;
 /** Half of all sequences: what is no more than this ahead of another one comes after it. */
-export const HALF = 2 ** 31;
+const HALF = 2 ** 31;
 /** A client that goes on for years gets to its first sequences again. */
 const MAX_ARRIVED = HALF;
 
@@ -62,10 +62,6 @@ export class ReceivedSequences {
     return age > this.resent && age <= this.sentBefore;
   }
 
-  isEmpty(): boolean {
-    return this.arrived === 0;
-  }
-
   /** Whether it has arrived. */
   has(sequence: number): boolean {
     return this.ahead(sequence) === 0;
@@ -83,29 +79,31 @@ export class ReceivedSequences {
     this.addRange(sequence, sequence);
   }
 
-  /** Also what arrived in another run. */
-  takeOver(others: ReceivedSequences): void {
-    this.addRanges(others.ranges);
-    this.hasClosedGaps ||= others.hasClosedGaps;
-  }
-
-  /** Only `count` sequences from the first one on. Some of them can be in closed gaps. */
-  takeOverPart(first: number, count: number, others: ReceivedSequences): void {
+  /**
+   * Also what has arrived in another run of `count` sequences from the first one on.
+   *
+   * @returns whether some of them had not arrived in this one
+   */
+  takeOver(others: ReceivedSequences, first: number, count: number): boolean {
+    const before = this.arrived;
     this.addRanges(others.part(first, count));
+    return this.arrived > before;
   }
 
-  /** Keep only what has arrived of `count` sequences from the first one on. Returns the rest. */
-  keep(first: number, count: number): ReceivedSequences {
-    const rest = new ReceivedSequences();
-    const end = first + count;
-    rest.addRanges([...this.part(end, HALF), ...this.part(end + HALF, HALF - count)]);
-    const own = this.part(first, count);
-    rest.hasClosedGaps ||= this.hasClosedGaps;
-    this.hasClosedGaps = false;
+  /** Forget what has arrived from a sequence on. Then no gap is closed there. */
+  forgetFrom(sequence: number): void {
+    const before = this.part(sequence - HALF, HALF);
     this.ranges.length = 0;
     this.arrived = 0;
-    this.addRanges(own);
-    return rest;
+    this.hasClosedGaps = false;
+    this.addRanges(before);
+  }
+
+  /** The ones that have arrived of `count` sequences from the first one on. */
+  arrivedOf(first: number, count: number): number[] {
+    return this.part(first, count).flatMap((range) =>
+      Array.from({ length: lengthOf(range) }, (_, i) => (range.first + i) >>> 0)
+    );
   }
 
   /** What has arrived of `count` sequences from the first one on. */

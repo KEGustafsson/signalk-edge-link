@@ -20,11 +20,10 @@ import { decodeMetaEntry } from "../../../codec/path-dictionary";
 import { EDGE_LINK_PROVIDER_ID } from "../../../codec/source-dispatch";
 import { mergeSourceSnapshot } from "../../../codec/source-snapshot";
 import { ParsedPacket } from "../../../codec/packet-codec";
-import { sessionOf } from "./sessions";
 import { fleetOriginRejected } from "./fleet";
 import { noteUplink } from "./fleet-relay";
-import { runHeardAt } from "./context";
-import { unnamedRunAt } from "./runs";
+import { runsAt } from "./context";
+import { unknownRunAt } from "./runs";
 import { metaEntryWithinBounds } from "./meta-bounds";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 import type { Delta } from "../../../foundation/types";
@@ -378,14 +377,13 @@ function readEntries(
 function refuseForeign(
   ctx: ServerContext,
   byContext: Map<string, MetaItem[]>,
-  run: ClientRun,
-  from?: Place
+  run: ClientRun
 ): boolean {
   // Same origin rule as DATA (§15.7): a member's metadata enters the hub
   // only from that member, so a stale copy another client re-sends (e.g.
   // in its periodic snapshot) cannot overwrite it.
   const foreign = [...byContext.keys()].filter((context) =>
-    fleetOriginRejected(ctx, { context, updates: [] } as Delta, run, from)
+    fleetOriginRejected(ctx, { context, updates: [] } as Delta, run)
   );
   foreign.forEach((context) => byContext.delete(context));
   return foreign.length > 0;
@@ -467,12 +465,35 @@ function reportMetadataError(ctx: ServerContext, err: unknown): void {
 }
 
 /**
- * Decrypt and dispatch a METADATA (0x06) packet.
+ * The run that METADATA counts for. Null if it is refused: it has arrived before, or its
+ * client has to say hello first.
  *
  * The envelope dedup lives in the evictable, idle-expiring session, so a captured
  * datagram would replay cleanly once that is gone — re-injecting stale meta entries or a
  * stale source snapshot. So the last packets are remembered (H3). The header sequence
  * cannot tell a copy: it starts at 0 in every run.
+ */
+function admitMetadata(
+  ctx: ServerContext,
+  { sequence, payload }: ParsedPacket,
+  place: Place,
+  verified?: ClientRun
+): ClientRun | null {
+  const { metadata } = ctx.recent;
+  const run = metadata.has(payload)
+    ? null
+    : (verified ?? runsAt(ctx, place)[0] ?? unknownRunAt(ctx, place));
+  if (run) {
+    metadata.add(payload);
+    return run;
+  }
+  ctx.app.debug(`v2 replayed META rejected: seq=${sequence}`);
+  ctx.metrics.replayedPackets = (ctx.metrics.replayedPackets ?? 0) + 1;
+  return null;
+}
+
+/**
+ * Decrypt and dispatch a METADATA (0x06) packet.
  *
  * @param verified - the run whose epoch the tag of the packet is bound to
  */
@@ -483,29 +504,25 @@ export function handleMetadataPacket(
   rinfo?: Place,
   verified?: ClientRun
 ): void {
-  const { app, metrics } = ctx;
   try {
-    // Decode, and therefore authenticate, before any state changes, so that an
-    // unauthenticated datagram cannot populate the session table.
+    // Decode, and therefore authenticate, before any state changes.
     const env = decodeMetaEnvelope(ctx, parsed, secretKey);
     const byContext = env && readEntries(ctx, parsed, env);
     if (!byContext) {
       return;
     }
-    if (rinfo && !ctx.recent.metadata.add(parsed.payload)) {
-      app.debug(`v2 replayed META rejected: seq=${parsed.sequence}`);
-      metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
+    const run = rinfo ? admitMetadata(ctx, parsed, rinfo, verified) : null;
+    if (rinfo && !run) {
       return;
     }
-    const run = verified ?? (rinfo && (runHeardAt(ctx, rinfo) ?? unnamedRunAt(ctx, rinfo)));
-    // Before it starts a session, because that can end the one of a vessel's owner.
-    if (run && refuseForeign(ctx, byContext, run, rinfo) && byContext.size === 0) {
+    if (run && refuseForeign(ctx, byContext, run) && byContext.size === 0) {
       // A copy from elsewhere can be faster than the packet of the vessel's own session.
       // But one that was used, if only in part, must not count again.
       ctx.recent.metadata.forget(parsed.payload);
       return;
     }
-    processMetaEnvelope(ctx, env, byContext, run ? sessionOf(ctx, run) : null);
+    // It starts no session, because that could end the one of another client.
+    processMetaEnvelope(ctx, env, byContext, (run && ctx.clientSessions.get(run.key)) ?? null);
   } catch (err: unknown) {
     reportMetadataError(ctx, err);
   }

@@ -17,11 +17,8 @@ const {
   publishServerMetrics
 } = require("../../lib/transport/pipeline/reliable-server/metrics-publish");
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
-const { followClients } = require("../../lib/transport/pipeline/reliable-server/runs");
 const {
   expireIdleSessions,
-  sendFullStatusRequest,
-  sendMetaRequest,
   sendNAK,
   sendPeriodicACKs
 } = require("../../lib/transport/pipeline/reliable-server/sessions");
@@ -240,36 +237,12 @@ describe("F4: resync HELLO", () => {
       expect(session.sequenceTracker.expectedSeq).toBe(4);
       expect(session.valueDedupState).not.toBeNull();
       expect(dispatchedValues(app)).toEqual([1, 2, 3, 4]);
+      await sendPeriodicACKs(ctx);
       expect(acksTo(ctx, link2.port).pop().payload.readUInt32BE(0)).toBe(3);
     } finally {
       clock.mockRestore();
     }
   });
-});
-
-describe("when the server cannot send", () => {
-  let ctx;
-  const { META_REQUEST, FULL_STATUS_REQUEST } = PacketType;
-  const typesSent = () => ctx.sent.splice(0).map(({ data }) => data[3]);
-
-  // Else nobody would ask again.
-  test.each([
-    ["HELLO", () => helloPacket(0, { epoch: 1000 }), [META_REQUEST, FULL_STATUS_REQUEST]],
-    ["DATA", (seq) => dataPacket(seq, seq), [FULL_STATUS_REQUEST]]
-  ])(
-    "what it wants to know at a client's first %s, it asks at the next",
-    async (_, build, types) => {
-      ctx = makeCtx(makeApp());
-      ctx.state.options.requestFullStatusOnRestart = true;
-      const { socketUdp } = ctx.state;
-      ctx.state.socketUdp = { send: (_data, _port, _address, done) => done(new Error("no route")) };
-      await receivePacket(ctx, await build(0), SECRET, client);
-      await sleep(2);
-      ctx.state.socketUdp = socketUdp;
-      await receivePacket(ctx, await build(1), SECRET, client);
-      expect(typesSent()).toEqual(types);
-    }
-  );
 });
 
 describe("the share of lost packets", () => {
@@ -357,22 +330,20 @@ test("a HELLO does not bring back values from before the client's address change
   expect(ctx.clientSessions.size).toBe(1);
 });
 
-test("a HELLO goes on with the run that it is of, also if another one is at the address", async () => {
-  const ctx = makeCtx(makeApp());
+test("a HELLO goes on after what has arrived from two addresses before it", async () => {
+  const app = makeApp();
+  const ctx = makeCtx(app);
   const next = { address: "10.0.0.6", port: 7000 };
   // After a restart of the server, nothing tells it who they are.
   await receivePacket(ctx, await dataPacket(3_000_000_000, 1), SECRET, next);
-  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
-  const session = sessionAt(ctx, client);
-  await receivePacket(ctx, await dataPacket(1001, 2), SECRET, next);
-  const clock = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 3000);
-  followClients(ctx);
-  clock.mockRestore();
-  expect(session).toMatchObject(next);
+  await receivePacket(ctx, await dataPacket(1000, 2), SECRET, client);
+  await receivePacket(ctx, await dataPacket(1001, 3), SECRET, next);
   await receivePacket(ctx, helloPacket(1002, { epoch: 1000 }), SECRET, next);
-  expect(sessionAt(ctx, next)).toBe(session);
-  expect(session.clientId).toBe("c");
-  expect(ctx.clientSessions.size).toBe(2);
+  await receivePacket(ctx, await dataPacket(1002, 4), SECRET, next);
+  expect(dispatchedValues(app)).toEqual([1, 2, 3, 4]);
+  expect(ctx.clientSessions.size).toBe(1);
+  const { sequenceTracker } = sessionAt(ctx, next);
+  expect([sequenceTracker.expectedSeq, sequenceTracker.nakTimers.size]).toEqual([1003, 0]);
 });
 
 describe("F15/F16: clients behind one address", () => {
@@ -391,7 +362,7 @@ describe("F15/F16: clients behind one address", () => {
     await receivePacket(ctx, packet, SECRET, at(6));
     expect([...ctx.clientSessions.keys()]).toEqual(sessions);
     // A new one does.
-    await receivePacket(ctx, await dataPacket(700_000, 1), SECRET, at(6));
+    await receivePacket(ctx, helloPacket(700_000, { epoch: undefined }), SECRET, at(6));
     expect([...ctx.clientSessions.keys()]).not.toEqual(sessions);
   });
 
@@ -449,21 +420,25 @@ describe("F15/F16: clients behind one address", () => {
   test("the last ACK is not repeated once another client is heard from there", async () => {
     const ctx = makeCtx(makeApp());
     const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
-    const repeat = async () => {
+    const repeated = async () => {
       clock.mockReturnValue(Date.now() + ctx.ackResendInterval);
       ctx.sent.length = 0;
       await sendPeriodicACKs(ctx);
-      return acksTo(ctx, client.port).length;
+      return acksTo(ctx, client.port).map(({ payload }) => payload.readUInt32BE(0));
     };
     await receivePacket(ctx, helloPacket(0, { epoch: 1000 }), SECRET, client);
     await receivePacket(ctx, await dataPacket(0, 1), SECRET, client);
     await sendPeriodicACKs(ctx);
-    expect(await repeat()).toBe(1);
+    expect(await repeated()).toEqual([0]);
     // It would take that for the answer to its own packets.
     await receivePacket(ctx, helloPacket(9_000_000, { epoch: 2000 }), SECRET, client);
-    expect(await repeat()).toBe(0);
+    expect(await repeated()).toEqual([]);
     await receivePacket(ctx, await dataPacket(1, 2), SECRET, client);
-    expect(await repeat()).toBe(1);
+    expect(await repeated()).toEqual([1]);
+    // Also if its HELLO got lost.
+    await receivePacket(ctx, await dataPacket(2_000_000_000, 3), SECRET, client);
+    await sendPeriodicACKs(ctx);
+    expect(await repeated()).toEqual([2_000_000_000]);
     clock.mockRestore();
   });
 });
@@ -490,9 +465,13 @@ describe("an ACK goes to its own client only", () => {
     ctx.sent.length = 0;
   });
 
-  test("for a copy from a new address, though another one has the same sequence", async () => {
-    await receivePacket(ctx, packets[0], SECRET, elsewhere);
-    expect(acksAt(ctx, elsewhere)).toEqual([1004]);
+  test.each([
+    ["a new address", elsewhere],
+    ["the address of another one", client]
+  ])("for a copy from %s, though another one has the same sequence", async (_, from) => {
+    await receivePacket(ctx, packets[0], SECRET, from);
+    expect(acksAt(ctx, other)).toEqual([1004]);
+    expect(ctx.sent).toHaveLength(1);
     expect(ctx.metrics.duplicatePackets).toBe(1);
   });
 
@@ -533,12 +512,6 @@ describe("an ACK goes to its own client only", () => {
     expect(acksAt(ctx, other)).toEqual([1004]);
   });
 
-  test("not for a copy from the address of another one", async () => {
-    await receivePacket(ctx, packets[3], SECRET, client);
-    expect(ctx.metrics.duplicatePackets).toBe(1);
-    expect(ctx.sent).toEqual([]);
-  });
-
   test.each([
     ["also when somebody has sent a recorded HELLO from there", -1, [1004]],
     ["not when another one is there by now", 1, []]
@@ -551,87 +524,6 @@ describe("an ACK goes to its own client only", () => {
     ctx.sent.length = 0;
     await receivePacket(ctx, packets[0], SECRET, other);
     expect(acksAt(ctx, other)).toEqual(acks);
-  });
-
-  test("for what it sends from a new address, while another one has the last one", async () => {
-    await receivePacket(ctx, await dataPacket(1005, 6), SECRET, elsewhere);
-    expect(acksAt(ctx, elsewhere)).toEqual([1005]);
-    await sleep(2);
-    await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
-    await sendPeriodicACKs(ctx);
-    expect(acksAt(ctx, other)).toEqual([]);
-  });
-
-  test("and what the server asks it for does not go to another one that has its address", async () => {
-    await receivePacket(ctx, await dataPacket(1005, 6), SECRET, elsewhere);
-    const session = sessionAt(ctx, elsewhere);
-    const askedAt = async () => {
-      ctx.sent.length = 0;
-      await sendNAK(ctx, [1002], session);
-      await sendMetaRequest(ctx, session, SECRET);
-      await sendFullStatusRequest(ctx, session, SECRET);
-      return ctx.sent.map(({ address, port }) => ({ address, port }));
-    };
-    // It can be at both.
-    expect(await askedAt()).toEqual([other, elsewhere, other, elsewhere, other, elsewhere]);
-    await receivePacket(ctx, helloPacket(9000, { epoch: 3 }), SECRET, other);
-    expect(await askedAt()).toEqual([elsewhere, elsewhere, elsewhere]);
-    // Others are at both by now, but one of these was its last.
-    await receivePacket(ctx, helloPacket(9000, { epoch: 4 }), SECRET, elsewhere);
-    expect(await askedAt()).toEqual([elsewhere, elsewhere, elsewhere]);
-  });
-
-  describe("and if it is asked at two addresses", () => {
-    let session;
-    const askAt = async (...unreachable) => {
-      ctx.state.socketUdp.send = jest.fn((data, port, address, done) =>
-        done(unreachable.some((place) => place.port === port) ? new Error("no route") : null)
-      );
-      const { naksSent } = ctx.metrics;
-      await sendNAK(ctx, [1002], session);
-      const requests = [sendMetaRequest, sendFullStatusRequest].map((send) =>
-        send(ctx, session, SECRET)
-      );
-      const results = await Promise.allSettled(requests);
-      expect(ctx.state.socketUdp.send).toHaveBeenCalledTimes(6);
-      return { naks: ctx.metrics.naksSent - naksSent, results };
-    };
-
-    beforeEach(async () => {
-      await receivePacket(ctx, await dataPacket(1005, 6), SECRET, elsewhere);
-      session = sessionAt(ctx, other);
-      ctx.app.debug.mockClear();
-    });
-
-    test.each([
-      ["first", other, "10.0.0.6:6001", "10.0.0.7:6002"],
-      ["second", elsewhere, "10.0.0.7:6002", "10.0.0.6:6001"]
-    ])("one is enough, if the %s cannot be reached", async (_, place, name, reached) => {
-      const { naks, results } = await askAt(place);
-      expect(naks).toBe(1);
-      expect(results.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
-      expect(ctx.app.error).not.toHaveBeenCalled();
-      const said = ctx.app.debug.mock.calls.flat();
-      const failure = `[v2-server] cannot send to ${name}: no route`;
-      expect(said).toHaveLength(6);
-      expect(said.filter((text) => text === failure)).toHaveLength(3);
-      expect(said).toEqual(
-        expect.arrayContaining([
-          `Sent NAK to ${reached}: missing=1002`,
-          `[v2-server] META_REQUEST sent to ${reached}`,
-          `[v2-server] FULL_STATUS_REQUEST sent to ${reached}`
-        ])
-      );
-    });
-
-    test("it fails if none can be reached", async () => {
-      const { naks, results } = await askAt(other, elsewhere);
-      const failure = "10.0.0.6:6001: no route, 10.0.0.7:6002: no route";
-      expect(naks).toBe(0);
-      expect(results.map(({ reason }) => reason?.message)).toEqual([failure, failure]);
-      expect(ctx.app.error.mock.calls).toEqual([[`Failed to send NAK chunk: ${failure}`]]);
-      expect(ctx.app.debug).not.toHaveBeenCalled();
-    });
   });
 
   test("and the rest of a long NAK does not go to another run that has got its key", async () => {
@@ -656,23 +548,18 @@ describe("an ACK goes to its own client only", () => {
 describe("a client whose HELLO can have got lost gets no answer that would end its repeats", () => {
   const restarted = { ...client, port: 6001 };
   let ctx;
-  let clock;
 
   beforeEach(async () => {
-    clock = jest.spyOn(performance, "now").mockReturnValue(1000);
     ctx = makeCtx(makeApp());
     ctx.state.options.requestFullStatusOnRestart = true;
   });
 
-  afterEach(() => clock.mockRestore());
-
-  /** Two packets with a gap between them, and how much later which kinds of answers go out. */
-  const answers = async (ms) => {
+  /** Which kinds of answers go out for packets with a gap between them. */
+  const answers = async () => {
     useFakeTimers();
     for (const seq of [900_000, 900_002]) {
       await receivePacket(ctx, await dataPacket(seq, seq), SECRET, restarted);
     }
-    clock.mockReturnValue(1000 + ms);
     jest.advanceTimersByTime(40);
     await receivePacket(ctx, await dataPacket(900_003, 1), SECRET, restarted);
     await sendPeriodicACKs(ctx);
@@ -683,63 +570,21 @@ describe("a client whose HELLO can have got lost gets no answer that would end i
 
   test("if another one has said hello from its IP address", async () => {
     await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
-    expect(await answers(9999)).toEqual([]);
+    expect(await answers()).toEqual([]);
     await receivePacket(ctx, helloPacket(900_004, { epoch: 2 }), SECRET, restarted);
+    await receivePacket(ctx, await dataPacket(900_004, 1), SECRET, restarted);
     await sendPeriodicACKs(ctx);
     expect(acksTo(ctx, 6001)).toHaveLength(1);
   });
 
-  test("and what is missing is asked for after it, however long that takes", async () => {
-    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
-    useFakeTimers();
-    const packets = await Promise.all([900_000, 900_002].map((seq) => dataPacket(seq, seq)));
-    for (const packet of packets) {
-      await receivePacket(ctx, packet, SECRET, restarted);
-    }
-    jest.advanceTimersByTime(9000);
-    expect(ctx.metrics.abandonedSequences ?? 0).toBe(0);
-    await receivePacket(ctx, helloPacket(900_003, { epoch: 2 }), SECRET, restarted);
-    ctx.sent.length = 0;
-    jest.advanceTimersByTime(100);
-    expect(ctx.sent.length).toBeGreaterThan(0);
-    expect(ctx.sent.filter(({ data }) => data[3] !== PacketType.NAK)).toEqual([]);
-  });
-
-  test("but not for longer than 10 s, because not every client repeats it", async () => {
-    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
-    expect(await answers(10_000)).toEqual(all);
-  });
-
-  test.each([
-    ["the source of a value", [1, "a.b", { source: "#abcdefghijkl" }]],
-    ["the value that has not changed", [{ $$: "dup" }, "a.b"]],
-    ["all, for a gap that was given up", null]
-  ])("and is asked for %s once it has said it", async (_, unknown) => {
-    ctx.state.options.requestFullStatusOnRestart = false;
-    await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, client);
-    const requests = () => ctx.sent.filter(({ data }) => data[3] === 8).length;
-    const ask = async (seq) => {
-      const packet = await dataPacket(seq, ...(unknown ?? [seq]));
-      await receivePacket(ctx, packet, SECRET, restarted);
-      if (!unknown) {
-        await sendFullStatusRequest(ctx, sessionAt(ctx, restarted), SECRET);
-      }
-    };
-    await ask(900_000);
-    expect(requests()).toBe(0);
-    await receivePacket(ctx, helloPacket(900_001, { epoch: 2 }), SECRET, restarted);
-    await ask(900_001);
-    expect(requests()).toBe(1);
-  });
-
   test("but it does if others there have not said hello either: the server has restarted", async () => {
     await receivePacket(ctx, await dataPacket(100, 1), SECRET, client);
-    expect(await answers(0)).toEqual(all);
+    expect(await answers()).toEqual(all);
   });
 
   test("but it does if nobody has said hello from there: the server has restarted", async () => {
     await receivePacket(ctx, helloPacket(1000, { epoch: 1 }), SECRET, { ...client, address: "x" });
-    expect(await answers(0)).toEqual(all);
+    expect(await answers()).toEqual(all);
   });
 });
 

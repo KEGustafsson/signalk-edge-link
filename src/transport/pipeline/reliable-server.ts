@@ -26,29 +26,26 @@ import type { SignalKApp, MetricsApi, InstanceState } from "../../foundation/typ
 import {
   createServerContext,
   currentSessions,
-  isReplaced,
   peerKeyOf,
   type ServerContext
 } from "./reliable-server/context";
 import {
   getFirstSessionTracker,
   expireIdleSessions,
-  sendPeriodicACKs
+  sendPeriodicACKs,
+  sendFullStatusRequest
 } from "./reliable-server/sessions";
-import { requestWantedStatus } from "./reliable-server/data-handler";
-import { followClients } from "./reliable-server/runs";
 import { publishServerMetrics } from "./reliable-server/metrics-publish";
 import { receivePacket } from "./reliable-server/receive";
 import { startFleet, stopFleet } from "./reliable-server/fleet-sender";
 
-/** Start the periodic ACK timer (also expires idle sessions and follows moving clients each tick). */
+/** Start the periodic ACK timer (also expires idle sessions each tick). */
 function startACKTimer(ctx: ServerContext): void {
   if (ctx.mut.ackTimer) {
     return;
   }
   ctx.mut.ackTimer = setInterval(() => {
     expireIdleSessions(ctx);
-    followClients(ctx);
     sendPeriodicACKs(ctx).catch((err: unknown) => {
       ctx.app.error(`Periodic ACK error: ${err instanceof Error ? err.message : String(err)}`);
     });
@@ -130,11 +127,14 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
  * Cloud → Proxy (triggers this) → Boat.
  */
 function requestFullStatusFromAllClients(ctx: ServerContext): void {
-  const secretKey = ctx.state.options?.secretKey ?? "";
-  for (const session of ctx.clientSessions.values()) {
-    ctx.runs.get(session.key)!.statusWanted = true;
-    // Also if somebody else was heard last at its address: that can be a recorded packet.
-    if (!isReplaced(ctx, session)) requestWantedStatus(ctx, session, secretKey);
+  const { app, state, clientSessions } = ctx;
+  const secretKey = state.options?.secretKey ?? "";
+  for (const session of clientSessions.values()) {
+    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
+      app.debug(
+        `[v2-server] cascade FULL_STATUS_REQUEST to ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
   }
 }
 
@@ -157,6 +157,7 @@ function stopServer(ctx: ServerContext): void {
   }
   ctx.clientSessions.clear();
   ctx.runs.clear();
+  ctx.knownPlaces.clear();
   ctx.fleet?.members.clear();
 }
 

@@ -123,7 +123,7 @@ With `useValueDedup`, a value equal to the last value the sender sent for the sa
 - it holds no value for that path, or
 - a DATA sequence after the one that carried the cached value and before this packet has not been delivered (still missing, or given up). That packet may have carried a new absolute value, which the sentinel refers to.
 
-In both cases the value is dropped and the server sends FULL_STATUS_REQUEST (at most once per 30 s per session; a reset of the session's baselines by a restart, an honoured `resync` HELLO or a HELLO that joins another session to it lifts that wait, a tracker resynchronisation alone does not), which makes the client clear its dedup cache and resend absolute values. An absolute value from a sequence older than the one that wrote the cache is delivered but not cached. The server discards a session's cache at a `resync` HELLO, when a HELLO joins another session to it, when the window of the session starts from another sequence, and when a new packet has a sequence that another one has had (§3, HELLO). A genuine value of exactly the shape `{"$$": "dup"}` cannot be distinguished from the sentinel; the sender sends it verbatim and uncached.
+In both cases the value is dropped and the server sends FULL_STATUS_REQUEST (at most once per 30 s per session; a restart of the client or a `resync` HELLO lifts that wait, a tracker resynchronisation alone does not), which makes the client clear its dedup cache and resend absolute values. An absolute value from a sequence older than the one that wrote the cache is delivered but not cached. The server discards a session's cache at a `resync` HELLO, when the window of the session starts from another sequence, and when a new packet has a sequence that another one has had (§3, HELLO). A genuine value of exactly the shape `{"$$": "dup"}` cannot be distinguished from the sentinel; the sender sends it verbatim and uncached.
 
 #### DATA test vector
 
@@ -157,7 +157,7 @@ Payload, followed by a 16-byte HMAC-SHA256 authentication tag (see §5):
 
 A 4.5.0 or later server sends the 10-byte form when it knows when DATA `ackedSeq` arrived, and the 4-byte form otherwise. A client acts on bytes 0-3. A 4.5.0 or later client also subtracts `ackDelayMs` from its RTT sample, because in-order data is acknowledged from the `ackInterval` timer and the sample would otherwise include up to that interval of hold time; an earlier client does not act on the bytes after `ackedSeq`.
 
-ACKs are sent periodically by the server to confirm receipt. The client uses cumulative ACKs to clear its retransmission queue. Unless its tag is bound to an epoch (§5.1), an ACK does not tell which run it is for: another client at the same address and port could take it for the answer to its own packets, and not notice that they do not arrive. So, with or without `epochBoundAuth`, the server does not repeat the last ACK of a run while another run is the one heard last there. It acknowledges new or repeated DATA of the run there then only if the last new packet of the run came from there too, and the other run has not said HELLO later: its packet can then be a recorded one.
+ACKs are sent periodically by the server to confirm receipt. The client uses cumulative ACKs to clear its retransmission queue.
 
 ### NAK Packet
 
@@ -199,40 +199,37 @@ Optional fields (a receiver ignores fields it does not know):
 | `pathDictionary` | string   | Identifier of the sender's path dictionary: the first 8 hex digits of SHA-256 over `path=id` lines sorted by ID, joined with `\n`. Sent when the client dictionary-encodes paths. The server logs once per session when it differs from its own.                                                                                                                                                                         |
 | `vessel`         | string   | Which boat the client is on: base64 of the AES-256-GCM encryption (§10, same key) of `{"context": "vessels.<urn>", "name": "<vessel name>"}`. `name` is absent when unknown, and at most 64 characters. Omitted while the client does not know its own context, or if that takes more than 256 bytes as JSON. The server uses it to list its clients and to tell apart those that share a `clientId`; it grants nothing. |
 
-**Runs.** The server keeps what it knows of a client for each run: which DATA has arrived, and the session. HELLO and DATA belong to their run from whichever address they come:
+**Runs.** The server keeps what it knows of a client for each run: which DATA has arrived, and the session. A packet belongs to its run as follows:
 
-- A HELLO, by its `epoch`.
-- DATA with a tag that is bound to an epoch (§5.1), by that epoch.
-- Other DATA, by its sequence (below).
+- HELLO: by its `epoch`, from any address.
+- DATA: by the epoch that its tag is bound to (§5.1), else by its sequence (below), from any address.
+- FLEET_ACK and FLEET_NAK: to the run whose stream they name, at the address and port that they come from.
+- METADATA and HEARTBEAT: to a run whose last HELLO came from the same address and port: the one heard last there. If their tag is bound to an epoch, to the run with that epoch, also if only its last new DATA came from there.
 
-Other packets belong to a run that was heard at the address and port that they come from:
+**Address.** A run is where its last HELLO came from, and the server sends to it there. A mobile network can give the client another IP address, or its router another port. With `authenticatedHeaders`, its DATA still counts then:
 
-- With a tag that is bound to an epoch, to the one with that epoch. They are refused before new DATA or a newer HELLO of it has come from there.
-- FLEET_ACK and FLEET_NAK, to the one whose stream they name.
-- Else to the one heard last there. METADATA starts a run without an `epoch` if none was heard there, or only with copies.
+- The server answers it at the new address as well, with ACK, NAK and its requests, if no client at that IP address has said HELLO, or if it has answered at exactly that address and port before. Not while another client that has said HELLO from there is the one heard last there. HELLO_ACK and FLEET_DATA go there after the client's next HELLO.
+- Else the client gets no answer there. It says HELLO again after 30 s without one (below), and then the server sends the last ACK and all that follows there.
 
-The server knows which DATA sequence a client sends next, from its last HELLO and the DATA since. One packet that is more than 1024 ahead of it, or behind what the client can send again, does not change that, since it can be of somebody else. Two in a row do. Up to 1024 sequences before the next one count as sent again, or 65,536 after a HELLO with `resync`.
+The server remembers the last 512 of these, IP addresses and address-port pairs counted together.
 
-- DATA that has not arrived in any run is of the nearest one: one that the client can send again, or at most 1024 ahead of its next one or of other DATA that has arrived in the run. Runs with an `epoch` go first. After an outage it can be further ahead of these: by 8192, plus one for each millisecond since the run was last heard, of which at most 65,536 count.
-- If there is none, it starts a run without an `epoch` at its address and port. A HELLO from there that goes on with it names that run. A HELLO also gives its run what has arrived around its sequence in runs that have not said HELLO. If one of these at its address has a session, the server joins that to the session of the client.
+Several runs can be at one address and port, because the client has restarted or another one has got the address. One that has said HELLO later (by `(epoch, timestamp)` if both are on the same vessel, else by `timestamp`) replaces another one if it was heard there after it, or if that one was heard elsewhere since. The server sends nothing for the replaced one there. A recorded HELLO that is older than the client's last one does not replace the client.
+
+**DATA without a bound epoch.** The server knows which sequence a client sends next, from its last HELLO and the DATA since. One packet that is more than 1024 ahead of it, or behind what the client can send again, does not change that, since it can be of somebody else. Two in a row do. Up to 1024 sequences before the next one count as sent again, or 65,536 after a HELLO with `resync`.
+
+- DATA that has not arrived in any run is of the nearest one: one that the client can send again, or at most 1024 ahead of its next one or of other DATA that has arrived in the run. After an outage it can be further ahead of these: by 8192, plus one for each millisecond since the run was last heard, of which at most 65,536 count. If there is none, the server does not know its client (below).
 - DATA that has arrived in any run is a copy, and is refused. Not at the address and port of a run that has not had it and is at most 1024 from it: then two clients have used the same sequence by chance.
-- The server knows the last 10,000 DATA packets by their content. It refuses a copy of these whatever its sequence, and takes another packet with the same sequence for new, unless its tag is bound to an epoch.
+- The server knows the last 10,000 DATA packets by their content. It refuses a copy of these whatever its sequence, and takes another packet with the same sequence for new.
 - Without `authenticatedHeaders` anybody can change the sequence, so only the runs at the address and port that the packet comes from count.
 - A client that sends no `epoch` has one run at its address and port for all its starts. Its sequences are not refused.
 
 What has not arrived stays open, however many sequences came after it. For each run the server keeps 16,384 gaps. If there are more it gives up the smallest one, and at the client's next HELLO it opens those from the sequence of the HELLO on again.
 
+**Unknown clients.** After a restart of the server, packets arrive before a HELLO. A client can also come back after a long outage, or get the address of another one. DATA and METADATA that belong to no run that the server knows count then for a run without an `epoch` at the address and port that they come from, if the server answers there (above). Else it refuses them until the next HELLO from there, for example from a client that has restarted with another port. Bound to an epoch, they are always refused before the HELLO. Clients before 4.1 say HELLO only when they start, later ones also when nothing answers.
+
+A HELLO takes over what has arrived around its sequence in the runs that have had no HELLO, and the client goes on in a new session that asks for what is missing. They can be at any address, but without `authenticatedHeaders` or an `epoch` only at that of the HELLO.
+
 **Window.** ACK and NAK follow the client. DATA that is new is delivered wherever the window of the session is. The window goes back to the client when two packets in a row come from behind it, unless at most 1024 follow them and all of these have arrived: then they were only late. It also goes back if it knows their sequences already, and at a HELLO without `resync` whose sequence it has passed without having it.
-
-**Address.** The server sends to a run at the address and port where it was first heard. When new DATA or a newer HELLO comes from elsewhere, the server goes on there: at once if the run has no session any more, else after 2 s, unless the client is still at the old address. These show that it is:
-
-- New DATA or a newer HELLO from there.
-- A report of FLEET_DATA that was sent there since, if the client has confirmed that address for its fleet stream (§15.1). The server sends one there at most every 500 ms, with an empty delta array if there is nothing new to send. If the byte budget (§15.6) allows none, it does not wait longer.
-- A repeated HELLO or DATA from there, if the client has not confirmed that address. Not if its sequence is before that of the first packet that came from elsewhere: then it can be late, or recorded.
-
-Once new FLEET_DATA has not been reported for 2 s, only that report keeps the run at the old address, and the server goes to where the packets of the run come from, also repeated ones.
-
-Until it goes on, the server answers DATA and a newer HELLO from the new address with an ACK to that address, and sends its NAKs and requests to both, but not to one where another run was heard later that has also said HELLO later: by `(epoch, timestamp)` if it is on the same vessel, else by `timestamp`. If that leaves none, also for a run with only one address, they go to where its last new packet came from. Repeated DATA of a run without an `epoch` gets no ACK there: the sequences of clients before 3.0 all start at 0, so another one that is there by now could take it for its own. HELLO_ACK and FLEET_DATA go to the old address until the server goes on (§15.1).
 
 **Header sequence.** The client's packet builder writes its next DATA sequence into the HELLO header:
 
@@ -241,10 +238,7 @@ Until it goes on, the server answers DATA and a newer HELLO from the new address
 
 Sent at connection establishment to identify the client and negotiate
 protocol version, retried with exponential backoff until any control packet
-proves the server holds a session for this source port. So the server sends
-none to a new run that has not said HELLO, for 10 s at most, if a run that has
-said HELLO is, or was last, at the same IP address: the client has probably
-restarted, and its HELLO got lost. The DATA of the run counts.
+proves the server holds a session for this source port.
 
 The client sends HELLO again, with fleet sharing also as in §15.3:
 
@@ -257,18 +251,19 @@ The client sends HELLO again, with fleet sharing also as in §15.3:
   DATA in a new session, which has neither the client's identity nor its epoch.
 
 The server ignores a HELLO that is not newer, by `timestamp`, than every earlier
-one of its run. A copy can only tell it where the client is ("Address" above). The
+one of its run, so a copy does nothing. The
 [security guide](security.md#replayed-packets) says what a recorded HELLO that
 has not arrived before can do.
 
-Optional `"resync": true`: sent by a bonded client after a failover or
-failback, on the new link, until the server answers there. The server drops the
-session's value-dedup cache and re-arms its full-status requests. A restarted
-client needs no `resync`: its run has a session of its own. A server up to 4.5.0
-has a session for each address and port, not for each run. The one behind the new
-link can expect a sequence from before the last switch, so that server drops its
-expected sequence as well, and the next DATA starts a new baseline. A server
-built before this field ignores it.
+Optional `"resync": true`: sent by a bonded client after a failover or failback,
+on the new link, until the server answers there. The server drops the session's
+value-dedup cache and re-arms its full-status requests. If more than 1024
+packets lie between its window and this HELLO, the window starts anew with the
+next DATA. A restarted client needs no `resync`: its run has a session of its
+own. A server up to 4.5.0 has a session for each address and port, not for each
+run. The one behind the new link can expect a sequence from before the last
+switch, so that server drops its expected sequence as well, and the next DATA
+starts a new baseline. A server built before this field ignores it.
 
 ### METADATA Packet (0x06)
 
@@ -291,9 +286,9 @@ application level by:
   `seq == 0` for a restart when the last `seq` was 8 or more, and clear its
   `lastMetaEnvSeq` / chunk state rather than dropping the envelope as stale. If
   METADATA is not bound to an epoch (§5.1), the server clears that state as well at
-  every HELLO that it does not ignore and when it goes on at a new address of the
-  client, so one envelope of somebody else with a high `seq` does not hide the
-  client's own for good.
+  every HELLO that it does not ignore, so one envelope of somebody else with a high
+  `seq` does not hide the client's own for good. METADATA starts no session. Without
+  one, the server applies each envelope as it arrives.
 - Anti-replay: the server refuses a copy of one of the last 10,000 METADATA
   packets that it has used, from any address and also after the session has expired. The header
   sequence cannot tell a copy: it starts at 0 in every run.
@@ -382,8 +377,8 @@ restart, session expiry/eviction) while the sender kept deduping, or a packet
 before it was lost. Without the replay those paths would stay absent until
 their values actually changed. Because the limits are separate, losing the
 eager request does not stop the sentinel trigger from asking. Both are
-re-armed when the session resets its baselines (sender restart, an honoured
-resync HELLO, or a HELLO that joins another session to it).
+re-armed when the session resets its baselines (sender restart, or an honoured
+resync HELLO).
 
 The server also sends it, independent of those options and of their limits:
 
@@ -518,7 +513,7 @@ receiver has no value to verify against until it has been processed.
 
 **What this closes.** The server finds the run of an unbound DATA packet by its
 sequence (§3, HELLO), and after its own restart it does not know what arrived
-before. A captured packet is accepted once more then, from any address. A bound
+before. A captured packet can be accepted once more then. A bound
 packet authenticates _only_ as part of its run: the server refuses it until it has
 had a HELLO of that run, and even then DATA that the client can have sent before that
 HELLO (§3, HELLO). The client refuses control packets from before its last start.
@@ -772,7 +767,7 @@ v1 (Basic) packets do not start with these magic bytes (they start with the rand
 | `src/transport/pipeline/factory.ts`                        | Pipeline selector (v1 or v3)                           |
 | `src/transport/pipeline/reliable-client.ts`                | Reliable client pipeline (send side)                   |
 | `src/transport/pipeline/reliable-server.ts`                | Reliable server pipeline (receive side)                |
-| `src/transport/pipeline/reliable-server/runs.ts`           | Which run a packet belongs to, and where it is         |
+| `src/transport/pipeline/reliable-server/runs.ts`           | Which run a packet belongs to (§3, HELLO)              |
 | `src/transport/congestion.ts`                              | CongestionControl (delta timer adjustment)             |
 | `src/transport/bonding.ts`                                 | BondingManager with failover/failback                  |
 | `src/domain/monitoring/`                                   | PacketLossTracker, PathLatencyTracker, AlertManager    |
@@ -795,9 +790,9 @@ The plugin publishes link metrics under `networking.edgeLink.*` (namespaced as `
 
 ## 15. Fleet Sharing (capability `fleet-v1`)
 
-Fleet sharing lets every client of one server instance receive the other clients' vessel data over the session the client already opened. The server sends to the `address:port` the client's packets come from, so the client needs no listening socket and no inbound firewall or NAT rule. A client never receives its own vessel.
+Fleet sharing lets every client of one server instance receive the other clients' vessel data over the session the client already opened. The server sends to the `address:port` the client's last HELLO came from, so the client needs no listening socket and no inbound firewall or NAT rule. A client never receives its own vessel.
 
-FLEET_DATA reaches a client behind NAT only while the client's outbound packets keep the NAT mapping open. On an idle uplink those packets are the client's HEARTBEATs, sent every `heartbeatInterval` (default 25,000 ms), which must be shorter than the NAT's UDP mapping timeout. If the mapping moves to a new port, fleet data resumes a few seconds after the client's next DATA (§3, HELLO), or once the client re-sends HELLO: after 60 s without a fleet packet once 60 s have also passed since its last HELLO (§15.3). Without `authenticatedHeaders`, only the HELLO counts.
+FLEET_DATA reaches a client behind NAT only while the client's outbound packets keep the NAT mapping open. On an idle uplink those packets are the client's HEARTBEATs, sent every `heartbeatInterval` (default 25,000 ms), which must be shorter than the NAT's UDP mapping timeout. If the mapping moves to a new port, fleet data resumes once the client re-sends HELLO: after 30 s without an ACK while its retransmit queue holds unacknowledged packets, or after 60 s without a fleet packet once 60 s have also passed since its last HELLO. A client with nothing outstanding to acknowledge relies on the 60 s timer (§15.3).
 
 Fleet sharing is an additive extension of protocol v3: the version byte stays `0x03`, and the uplink (DATA, METADATA, ACK, NAK, HEARTBEAT, HELLO) is byte-for-byte unchanged when the feature is off on either end. It is not available on v1 or on bonded clients.
 
@@ -806,7 +801,7 @@ Fleet sharing is an additive extension of protocol v3: the version byte stays `0
 1. A client with `fleetSharing.enabled` adds `"fleet-v1"` to the HELLO `capabilities` array and a `fleet` field (§15.2).
 2. A server that receives such a HELLO answers with HELLO_ACK (§15.3). `accepted` contains `"fleet-v1"` only when the server's own `fleetSharing.enabled` is true.
 3. The server sends FLEET_DATA only to sessions it has accepted. The client sends FLEET_ACK and FLEET_NAK only after it has received a HELLO_ACK accepting `fleet-v1`.
-4. On adopting a stream the client sends FLEET_ACK with that stream and cumulative sequence `0xFFFFFFFF` (nothing received yet). It also answers every later HELLO_ACK for that stream, keepalives included, with a FLEET_ACK, so a lost confirmation is repeated at the next keepalive. Until a FLEET_ACK or FLEET_NAK naming the stream arrives, the server has at most one FLEET_DATA in flight to the session and starts a new one at most once every 20 s (the keepalive interval), counting from the previous one even after it is abandoned. This proves the client receives at the address the HELLO came from, so a HELLO replayed with a spoofed source draws one FLEET_DATA, with its retransmits, per 20 s until the session expires. After a change of the client's address (§3, HELLO) the stream is unconfirmed again, until a FLEET_ACK or FLEET_NAK reports a FLEET_DATA sent since: a copy of an earlier one proves nothing. To get that report the server sends one with an empty delta array to the new address at once, but not within 20 s after one to another address that the client has not confirmed. It does not wait for the 20 s at the address that the client confirmed last, nor at the first change of address if the client has confirmed none so far. In that case the client may not know the stream yet, so the server also sends the HELLO_ACK once more. Until the stream is confirmed, it sends no values there, and repeats nothing that it sent before the change. If it has sent more than 31 after the client's last cumulative sequence, the client could not report the next one (§15.5). The server then gives them up, skips 1025 sequences and sends a snapshot (§15.6). A client built for 4.4.0-beta.1 sends neither of these FLEET_ACKs; it confirms the stream with its first FLEET_ACK after a FLEET_DATA arrives.
+4. On adopting a stream the client sends FLEET_ACK with that stream and cumulative sequence `0xFFFFFFFF` (nothing received yet). It also answers every later HELLO_ACK for that stream, keepalives included, with a FLEET_ACK, so a lost confirmation is repeated at the next keepalive. Until a FLEET_ACK or FLEET_NAK naming the stream arrives, the server has at most one FLEET_DATA in flight to the session and starts a new one at most once every 20 s (the keepalive interval), counting from the previous one even after it is abandoned. This proves the client receives at the address the HELLO came from, so a HELLO replayed with a spoofed source draws one FLEET_DATA, with its retransmits, per 20 s until the session expires. A client built for 4.4.0-beta.1 sends neither of these FLEET_ACKs; it confirms the stream with its first FLEET_ACK after a FLEET_DATA arrives.
 
 Receivers built before this extension reject packet types `0x09`-`0x0C` as unknown (`Unknown packet type`) and count them in `malformedPackets`. Rules 2-4 guarantee such a peer never receives them.
 
@@ -861,7 +856,7 @@ Server → Client. Always authenticated with the 16-byte HMAC tag over header by
 [Header 15][stream uint32 BE][AES-256-GCM: IV 12 | ciphertext | tag 16][HMAC 16]
 ```
 
-- Plaintext before encryption: Brotli-compressed delta array, JSON or MessagePack (`MESSAGEPACK` flag), optionally path-dictionary encoded (`PATH_DICTIONARY` flag). Same encoding as DATA; no compact deltas, no value-dedup sentinels. The array can be empty (§15.1): the client reports that packet like any other.
+- Plaintext before encryption: Brotli-compressed delta array, JSON or MessagePack (`MESSAGEPACK` flag), optionally path-dictionary encoded (`PATH_DICTIONARY` flag). Same encoding as DATA; no compact deltas, no value-dedup sentinels.
 - Header sequence: the FLEET_DATA sequence of this stream, starting at 0, independent of DATA and METADATA sequence spaces.
 - The client drops FLEET_DATA whose stream is not the stream of its accepted HELLO_ACK, and FLEET_DATA rejected by its replay window for that stream. It checks both from the authenticated header before decrypting, so a replayed packet costs no decryption and does not count toward the inbound limit (§15.10).
 - FLEET_DATA on the current stream sets the client state to `active`.
@@ -880,9 +875,9 @@ Receivers ignore bytes after the defined fields in FLEET_ACK so later versions c
 
 `received` (bytes 8-11, added in 4.5.0) is a selective acknowledgement: bit `i` (value `1 << i`) set means sequence `cumulative + 1 + i` was received, for `i` = 0-31. Bit 0 is always clear, since `cumulative + 1` is the first sequence not received. A client sends only sequences it received, never ones it gave up on. The server keeps one bitmap per session, from the FLEET_ACKs with the highest cumulative sequence: an ACK whose cumulative sequence is behind the stored one does not replace it, and an ACK with the same cumulative sequence adds its bits to the stored ones, since a client reports only sequences it received. The server checks the stored bitmap when it handles a timeout or a FLEET_NAK, and again before each retransmit, and neither retransmits nor counts as lost a packet the bitmap reports; such a packet stays queued until the cumulative sequence covers it. A server that predates the field reads the first 8 bytes and retransmits as before; a client that predates it sends 8 bytes and the server retransmits as before.
 
-The client sends FLEET_ACK at most every 200 ms while FLEET_DATA arrives. It sends FLEET_NAK for a gap every `nakTimeout` (default 100 ms) until the gap fills or 8 s pass: `maxNakRounds` is raised as far as needed to cover 8 s. That outlasts the server's recovery, so the cumulative FLEET_ACK does not move past a packet the server can still deliver. The replay window, not the NAK schedule, decides what is new: a packet it has not seen is applied whenever it arrives, and per-path timestamps keep its older values from replacing newer ones (§15.7). A FLEET_DATA more than 1024 ahead of the one that the client expects is a new start for it: its cumulative sequence goes on from there, and it asks for none before.
+The client sends FLEET_ACK at most every 200 ms while FLEET_DATA arrives. It sends FLEET_NAK for a gap every `nakTimeout` (default 100 ms) until the gap fills or 8 s pass: `maxNakRounds` is raised as far as needed to cover 8 s. That outlasts the server's recovery, so the cumulative FLEET_ACK does not move past a packet the server can still deliver. The replay window, not the NAK schedule, decides what is new: a packet it has not seen is applied whenever it arrives, and per-path timestamps keep its older values from replacing newer ones (§15.7).
 
-The server retransmits on FLEET_NAK any sequence `received` does not report, and retransmits any packet still unacknowledged after 2 s and not reported in `received`, at most 3 times per packet. When a packet leaves the queue unacknowledged (retransmits spent, queue overflow, or given up after a change of address, §15.1), the server owes the session a snapshot of the in-scope values (§15.6), so a value that does not change again still reaches the client. A NAK for a packet retransmitted less than 1 s ago is not answered again; the client's repeats would otherwise spend all 3 retransmits within one round trip, inside the same burst of loss.
+The server retransmits on FLEET_NAK any sequence `received` does not report, and retransmits any packet still unacknowledged after 2 s and not reported in `received`, at most 3 times per packet. When a packet leaves the queue unacknowledged (retransmits spent, or queue overflow), the server owes the session a snapshot of the in-scope values (§15.6), so a value that does not change again still reaches the client. A NAK for a packet retransmitted less than 1 s ago is not answered again; the client's repeats would otherwise spend all 3 retransmits within one round trip, inside the same burst of loss.
 
 ### 15.6 What the server sends
 
@@ -895,7 +890,7 @@ For an accepted session `s` the server sends a context `C` when all of these hol
 
 Values are coalesced per `(context, $source, path)` between flushes (`batchIntervalMs`, default 1000 ms): only the newest value is sent. Each session has a token bucket that fills at `min(server maxBytesPerSec, client maxBytesPerSec) × rate factor` (§15.9) and holds one second of that rate, at least 1400 bytes. Every FLEET_DATA send, first or retransmitted, goes out only when the bucket covers its size; otherwise pending values wait for a later flush and newer values replace them. A packet larger than the bucket can never be covered, so it goes out once the bucket is full and its full size is then charged, leaving the bucket in debt (§15.10).
 
-Whenever a session starts a new fleet stream (first fleet HELLO, a client restart, or a session re-created after a server restart), the server sends a snapshot of the in-scope values from its Signal K tree. It also sends one after a FLEET_DATA left its retransmit queue unacknowledged (§15.5) and, to every session that kept its stream, after fleet sharing restarts on the server (socket recovery), since live values were not collected in between. A snapshot that falls inside the 10 s limit is deferred, not dropped: the server sends it once the limit has passed and values may go to the client (§15.1), to whichever stream the session then has. When a session joins the fleet, the server also queues that vessel's current values for every other accepted session. Joins within 3 s share one walk of the tree; the live deltas seen since that walk are queued after it, keeping each `(context, path)`'s latest value, and walk values for a `(context, path)` those deltas carry are left out, so a shared snapshot carries no value older than the tree's current one and no `$source` that has since stopped writing the path. On a path the walk read from a multi-source `values` map (a tree with no top-level value there), which carries every source, this is done per `(context, path, $source)` instead. A walk taken before fleet sharing stopped is not shared after it restarts, since no live deltas were seen in between, and a tree that cannot be read is neither shared nor taken as empty: the snapshot stays owed and is tried again. A server whose host offers no Signal K tree API (`app.signalk` absent) has no tree to read; its snapshots are empty and are not retried.
+Whenever a session starts a new fleet stream (first fleet HELLO, a client restart, a HELLO from another address, or a session re-created after a server restart), the server sends a snapshot of the in-scope values from its Signal K tree. It also sends one after a FLEET_DATA left its retransmit queue unacknowledged (§15.5) and, to every session that kept its stream, after fleet sharing restarts on the server (socket recovery), since live values were not collected in between. A snapshot that falls inside the 10 s limit is deferred, not dropped: the server sends it once the limit has passed, to whichever stream the session then has. When a session joins the fleet, the server also queues that vessel's current values for every other accepted session. Joins within 3 s share one walk of the tree; the live deltas seen since that walk are queued after it, keeping each `(context, path)`'s latest value, and walk values for a `(context, path)` those deltas carry are left out, so a shared snapshot carries no value older than the tree's current one and no `$source` that has since stopped writing the path. On a path the walk read from a multi-source `values` map (a tree with no top-level value there), which carries every source, this is done per `(context, path, $source)` instead. A walk taken before fleet sharing stopped is not shared after it restarts, since no live deltas were seen in between, and a tree that cannot be read is neither shared nor taken as empty: the snapshot stays owed and is tried again. A server whose host offers no Signal K tree API (`app.signalk` absent) has no tree to read; its snapshots are empty and are not retried.
 
 At most 20000 values wait per session. When a new live value arrives at the limit, the longest-waiting value is dropped (`fleet.pendingEvictions`) and the session is owed a snapshot (subject to the 10 s limit), so a dropped value that does not change again still reaches the client. A snapshot carries values only, so a dropped metadata change is instead forgotten as sent: the next value of that path carries the path's current metadata. A snapshot never drops waiting values: it queues values only while fewer than 10000 wait. A snapshot with more values than fit is queued in key order up to that point, and the rest follows from a current snapshot of the tree each time the queue drains to 5000, so every path is sent with its newest value while the queue stays within its limit. An owed snapshot starts only after such a pass has finished. A FLEET_DATA deferred because the bucket did not cover it is remembered by size, and no new packet is encoded until the bucket covers that size.
 
@@ -903,9 +898,9 @@ At most 20000 values wait per session. When a new live value arrives at the limi
 
 - **One owner per vessel.** If two sessions declare the same `self`, the newer HELLO wins and the older session leaves the fleet. This counts in `fleet.identityConflicts`, except at the same address and port, where the client has restarted. Ownership is a claim by a holder of the key, not a proof of vessel identity.
 - **No ownership by replay.** HELLOs are ordered by `(epoch, timestamp)`: the connection `epoch`, which the client persists and raises on every restart, then the `timestamp`, which is strictly increasing within one client run (HELLO Packet section). Both are covered by the HELLO tag, so no clock agreement with the server is needed, and a client restarted with its clock set back still sends a newer HELLO. A missing or non-numeric field counts as `0`. For each vessel the server records the order of the newest accepted fleet HELLO. While the vessel has a live owner, a HELLO from any other session is ignored (`fleet.replayedHellos`) unless it is strictly newer than the record. The owner's own HELLOs never move the record back. With no live owner, any HELLO is accepted and becomes the record. Records cover up to 1024 vessels; a live owner without a record cannot be displaced until its next HELLO.
-- **No eviction by replay.** A session in the fleet ignores any HELLO that is not strictly newer, in the same order, than the HELLO it was last accepted with (`fleet.replayedHellos`). This check comes first, so an old HELLO without a fleet request, or with an unreadable identity, replayed with a member's source address cannot take that member out of the fleet. Nor can one of another run: the member's fleet data goes on until another run is heard at its address and port that has also said HELLO later (§3, "Address").
+- **No eviction by replay.** A session in the fleet ignores any HELLO that is not strictly newer, in the same order, than the HELLO it was last accepted with (`fleet.replayedHellos`). This check comes first, so an old HELLO without a fleet request, or with an unreadable identity, replayed with a member's source address cannot take that member out of the fleet.
 - **The server's own vessel is not a member.** A HELLO declaring the server's own vessel context is refused (`fleet.identityRejected`); otherwise a member could make that vessel shareable while `includeServerVessel` is `false`. With `includeServerVessel` `true`, HELLOs are accepted while the server cannot yet resolve its own vessel ID; once it resolves, a member already declaring that vessel leaves the fleet and is counted the same way, so the hub's vessel enters the fleet only from the hub. Refusing a claim affects fleet membership only: the session's uplink is then handled like that of any client without fleet sharing, as before the feature, so origin authority covers members' vessels, not the server's own.
-- **Origin authority on the server.** While fleet sharing is enabled, the server drops uplink DATA deltas and METADATA entries from session `X` whose context is the declared `self` of another accepted session (`fleet.originDrops`), so vessel B's data and metadata enter the hub only from B. The exception is an `X` that can be B after a restart. Either the fleet has accepted `X` for B's vessel, or the packet comes from the address and port of B's last new DATA or newer HELLO. And if `X` has said HELLO, its last one is newer than B's, by `(epoch, timestamp)`, and names no other vessel.
+- **Origin authority on the server.** While fleet sharing is enabled, the server drops uplink DATA deltas and METADATA entries from session `X` whose context is the declared `self` of another accepted session (`fleet.originDrops`), so vessel B's data and metadata enter the hub only from B. The exception is an `X` that can be B after a restart. Either the fleet has accepted `X` for B's vessel, or `X` is at the address and port of B. And if `X` has said HELLO, its last one is newer than B's, by `(epoch, timestamp)`, and names no other vessel.
 - **No echo on the client.** The client records every context it received in FLEET_DATA and drops those contexts from its own uplink (`fleet.loopDrops`), live deltas and the values snapshot replayed after a restart alike. Its periodic metadata snapshot leaves them out as well. Its own `self` is never recorded. This holds with `subscription.json` `context: "*"`.
 - **Own uplink is not learned back.** The client also remembers, in memory, each `(context, $source)` it uplinked in the last 10 minutes. A FLEET_DATA update with that context and `$source` is its own data coming back, for example an AIS target in the join snapshot of a hub that restarted and forgot which member relays it (§15.6). The client drops such updates without recording the context (`fleet.ownUplinkDrops`); updates of the same context from other sources are applied and recorded as before.
 - **The record survives restarts.** The local Signal K tree keeps fleet vessels after a socket recovery or a plugin restart, so the recorded set is carried over to the next pipeline of the same connection and saved to `instances/<id>/fleet-learned.json` in the plugin data directory, at most once a minute and when the connection stops. A context not received for 24 h is forgotten, and the set keeps at most 10000 contexts, dropping the least recently received first. A missing or unreadable file starts an empty set.
@@ -920,7 +915,7 @@ Metadata (units, zones, display names) rides inside FLEET_DATA as standard `upda
 
 ### 15.9 Loss-adaptive rate
 
-The server keeps a rate factor per session, starting at 1. A FLEET_DATA counted lost for the first time, because a FLEET_NAK names it or it is still unacknowledged after 2 s, multiplies the factor by 0.7, at most once per second, down to 0.1. What was sent before a change of the client's address (§15.1) does not count. After 2 s without loss the factor grows by 0.05 per second back to 1. The effective rate never drops below 256 bytes/s. The vessel's downlink, usually the slowest hop, therefore sets the pace without configuration, and a burst of loss counts once rather than once per lost packet.
+The server keeps a rate factor per session, starting at 1. A FLEET_DATA counted lost for the first time, because a FLEET_NAK names it or it is still unacknowledged after 2 s, multiplies the factor by 0.7, at most once per second, down to 0.1. After 2 s without loss the factor grows by 0.05 per second back to 1. The effective rate never drops below 256 bytes/s. The vessel's downlink, usually the slowest hop, therefore sets the pace without configuration, and a burst of loss counts once rather than once per lost packet.
 
 ### 15.10 Limits
 

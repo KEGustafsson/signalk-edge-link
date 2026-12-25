@@ -60,8 +60,7 @@ export interface PacketAuthTagOptions extends KeyNormalizationOptions {
    * The sender's connection epoch, mixed into the HMAC when the packet's
    * EPOCH_BOUND_AUTH flag is set. Binding it means a captured packet only
    * authenticates inside the epoch it was sent in, so a replay reaching a
-   * receiver that has no established epoch for the source (the fresh-guard
-   * case that anti-replay cannot otherwise enforce) fails authentication.
+   * receiver that does not know that epoch fails authentication.
    * Omitted or <= 0 reproduces the legacy, epoch-independent tag.
    */
   epoch?: number;

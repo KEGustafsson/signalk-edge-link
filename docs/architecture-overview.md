@@ -73,7 +73,7 @@ Entry point: [`receive.ts`](../src/transport/pipeline/reliable-server/receive.ts
 2. Parse header: check magic `SK`, version and CRC16; verify the HMAC tag on control packets and, with `authenticatedHeaders`, on DATA/METADATA.
 3. Rate limit DATA and METADATA, per session or per source IP ([`sessions.ts`](../src/transport/pipeline/reliable-server/sessions.ts)).
 4. Decrypt DATA: the AES-GCM tag authenticates the payload ([`data-handler.ts`](../src/transport/pipeline/reliable-server/data-handler.ts)).
-5. Run: find the client run that the packet belongs to, wherever it comes from, and refuse what has arrived before ([`runs.ts`](../src/transport/pipeline/reliable-server/runs.ts), [`data-gate.ts`](../src/transport/pipeline/reliable-server/data-gate.ts)).
+5. Run: find the client run that the packet belongs to, and refuse what has arrived before ([`runs.ts`](../src/transport/pipeline/reliable-server/runs.ts), [`data-gate.ts`](../src/transport/pipeline/reliable-server/data-gate.ts)).
 6. Session: one for each run, of which there is a limited number ([`sessions.ts`](../src/transport/pipeline/reliable-server/sessions.ts)).
 7. Sequence: gap detection, NAK for missing sequences, cumulative ACK every `ackInterval`.
 8. Decompress DATA within a size limit. A larger payload is dropped, but its sequence counts as received, so it is not sent again ([`safe-decode.ts`](../src/codec/safe-decode.ts)).

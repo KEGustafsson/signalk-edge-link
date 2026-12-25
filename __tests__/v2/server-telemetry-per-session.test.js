@@ -378,12 +378,13 @@ describe("when another client gets the address", () => {
       secretKey: SECRET_KEY,
       initialSequence: 1_000_000
     });
-    await pipeline.receivePacket(telemetryPacket({ rtt: 900 }, other), SECRET_KEY, rinfo);
+    const elsewhere = { address: "10.0.0.2", port: 2000 };
+    await pipeline.receivePacket(telemetryPacket({ rtt: 900 }, other), SECRET_KEY, elsewhere);
     // It has a session of its own.
-    expect(pipeline.getMetrics().sessions).toMatchObject([{ clientId: null }]);
+    expect(pipeline.getMetrics().sessions).toHaveLength(2);
     expect(metrics.remoteNetworkQuality).toMatchObject({ rtt: 42 });
     await pipeline.receivePacket(telemetryPacket({ jitter: 7 }), SECRET_KEY, rinfo);
-    expect(reported()).toMatchObject([{ name: "alpha", rtt: 42 }]);
+    expect(reported()[0]).toMatchObject({ name: "alpha", rtt: 42 });
     expect(metrics.remoteNetworkQuality).toMatchObject({ rtt: 42, jitter: 7 });
   });
 

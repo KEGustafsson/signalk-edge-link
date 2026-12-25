@@ -189,10 +189,10 @@ async function initBonding(ctx: ConnectionContext, v2: ReliableClient): Promise<
  * Re-send HELLO after a bonding link change.
  *
  * A failover/failback swaps the active link socket, so packets start leaving
- * from a different source port. The server keys sessions and replay guards on
- * `address:port`, so without a fresh HELLO the new port looks like an
- * unhandshaked peer: replay enforcement cannot arm for it and the peer stays
- * unidentified, silently dropping client telemetry.
+ * from a different source port. The server answers where the last HELLO came
+ * from. A server up to 4.5.0 has a session for each `address:port`, so without a
+ * fresh HELLO the peer stays unidentified at the new one, silently dropping
+ * client telemetry.
  */
 function registerBondingHandshakeHooks(ctx: ConnectionContext, v2: ReliableClient): void {
   const { app, instanceId, lifecycle } = ctx;
@@ -254,16 +254,14 @@ async function setupReliableClient(ctx: ConnectionContext): Promise<void> {
   // Bonding must be initialized BEFORE the first HELLO. `udpSendAsync` only
   // routes through a bonding link socket once `mut.bondingManager` is set, so a
   // HELLO sent earlier leaves from the plain socket's ephemeral port while all
-  // subsequent DATA leaves from the bonding link's port. The server keys
-  // sessions and replay guards on address:port, so the session that actually
-  // carries data would never see a handshake: its epoch stays 0 (disabling
-  // replay enforcement) and the peer stays unidentified (dropping all client
-  // telemetry).
+  // subsequent DATA leaves from the bonding link's port. The server would answer
+  // at the wrong port, and a server up to 4.5.0 would never see a handshake in
+  // the session that actually carries data.
   await initBonding(ctx, v2);
   if (lifecycle.isShuttingDown()) return;
 
   // Re-HELLO whenever the active link changes: failover moves the source port
-  // again, which the server sees as a brand-new, unhandshaked peer.
+  // again, to one where the server does not answer before a HELLO.
   registerBondingHandshakeHooks(ctx, v2);
 
   await v2.sendHello(options.udpAddress ?? "", options.udpPort);

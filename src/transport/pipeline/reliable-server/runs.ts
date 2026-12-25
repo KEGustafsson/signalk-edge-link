@@ -6,25 +6,25 @@
  * A run is what a client sends from one start to the next. The epoch in its HELLO
  * names it. A packet belongs to its run wherever it comes from: a HELLO by its epoch,
  * DATA by its sequence, or by the epoch that its tag is bound to. So DATA counts once
- * for its client, and no packet that somebody else sends, from whichever address,
- * changes what the server accepts from it.
+ * for its client, and once that has said hello, no packet that somebody else sends, from
+ * whichever address, changes what the server accepts from it.
  *
- * The address is only where the answers go. It changes when a mobile network gives the
- * client another one, or its router another port. The server goes on there with the
- * same run and session.
+ * A run is where its last HELLO came from. If a mobile network gives the client another
+ * IP address, the server answers its DATA there as well, unless a client has said hello
+ * from there. At a new port of its router it gets no answer, and says hello again.
  *
  * @module transport/pipeline/reliable-server/runs
  */
 
 import {
-  HELLO_WAIT_MS,
   MAX_CLIENT_RUNS,
   MAX_RESENT_PACKETS,
   REPLAY_WINDOW_SIZE as WINDOW
 } from "../../../foundation/constants";
-import { serialAtOrAfter, serialDistance } from "../../../foundation/serial";
-import { HALF, ReceivedSequences } from "../../reliability/received-sequences";
+import { serialDistance } from "../../../foundation/serial";
+import { ReceivedSequences } from "../../reliability/received-sequences";
 import {
+  isOpen,
   isSamePlace,
   peerKeyOf,
   runsAt,
@@ -32,11 +32,9 @@ import {
   type Place,
   type ServerContext
 } from "./context";
-import { confirmAnew } from "./fleet-confirm";
-import { flushSession, goOnAtNewAddress } from "./fleet-sender";
+import { leaveFleet } from "./fleet";
 import { helloNewer, type HelloOrder } from "./fleet-replay";
-import { joinSessions, resetMetadataOrder } from "./hello-resync";
-import { makeRoomAt } from "./sessions";
+import { removeSession, sessionOf } from "./sessions";
 
 /** After an outage of more packets than this, only the next HELLO tells whose they are. */
 const MAX_UNHEARD = 2 ** 16;
@@ -73,15 +71,12 @@ function nearest(
 
 export const labelOf = ({ id }: ClientRun, sequence: number): string => `${id} ${sequence}`;
 
-/** The place of the run for what is of nobody that the server knows. */
-const NOWHERE = { address: "", port: 0 };
-
 const isNamed = ({ epoch }: ClientRun): boolean => epoch > 0;
 
 /** Of a client before 3.0. It sends no epoch and counts from 0 at every start. */
 const isOfOldClient = ({ epoch, lastHello }: ClientRun): boolean => epoch === 0 && !!lastHello;
 
-/** Of a client that the server does not know: it has not said hello, or that got lost. */
+/** Of a client that the server does not know: no HELLO of it has arrived. */
 const isUnnamed = ({ lastHello }: ClientRun): boolean => !lastHello;
 
 /** Whether an old client can have sent this, also if it has restarted unnoticed. */
@@ -117,16 +112,15 @@ export function runOfData(ctx: ServerContext, place: Place, sequence: number): C
     const taken = runs.find((run) => ctx.recent.data.hasLabel(labelOf(run, sequence)));
     if (!taken || here.includes(taken)) return goesOn(here) ?? taken ?? null;
     // From elsewhere, it is of another client that has these sequences too.
-    return goesOn(here) ?? goesOn(runs) ?? unnamedRunAt(ctx, place);
+    return goesOn(here) ?? goesOn(runs) ?? unknownRunAt(ctx, place);
   }
   const distanceOf = (run: ClientRun) => fromRun(run, sequence);
   const named = runs.filter(isNamed);
-  const others = runs.filter((run) => isUnnamed(run) && !isSamePlace(run, NOWHERE));
   return (
     nearest(named, distanceOf) ??
-    nearest(others, distanceOf) ??
+    nearest(here.filter(isUnnamed), distanceOf) ??
     nearest(named, distanceOf, reachOf) ??
-    unnamedRunAt(ctx, place)
+    unknownRunAt(ctx, place)
   );
 }
 
@@ -134,8 +128,9 @@ export function runOfData(ctx: ServerContext, place: Place, sequence: number): C
  * Record DATA of a run. The client is where its packets go on from each other: one alone,
  * further ahead or behind, can be of somebody else.
  */
-export function noteData(run: ClientRun, sequence: number): void {
+export function noteData(ctx: ServerContext, run: ClientRun, sequence: number, place: Place): void {
   const { next, resent, received } = run;
+  markHeard(ctx, run, place);
   received.add(sequence);
   if (next === null) return;
   const behind = serialDistance(sequence, next);
@@ -144,12 +139,15 @@ export function noteData(run: ClientRun, sequence: number): void {
   if (goesOn && !isResent) run.next = (sequence + 1) >>> 0;
 }
 
+const MAX_KNOWN_PLACES = 2 * MAX_CLIENT_RUNS;
 /** Each one costs another try to verify a packet that is bound to an epoch. */
 const MAX_LIKELY_RUNS = 4;
 
 /** The runs that a packet can be bound to the epoch of, the best guess first. */
 export function likelyRuns(ctx: ServerContext, place: Place, dataSequence?: number): ClientRun[] {
-  const here = runsAt(ctx, place).filter(isNamed);
+  // Its tag tells the run, so it can also be of one that has been heard there.
+  const there = [...ctx.runs.values()].filter((run) => isSamePlace(run.from, place));
+  const here = [...runsAt(ctx, place), ...there].filter(isNamed);
   const runs = new Set<ClientRun | undefined>();
   if (dataSequence !== undefined) {
     const has = ({ received }: ClientRun) => received.has(dataSequence);
@@ -165,64 +163,74 @@ export function likelyRuns(ctx: ServerContext, place: Place, dataSequence?: numb
   return ([...runs] as ClientRun[]).slice(0, MAX_LIKELY_RUNS);
 }
 
+/** A new packet of a run has arrived. No two at the same time. */
+function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
+  const { mut } = ctx;
+  mut.lastHeard = Math.max(performance.now(), mut.lastHeard + 0.001);
+  run.heard = mut.lastHeard;
+  run.from = { address, port };
+  // Also after another client at that IP address has said hello.
+  if (isOpen(ctx, run.from)) remember(ctx, peerKeyOf(run.from));
+}
+
+function remember({ knownPlaces }: ServerContext, ...places: string[]): void {
+  for (const place of places) {
+    knownPlaces.delete(place);
+    knownPlaces.add(place);
+  }
+  while (knownPlaces.size > MAX_KNOWN_PLACES) {
+    knownPlaces.delete(knownPlaces.values().next().value!);
+  }
+}
+
 /**
  * Make room for another run: forget one that has no session. There are more runs than
  * sessions. One without a name goes first, because anybody can make those from packets
  * that they have recorded, and else the one that was heard the longest ago.
  */
 function forgetOne({ runs, clientSessions }: ServerContext): void {
-  const past = [...runs.values()].filter(
-    (run) => !clientSessions.has(run.key) && !isSamePlace(run, NOWHERE)
-  );
+  const past = [...runs.values()].filter((run) => !clientSessions.has(run.key));
   const unnamed = past.filter((run) => !isNamed(run));
   const [first, ...others] = unnamed.length > 0 ? unnamed : past;
   runs.delete(others.reduce((a, b) => (b.heard < a.heard ? b : a), first).key);
 }
 
-/**
- * When the server answers a new run at an IP address, if that does not say hello. Where one
- * has said hello before, the client has probably restarted, and its HELLO got lost. Else the
- * server has, and the client goes on.
- */
-function answerAtFrom({ runs }: ServerContext, address: string): number {
-  const isKnown = [...runs.values()].some((run) => run.lastHello && run.address === address);
-  return isKnown ? performance.now() + HELLO_WAIT_MS : 0;
-}
-
 /** Start a run at an address. */
-function addRun(ctx: ServerContext, { address, port }: Place): ClientRun {
+function addRun(
+  ctx: ServerContext,
+  { address, port }: Place,
+  received = new ReceivedSequences()
+): ClientRun {
   const { runs } = ctx;
-  const place = { address, port };
-  // The one for nobody comes on top: the run that it takes something from has to stay.
-  if (runs.size >= MAX_CLIENT_RUNS && !isSamePlace(place, NOWHERE)) forgetOne(ctx);
-  const peerKey = peerKeyOf(place);
+  if (runs.size >= MAX_CLIENT_RUNS) forgetOne(ctx);
+  const peerKey = peerKeyOf({ address, port });
   let key = peerKey;
   for (let n = 2; runs.has(key); n++) key = `${peerKey}#${n}`;
   const run: ClientRun = {
     key,
     id: ++ctx.mut.lastRunId,
-    answerAt: answerAtFrom(ctx, address),
     address,
     port,
+    from: { address, port },
     epoch: 0,
-    received: new ReceivedSequences(),
+    received,
     next: null,
     resent: WINDOW,
     lastHello: null,
-    heard: 0,
-    heardHere: 0
+    heard: 0
   };
   runs.set(key, run);
   return run;
 }
 
-/** There is one for each address, or more if others have moved there. */
-const unnamedRunsAt = (ctx: ServerContext, place: Place): ClientRun[] =>
-  [...ctx.runs.values()].filter((run) => isUnnamed(run) && isSamePlace(run, place));
-
-/** The run at an address for packets of a client that the server does not know. */
-export const unnamedRunAt = (ctx: ServerContext, place: Place): ClientRun =>
-  unnamedRunsAt(ctx, place)[0] ?? addRun(ctx, place);
+/**
+ * The run at an address for packets of a client that the server does not know: it goes on
+ * after a restart of the server, or after a long outage. Null if it has to say hello.
+ */
+export function unknownRunAt(ctx: ServerContext, place: Place): ClientRun | null {
+  if (!isOpen(ctx, place)) return null;
+  return runsAt(ctx, place).find(isUnnamed) ?? addRun(ctx, place);
+}
 
 /**
  * Whether a HELLO is of a run with the same epoch. Two clients can start in the same
@@ -249,168 +257,90 @@ function knownRun(
     : runs.find((run) => run.epoch === epoch && isOfRun(run, sequence, ts));
 }
 
-/** Keep what is of nobody that the server knows. It does not count again either. */
-function addToNobody(ctx: ServerContext, received: ReceivedSequences): void {
-  if (!received.isEmpty()) unnamedRunAt(ctx, NOWHERE).received.takeOver(received);
+/** A HELLO, with the sequence of the client's next DATA in its header. */
+interface Hello {
+  order: HelloOrder;
+  sequence: number;
+  resync: boolean;
 }
 
 /**
- * With a HELLO, a run gets what has arrived without a name where its client goes on: after
- * a restart of the server or a long outage, or from another address. Only there, new DATA
- * of the client is told from a copy by its place. What somebody else has sent from the
- * same address stays without a name.
+ * What has arrived without a name where the client goes on: after a restart of the server, or
+ * from an address that it had not said hello from. It goes on in a session of its own.
  *
- * @param unnamed - the run at the address of the HELLO until now
+ * @returns whether there was something new
  */
-function claim(ctx: ServerContext, run: ClientRun, sequence: number, unnamed?: ClientRun): void {
-  const { next, resent, received } = run;
-  const first = sequence - resent;
-  // Without authenticated headers, anybody can use the sequences that it goes on with.
-  const sources = ctx.authenticatedHeaders ? [...ctx.runs.values()].filter(isUnnamed) : [unnamed];
-  for (const other of sources) {
-    if (!other || other === run) continue;
-    // The packets after the HELLO can have overtaken it, or it is an old one.
-    const canBeAhead = (next === null || other === unnamed) && !other.received.hasClosedGaps;
-    received.takeOverPart(first, resent + (canBeAhead ? WINDOW : 0), other.received);
-  }
-  // Then some of the client's next sequences can seem to have arrived.
-  if (received.hasClosedGaps) addToNobody(ctx, received.keep(sequence - HALF, HALF));
-  if (next === null) addToNobody(ctx, received.keep(first, resent + WINDOW));
-}
-
-/**
- * The run of a HELLO, or null if the server has had a newer one of the same run.
- * `sequence`, in its header, is that of the next DATA of the client.
- */
-export function runOfHello(
+function takeOverUnnamed(
   ctx: ServerContext,
   place: Place,
-  { order, sequence, resync }: { order: HelloOrder; sequence: number; resync: boolean }
-): ClientRun | null {
-  const known = knownRun(ctx, place, order, sequence);
-  if (known?.lastHello && !helloNewer(order, known.lastHello)) {
-    noteCopyFrom(ctx, known, place, sequence);
-    return null;
+  { order, sequence }: Hello,
+  received: ReceivedSequences,
+  resent: number
+): boolean {
+  // Old clients all start at 0. And without authenticated headers, anybody can use the
+  // sequences that this one goes on with.
+  const isAnywhere = ctx.authenticatedHeaders && order.epoch > 0;
+  let hasNew = false;
+  for (const other of [...ctx.runs.values()].filter(isUnnamed)) {
+    const isThere = isSamePlace(other, place);
+    if (!isThere && !isAnywhere) continue;
+    // What was sent after the HELLO can have overtaken it.
+    const count = resent + (other.received.hasClosedGaps ? 0 : WINDOW);
+    const isNew = received.takeOver(other.received, sequence - resent, count);
+    if (isNew || isThere) removeSession(ctx, other.key);
+    hasNew ||= isNew;
   }
-  // Its DATA can have come before: after a restart of the server, or after a long outage.
-  const distanceOf = (other: ClientRun) => fromRun(other, sequence);
-  const unnamed = nearest(unnamedRunsAt(ctx, place), distanceOf, reachOf);
-  const run = known ?? unnamed ?? addRun(ctx, place);
-  run.resent = resync ? MAX_RESENT_PACKETS : WINDOW;
-  if (order.epoch > 0) claim(ctx, run, sequence, unnamed);
-  if (unnamed && unnamed !== run) joinSessions(ctx, run, unnamed);
-  run.next = sequence;
-  if (run.epoch !== order.epoch) {
+  return hasNew;
+}
+
+/** Start a session that knows what has arrived of its run, and asks for what is missing. */
+function startSession(ctx: ServerContext, run: ClientRun, sequence: number): void {
+  removeSession(ctx, run.key);
+  const session = sessionOf(ctx, run);
+  const { received } = run;
+  const arrived = received.arrivedOf(sequence - WINDOW, WINDOW);
+  // Those that have overtaken the HELLO.
+  for (let next = sequence; received.has(next); next = (next + 1) >>> 0) arrived.push(next);
+  arrived.forEach((seq) => session.sequenceTracker.processSequence(seq));
+  // Else the HELLO says where its window starts.
+  session.hasReceivedData = arrived.length > 0;
+}
+
+/** The run of a HELLO, or null if the server has had a newer one of the same run. */
+export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): ClientRun | null {
+  const { order, sequence, resync } = hello;
+  const known = knownRun(ctx, place, order, sequence);
+  if (known?.lastHello && !helloNewer(order, known.lastHello)) return null;
+  const resent = resync ? MAX_RESENT_PACKETS : WINDOW;
+  const received = known?.received ?? new ReceivedSequences();
+  // Else some of the client's next ones could seem to have arrived.
+  if (received.hasClosedGaps) received.forgetFrom(sequence);
+  const hasMore = takeOverUnnamed(ctx, place, hello, received, resent);
+  const run = known ?? addRun(ctx, place, received);
+  if (!known) {
     run.epoch = order.epoch;
     // Both are in ms, and it sends a packet in each at most.
-    run.received.begin(sequence, order.ts - order.epoch, run.resent);
+    received.begin(sequence, order.ts - order.epoch, resent);
   }
+  run.next = sequence;
+  run.resent = resent;
   run.lastHello = order;
-  noteHeardFrom(ctx, run, place, sequence);
+  remember(ctx, place.address, peerKeyOf(place));
+  markHeard(ctx, run, place);
+  move(ctx, run, place);
+  if (hasMore) startSession(ctx, run, sequence);
   return run;
 }
 
-/** The old address of a client is given up after this long. */
-const QUIET_MS = 2000;
-
-/** Until then, a client that reports its fleet data is asked there this often. */
-const ASK_MS = 500;
-
-/** Whether a client has reported fleet data from the address that the server sends to. */
-const isReporting = ({ clientSessions }: ServerContext, { key }: ClientRun): boolean =>
-  !!clientSessions.get(key)?.fleet?.confirmed;
-
-/** Whether the fleet data that the server sends to a client does not arrive. */
-function isOutOfReach({ clientSessions }: ServerContext, { key }: ClientRun): boolean {
-  const awaiting = clientSessions.get(key)?.fleet?.awaiting;
-  return !!awaiting && awaiting.since <= performance.now() - QUIET_MS;
-}
-
-/** New DATA or a newer HELLO of a run came from `place`, with `sequence` in its header. */
-export function noteHeardFrom(
-  ctx: ServerContext,
-  run: ClientRun,
-  place: Place,
-  sequence: number
-): void {
-  // No two at the same time.
-  ctx.mut.lastHeard = Math.max(performance.now(), ctx.mut.lastHeard + 0.001);
-  run.heard = ctx.mut.lastHeard;
-  run.from = { address: place.address, port: place.port };
-  if (isSamePlace(run, place)) {
-    run.heardHere = run.heard;
-    // If nothing arrives there, somebody who is faster sends what the client sends.
-    if (!isOutOfReach(ctx, run)) run.visit = undefined;
-  } else if (!ctx.clientSessions.has(run.key)) {
-    move(ctx, run, place);
-  } else if (!run.visit || !isSamePlace(run.visit, place)) {
-    noteVisit(ctx, run, place, sequence);
-  }
-}
-
-/** A packet of a run came from `place` that has come before. Anybody can have sent it. */
-export function noteCopyFrom(
-  ctx: ServerContext,
-  run: ClientRun,
-  place: Place,
-  sequence: number
-): void {
-  const isLost = isOutOfReach(ctx, run);
-  const { visit } = run;
-  if (!isSamePlace(run, place)) {
-    if (isLost && !visit) noteVisit(ctx, run, place, sequence);
-  } else if (visit && !isLost && !isReporting(ctx, run)) {
-    // Somebody who is faster sends what the client sends. One from before that is just late.
-    if (serialAtOrAfter(sequence, visit.sequence)) run.visit = undefined;
-  }
-}
-
-function noteVisit(
-  ctx: ServerContext,
-  run: ClientRun,
-  { address, port }: Place,
-  sequence: number
-): void {
-  // Its packets can come from more than one, while nothing comes from the old address.
-  const { stream, nextSeq } = ctx.clientSessions.get(run.key)?.fleet ?? {};
-  const since = performance.now();
-  run.visit = { since, sequence, stream, nextSeq, ...run.visit, address, port };
-  askWhetherThere(ctx, run);
-}
-
-/** Send fleet data to the old address, if need be without values. noteArrival gets the answer. */
-function askWhetherThere(ctx: ServerContext, run: ClientRun): void {
-  const { key, visit, askAt = 0 } = run;
-  const now = performance.now();
-  if (!visit || !isReporting(ctx, run) || now < askAt) return;
-  run.askAt = now + ASK_MS;
-  void flushSession(ctx, ctx.clientSessions.get(key)!, true);
-}
-
-/**
- * Go on at the new address of each client that has not shown for a while that it is still
- * at the old one: with packets from there (noteHeardFrom, noteCopyFrom), or with a report of
- * what was sent there since (noteArrival), which the byte budget may not have allowed.
- */
-export function followClients(ctx: ServerContext): void {
-  const last = performance.now() - QUIET_MS;
-  for (const run of ctx.runs.values()) {
-    if (run.visit && run.visit.since <= last) move(ctx, run, run.visit);
-    else askWhetherThere(ctx, run);
-  }
-}
-
+/** Send the answers to where the HELLO came from. The fleet stream starts anew there. */
 function move(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
+  if (isSamePlace(run, { address, port })) return;
   ctx.app.debug(`[v2-server] client ${run.key} moved from ${peerKeyOf(run)} to ${address}:${port}`);
+  Object.assign(run, { address, port });
   const session = ctx.clientSessions.get(run.key);
-  if (session) {
-    makeRoomAt(ctx, address, run);
-    Object.assign(session, { address, port });
-    // Somebody else can have sent a packet of the client from there.
-    if (session.fleet) confirmAnew(session, run);
-    // And METADATA from the last address, which looked like the client's.
-    if (!ctx.epochBoundAuth) resetMetadataOrder(session);
-  }
-  Object.assign(run, { address, port, visit: undefined, heardHere: run.heard });
-  if (session) void goOnAtNewAddress(ctx, session);
+  if (!session) return;
+  // Metadata that it has sent on the way can have been refused. Its last ACK is due again, but
+  // after the HELLO_ACK: when an ACK ends a silence, the client says hello once more.
+  Object.assign(session, { address, port, metaRequested: false, lastAckSeq: null });
+  leaveFleet(ctx, session);
 }

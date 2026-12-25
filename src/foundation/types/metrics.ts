@@ -163,8 +163,9 @@ export interface Metrics {
   naksSent?: number;
   duplicatePackets?: number;
   dataPacketsReceived?: number;
-  /** DATA, METADATA and HELLO packets refused because they have arrived before, or may have (H3).
-   *  DATA that its session has a record of counts in `duplicatePackets` instead. */
+  /** DATA, METADATA and HELLO packets refused because they have arrived before, or may have
+   *  (H3), or because their client has to say HELLO first. DATA that its session has a
+   *  record of counts in `duplicatePackets` instead. */
   replayedPackets?: number;
   /** Packets refused because the peers disagree about `epochBoundAuth`. */
   epochAuthMismatches?: number;
@@ -270,8 +271,8 @@ export interface FleetMetrics {
   snapshotsSent: number;
   /** FLEET_ACK/FLEET_NAK naming a stream the session no longer uses. */
   staleStreamPackets: number;
-  /** FLEET_DATA dropped after exhausting retransmits or a change of the client's
-   *  address, evicted from the queue, or too large for one UDP datagram. */
+  /** FLEET_DATA dropped after exhausting retransmits, evicted from the queue,
+   *  or too large for one UDP datagram. */
   packetsAbandoned: number;
   /** Loss-driven rate cuts across all sessions. */
   rateBackoffs: number;

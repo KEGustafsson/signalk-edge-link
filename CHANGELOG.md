@@ -47,9 +47,10 @@ All notable changes to signalk-edge-link are documented here.
   acknowledges data after 5 seconds or more without an answer.
 - When a router gave a client another port, an Advanced (v3) server lost 30 seconds
   or more of its data, until the client noticed and introduced itself again. With
-  `epochBoundAuth`, another address did the same. The server now takes the client's
-  data from there at once. With `authenticatedHeaders` off, it learns only from the
-  client's next introduction whose data it is.
+  `epochBoundAuth` or fleet sharing, another IP address did the same. The server now
+  takes the client's data from there at once. The data of other boats still follows
+  only with the client's next introduction. With `authenticatedHeaders` off, all of
+  it waits for that, as before.
 - With more than five boats behind one router, an Advanced (v3) server closed their
   sessions in turn, all the time. They got hardly any fleet data, and were asked for
   their metadata again and again. The limit of five for one IP address now holds only

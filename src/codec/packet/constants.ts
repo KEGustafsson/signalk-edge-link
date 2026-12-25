@@ -66,8 +66,7 @@ export const PacketFlags = Object.freeze({
   AUTHENTICATED_HEADER: 0x10, // bit 4
   // bit 5: the trailing HMAC tag additionally covers the peer's connection
   // epoch, so a captured packet is only valid inside the epoch it was sent in.
-  // Without this, a replay from a source address the receiver has never seen
-  // lands on a fresh anti-replay guard (epoch 0) that cannot enforce anything.
+  // Without this, a receiver that has restarted cannot tell a replay.
   // Opt-in; both peers must enable `epochBoundAuth`, because a peer that does
   // not know this bit computes the tag without the epoch and every packet
   // fails authentication.
