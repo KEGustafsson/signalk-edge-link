@@ -12,6 +12,7 @@ const {
 } = require("../../src/transport/pipeline/reliable-server/context");
 const { runOfData, runOfHello } = require("../../src/transport/pipeline/reliable-server/runs");
 const {
+  expireIdleSessions,
   removeSession,
   sessionOf
 } = require("../../src/transport/pipeline/reliable-server/sessions");
@@ -483,6 +484,18 @@ test.each([
   removeSession(ctx, owner.key);
   expect(reject()).toBe(isRejected);
   expect(ctx.metrics.fleet.originDrops).toBe(isRejected ? 2 : 0);
+});
+
+test("others can send the data of a member's vessel as soon as its session has expired", () => {
+  const { ctx, session } = makeServer({});
+  const other = sessionAt(ctx, ELSEWHERE);
+  const isRejected = () => fleetOriginRejected(ctx, { context: "vessels.me", updates: [] }, other);
+  session.lastPacketTime -= ctx.SESSION_IDLE_TTL_MS;
+  expireIdleSessions(ctx);
+  expect([ctx.clientSessions.size, isRejected()]).toEqual([2, true]);
+  session.lastPacketTime -= 1000;
+  expireIdleSessions(ctx);
+  expect([ctx.clientSessions.size, isRejected()]).toEqual([1, false]);
 });
 
 // The run of the session has started at 2000 and said hello at 5000.
