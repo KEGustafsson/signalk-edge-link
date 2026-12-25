@@ -391,6 +391,10 @@ The server also sends it, independent of those options and of their limits:
   does not hold, at most once per second per session. It is repeated while
   such references keep arriving, so a lost request is not final.
 
+A request that cannot be sent, for example because another client has the
+address by now, waits for the client's next HELLO, as long as the session
+lasts.
+
 On receipt the client clears its value-dedup and `pathThrottle` baselines and
 sends every structured `source` again on its next update, even when the
 replay itself is rate-limited. The client

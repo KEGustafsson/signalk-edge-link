@@ -153,6 +153,7 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
+    isStatusDue: false,
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
     lastSourceRefRequestAt: 0,
@@ -405,7 +406,13 @@ export async function sendFullStatusRequest(
 ): Promise<void> {
   bindBuilderEpochForPeer(ctx, session.key);
   const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  if (await sendToClient(ctx, session, packet)) {
+  let isSent = false;
+  try {
+    isSent = await sendToClient(ctx, session, packet);
+  } finally {
+    session.isStatusDue = !isSent;
+  }
+  if (isSent) {
     ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent for client ${session.key}`);
   }
 }

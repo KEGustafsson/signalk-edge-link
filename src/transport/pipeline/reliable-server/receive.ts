@@ -229,8 +229,9 @@ function primeSessionRequests(ctx: ServerContext, session: ClientSession, secret
     });
   }
   // If the operator enabled full-status-on-restart, also request a values
-  // snapshot. Capped at one per session.
-  if (!session.statusRequested && state.options?.requestFullStatusOnRestart) {
+  // snapshot. Capped at one per session. Also if one could not be sent before.
+  const isFirst = !session.statusRequested && state.options?.requestFullStatusOnRestart;
+  if (isFirst || session.isStatusDue) {
     session.statusRequested = true;
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
       app.debug(

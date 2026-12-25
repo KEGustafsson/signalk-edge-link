@@ -86,6 +86,9 @@ export interface ClientSession {
    *  cap outbound requests at exactly one per session lifetime. Reset on
    *  sender-restart detection so a restarted client gets re-primed. */
   statusRequested: boolean;
+  /** The last FULL_STATUS_REQUEST could not be sent, for example because another client has
+   *  the address by now. It is due at the client's next HELLO. */
+  isStatusDue: boolean;
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */
   valueDedupState: ValueDedupState | null;

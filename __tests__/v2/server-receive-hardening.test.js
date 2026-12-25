@@ -19,6 +19,7 @@ const {
 const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
 const {
   expireIdleSessions,
+  sendFullStatusRequest,
   sendNAK,
   sendPeriodicACKs
 } = require("../../lib/transport/pipeline/reliable-server/sessions");
@@ -362,6 +363,22 @@ test("all that is missing is asked for at once, also if it takes several packets
     return ctx.packetParser.parseNAKPayload(payload).length;
   });
   expect(missing).toEqual([256, 256, 88]);
+});
+
+test("a request for the full state that could not be sent is sent at the next HELLO", async () => {
+  const ctx = makeCtx(makeApp());
+  await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+  const { send } = ctx.state.socketUdp;
+  ctx.state.socketUdp.send = (_data, _port, _address, done) => done(new Error("unreachable"));
+  const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+  await expect(request).rejects.toThrow("unreachable");
+  ctx.state.socketUdp.send = send;
+  for (let i = 0; i < 2; i++) {
+    await sleep(2);
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+  }
+  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+  expect(requests).toHaveLength(1);
 });
 
 describe("F15/F16: clients behind one address", () => {

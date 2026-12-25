@@ -1694,6 +1694,39 @@ describe("a boat", () => {
     expect(isSentTo(next, PacketType.META_REQUEST)).toBe(true);
   });
 
+  test.each([
+    ["another server asks for that", {}, () => server.pipeline.requestFullStatusFromAllClients()],
+    ["its session starts anew", { requestFullStatusOnRestart: true }, () => {}]
+  ])(
+    "is asked for its state at its next HELLO if %s while it cannot be reached",
+    async (_, options, ask) => {
+      startServer(options);
+      await start("aurora", 2000, SPOT);
+      await sail("aurora", 2);
+      boats.aurora.at = null;
+      await pass(400);
+      await start("borealis", 3000, SPOT);
+      const next = { ...SPOT, port: 1001 };
+      const asked = () =>
+        answers.filter(
+          ({ to, type }) =>
+            to === `${next.address}:${next.port}` && type === PacketType.FULL_STATUS_REQUEST
+        ).length;
+      mute = true;
+      boats.aurora.at = next;
+      await sail("aurora", 1);
+      ask();
+      await settle();
+      expect(asked()).toBe(0);
+      mute = false;
+      for (let i = 0; i < 2; i++) {
+        await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+        await settle();
+      }
+      expect(asked()).toBe(1);
+    }
+  );
+
   // As clients before 4.1.
   test.each([
     ["at another IP address", ELSEWHERE, 0],
