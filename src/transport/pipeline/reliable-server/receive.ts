@@ -26,6 +26,7 @@ import {
 } from "./sessions";
 import { handleMetadataPacket } from "./metadata";
 import { handleDataPacket } from "./data-handler";
+import { releaseVessels } from "./fleet";
 import { handleFleetHello } from "./fleet-hello";
 import { ensureFleetMetrics } from "../../fleet/common";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
@@ -321,6 +322,8 @@ async function dispatchByType(
   rinfo?: Place,
   verified?: ClientRun
 ): Promise<void> {
+  // Now, not later: this packet can take the place of a member's session, but not send its data.
+  releaseVessels(ctx);
   switch (parsed.type) {
     case PacketType.HEARTBEAT: {
       ctx.app.debug("v2 heartbeat received");

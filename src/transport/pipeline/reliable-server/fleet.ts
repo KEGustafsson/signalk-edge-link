@@ -212,7 +212,7 @@ export function memberSession(ctx: ServerContext, context: string): ClientSessio
 
 /** Release the vessels whose member's session has ended, also if the client has another one now. */
 export function releaseVessels(ctx: ServerContext): void {
-  for (const context of [...(ctx.fleet?.members.keys() ?? [])]) memberSession(ctx, context);
+  for (const context of ctx.fleet?.members.keys() ?? []) memberSession(ctx, context);
 }
 
 /** The members, but not those whose address another client has by now. */

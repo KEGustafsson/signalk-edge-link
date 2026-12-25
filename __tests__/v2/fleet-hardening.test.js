@@ -31,8 +31,12 @@ const {
 } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
 const { handleFleetHello } = require("../../src/transport/pipeline/reliable-server/fleet-hello");
 const { encodeFleetIdentity } = require("../../src/codec/fleet-identity");
-const { FLEET_CAPABILITY, FLEET_MAX_RETRANSMITS } = require("../../src/foundation/constants");
-const { PacketParser, PacketType } = require("../../src/codec/packet-codec");
+const {
+  FLEET_CAPABILITY,
+  FLEET_MAX_RETRANSMITS,
+  MAX_CLIENT_SESSIONS
+} = require("../../src/foundation/constants");
+const { PacketBuilder, PacketParser, PacketType } = require("../../src/codec/packet-codec");
 const { decodeFleetPayload } = require("../../src/codec/fleet-payload");
 const { makeMetricsApi } = require("../helpers/metrics-fixture");
 
@@ -501,6 +505,33 @@ test.each([
   expect([...ctx.clientSessions.values()]).toEqual([other]);
   releaseVessels(ctx);
   expect(isRejected()).toBe(false);
+});
+
+test("a full server refuses the data of a member's vessel in the packet that takes its session, not in the next", async () => {
+  const { ctx, session } = makeServer({});
+  ctx.app.handleMessage = jest.fn();
+  for (let i = 1; i < MAX_CLIENT_SESSIONS; i++) {
+    sessionAt(ctx, { address: `10.0.1.${i}`, port: 1 });
+  }
+  // It has been silent for longer than all others.
+  session.lastPacketTime -= 1000;
+  const delta = { context: "vessels.me", updates: [{ values: [{ path: "a", value: 1 }] }] };
+  const content = brotliCompressSync(Buffer.from(JSON.stringify([delta])));
+  const builder = new PacketBuilder({
+    protocolVersion: 3,
+    secretKey,
+    initialSequence: 1_000_000,
+    authenticatedHeaders: true
+  });
+  const counts = [];
+  for (let i = 0; i < 2; i++) {
+    const flags = { compressed: true, encrypted: true };
+    const packet = builder.buildDataPacket(encryptBinary(content, secretKey), flags);
+    await receivePacket(ctx, packet, secretKey, { address: "10.0.2.1", port: 1 });
+    expect(ctx.clientSessions.has(session.key)).toBe(false);
+    counts.push(ctx.app.handleMessage.mock.calls.length);
+  }
+  expect(counts).toEqual([0, 1]);
 });
 
 // The run of the session has started at 2000 and said hello at 5000.
