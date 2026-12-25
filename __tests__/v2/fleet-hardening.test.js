@@ -688,6 +688,18 @@ test("no HELLO_ACK goes to a client that is replaced while the fleet data of ano
   expect(ports).toEqual([1]);
 });
 
+test("of each client, the last sign from its address and from where it is now is kept", () => {
+  const { ctx } = makeServer({});
+  const run = greet(ctx, HERE, { epoch: 1, ts: 1000 });
+  for (const place of [HERE, ELSEWHERE, HERE, ELSEWHERE]) {
+    noteData(ctx, run, (run.signs[0].sequence + 1) >>> 0, place);
+  }
+  expect(run.signs).toMatchObject([
+    { ...ELSEWHERE, sequence: 4 },
+    { ...HERE, sequence: 3 }
+  ]);
+});
+
 describe("two clients at one address", () => {
   const start = () => {
     const { ctx } = makeServer({});

@@ -328,7 +328,7 @@ async function dispatchByType(
       ctx.app.debug("v2 heartbeat received");
       const run = verified ?? (rinfo && runOfHeartbeat(ctx, rinfo, parsed.sequence));
       const session = run && ctx.clientSessions.get(run.key);
-      if (run && rinfo) noteSign(ctx, run, rinfo);
+      if (run && rinfo) noteSign(ctx, run, rinfo, (parsed.sequence - 1) >>> 0);
       noteHeard(ctx, session);
       if (session) requestStatusIfDue(ctx, session, secretKey);
       return;

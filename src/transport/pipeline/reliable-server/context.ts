@@ -124,6 +124,15 @@ export interface Place {
   port: number;
 }
 
+/** What the last packet of a client from a place tells: also a HEARTBEAT, or DATA that has
+ *  arrived before. */
+export interface Sign extends Place {
+  /** When it came, as {@link ClientRun.heard}. */
+  at: number;
+  /** The last DATA that the client has sent, by the numbers that came from there lately. */
+  sequence: number;
+}
+
 /** Where a client has got to with its numbered METADATA envelopes of one kind. */
 export interface EnvelopeOrder {
   /** The newest number, used to drop stale envelopes that UDP reorders. Null before the first. */
@@ -184,11 +193,8 @@ export interface ClientRun extends Place {
   /** When another client got its address ({@link takeAddress}), if nothing new has come from
    *  this one there since. Else Infinity. */
   replacedAt: number;
-  /** The same of the last sign that it is still at {@link from}: also a HEARTBEAT, or DATA that
-   *  has arrived before. */
-  seenAt: number;
-  /** The same for its address. */
-  addressSeenAt: number;
+  /** The last signs that it is still at {@link from} and at its address, the newest first. */
+  signs: Sign[];
   /** The last one to its client, and those to an unknown client that goes on in this run. */
   statusRequests: StatusRequest[];
   /** The vessel that the fleet has accepted its client for. */
@@ -214,7 +220,7 @@ export interface ServerMutableState {
   lastAuthHeaderMismatchWarnAt: number;
   telemetryOwnerSessionKey: string | null;
   telemetryOwnerLastSeen: number;
-  /** The newest {@link ClientRun.seenAt}. */
+  /** The newest {@link Sign.at}. */
   lastHeard: number;
   /** The last {@link ClientRun.id}. */
   lastRunId: number;
@@ -386,15 +392,15 @@ export const SILENT_MS = 150_000;
 /** Hardly any network gives an address and port to somebody else this soon after a packet. */
 export const LATELY_MS = 15_000;
 
-/** When the last sign of a client came from a place, as {@link ClientRun.seenAt}. */
-function lastSignAt(run: ClientRun, place: Place): number {
-  if (isSamePlace(run.from, place)) return run.seenAt;
-  return isSamePlace(run, place) ? run.addressSeenAt : -Infinity;
-}
+/** The last sign of a client from a place. */
+export const signFrom = ({ signs }: ClientRun, place: Place): Sign | undefined =>
+  signs.find((sign) => isSamePlace(sign, place));
+
+/** When that came. */
+const lastSignAt = (run: ClientRun, place: Place): number => signFrom(run, place)?.at ?? -Infinity;
 
 /** Where the last sign of a client came from: where it was heard last, or its address. */
-export const lastPlaceOf = (run: ClientRun): Place =>
-  run.addressSeenAt > run.seenAt ? run : run.from;
+export const lastPlaceOf = (run: ClientRun): Place => run.signs[0] ?? run.from;
 
 /** When the last HELLO of a run came from a place, as {@link ClientRun.heard}. Else 0. */
 const greetedAt = (run: ClientRun, place: Place): number =>

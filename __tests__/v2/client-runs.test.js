@@ -2166,6 +2166,26 @@ describe("a boat", () => {
   );
 
   test.each([
+    ["", ELSEWHERE, false],
+    [", where that one was before", SPOT, true]
+  ])(
+    "gets no ACK of another one with nearly the same numbers before its own HELLO%s",
+    async (_, at, isGone) => {
+      startServer();
+      await start("aurora", 2000, SPOT, { initialSequence: 5000 });
+      await sail("aurora", 10);
+      if (isGone) {
+        leave("aurora");
+        await pass(16);
+      }
+      await start("borealis", 3000, null, { initialSequence: 4980 });
+      boats.borealis.at = at;
+      await sail("borealis", 5);
+      expect(received("borealis")).toHaveLength(5);
+    }
+  );
+
+  test.each([
     ["", 22],
     [", also after a long time", 172]
   ])(

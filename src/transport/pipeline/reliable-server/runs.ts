@@ -21,7 +21,7 @@ import {
   MAX_RESENT_PACKETS,
   REPLAY_WINDOW_SIZE as WINDOW
 } from "../../../foundation/constants";
-import { serialAtOrAfter, serialDistance } from "../../../foundation/serial";
+import { serialAhead, serialAtOrAfter, serialDistance } from "../../../foundation/serial";
 import { ReceivedSequences } from "../../reliability/received-sequences";
 import {
   isOpen,
@@ -30,6 +30,7 @@ import {
   peerKeyOf,
   runsAt,
   saidHelloLater,
+  signFrom,
   SILENT_MS,
   takeAddress,
   type ClientRun,
@@ -155,7 +156,7 @@ function hasFallenSilent(ctx: ServerContext, client: ClientRun, { cameAt }: Clie
  */
 export function noteData(ctx: ServerContext, run: ClientRun, sequence: number, place: Place): void {
   const { next, resent, received } = run;
-  markHeard(ctx, run, place);
+  markHeard(ctx, run, place, sequence);
   if (run.cameAt && isSamePlace(run, place)) {
     takeAddress(ctx, run, (other) => hasFallenSilent(ctx, other, run));
   }
@@ -183,11 +184,26 @@ export function runOfHeartbeat(
   return nearest(there, (run) => fromRun(run, sequence), reachOf);
 }
 
-/** A packet shows that a client is still where it was heard last, or at its address. */
-export function noteSign(ctx: ServerContext, run: ClientRun, place: Place): void {
-  const now = nextMoment(ctx);
-  if (isSamePlace(run.from, place)) run.seenAt = now;
-  if (isSamePlace(run, place)) run.addressSeenAt = now;
+/**
+ * A packet shows that a client is still where it was heard last, or at its address.
+ *
+ * @param sequence - of the last DATA that the client has sent, as the packet tells: its own, or
+ *   the one before the next in a HEARTBEAT or HELLO
+ */
+export function noteSign(
+  ctx: ServerContext,
+  run: ClientRun,
+  { address, port }: Place,
+  sequence: number
+): void {
+  const isKnown = (place: Place) => isSamePlace(place, run) || isSamePlace(place, run.from);
+  const sign = { address, port, at: nextMoment(ctx), sequence };
+  if (!isKnown(sign)) return;
+  const last = signFrom(run, sign);
+  // One that is late does not count. But after a silence, another client can be there.
+  const isLate = last && last.at >= sign.at - LATELY_MS && serialAhead(last.sequence, sequence);
+  if (isLate) sign.sequence = last.sequence;
+  run.signs = [sign, ...run.signs.filter((other) => other !== last && isKnown(other))];
 }
 
 const MAX_KNOWN_PLACES = 2 * MAX_CLIENT_RUNS;
@@ -221,10 +237,15 @@ function nextMoment({ mut }: ServerContext): number {
 }
 
 /** A new packet of a run has arrived. */
-function markHeard(ctx: ServerContext, run: ClientRun, { address, port }: Place): void {
+function markHeard(
+  ctx: ServerContext,
+  run: ClientRun,
+  { address, port }: Place,
+  sequence: number
+): void {
   run.from = { address, port };
-  noteSign(ctx, run, run.from);
-  run.heard = run.seenAt;
+  noteSign(ctx, run, run.from, sequence);
+  run.heard = run.signs[0].at;
   if (isSamePlace(run, run.from)) {
     run.replacedAt = Infinity;
     trustStreamAgain(ctx, run);
@@ -281,8 +302,7 @@ function addRun(
     greeted: 0,
     cameAt: 0,
     replacedAt: Infinity,
-    seenAt: 0,
-    addressSeenAt: 0,
+    signs: [],
     statusRequests: [],
     envelopes: {
       metadata: { last: null, chunks: new Map() },
@@ -406,7 +426,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   run.lastHello = order;
   remember(ctx, place.address, peerKeyOf(place));
   move(ctx, run, place);
-  markHeard(ctx, run, place);
+  markHeard(ctx, run, place, (sequence - 1) >>> 0);
   run.greeted = run.heard;
   if (!wasThere) run.cameAt = run.heard;
   if (taken.length > 0) goOnInSession(ctx, run, sequence);

@@ -369,9 +369,12 @@ export async function sendAck(ctx: ServerContext, session: ClientSession): Promi
     return;
   }
   const ackSeq = (expectedSeq - 1) >>> 0;
-  const run = ctx.runs.get(key);
-  const place = run ? lastPlaceOf(run) : session;
-  session.isAckKeptBack = !isAt(ctx, session, place);
+  const sign = ctx.runs.get(key)?.signs[0];
+  const place = sign ?? session;
+  // What comes from there can be of another client that has nearly the same numbers. An ACK that
+  // is ahead of it could do harm there.
+  session.isAckKeptBack =
+    (!!sign && serialAhead(ackSeq, sign.sequence)) || !isAt(ctx, session, place);
   session.lastAckSeq = ackSeq;
   session.lastAckSentAt = Date.now();
   if (session.isAckKeptBack) return;

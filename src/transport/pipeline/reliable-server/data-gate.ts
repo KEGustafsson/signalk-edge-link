@@ -52,7 +52,7 @@ function refuse(
     metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
     // The client sends it again, so it has not got the ACK. If that comes from the address of
     // its last HELLO, it is there, even if somebody was faster with a copy from elsewhere.
-    noteSign(ctx, run, place);
+    noteSign(ctx, run, place, sequence);
     void sendAck(ctx, session);
     requestStatusIfDue(ctx, session, ctx.state.options?.secretKey ?? "");
     return;
