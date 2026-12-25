@@ -24,6 +24,7 @@ import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/
 import type { ListedSender } from "./senders";
 import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
+import { hasPassed } from "../../../foundation/elapsed";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -323,7 +324,7 @@ function createMutableState(): ServerMutableState {
   return {
     ackTimer: null,
     metricsInterval: null,
-    lastMetricsTime: Date.now(),
+    lastMetricsTime: performance.now(),
     lastBytesReceived: 0,
     lastPacketsReceived: 0,
     previousSourceMissingIdentity: 0,
@@ -342,14 +343,14 @@ export function preAuthRateLimited(ctx: ServerContext, address: string): boolean
   const { preAuthByIp } = ctx;
   const now = Date.now();
   let entry = preAuthByIp.get(address);
-  if (!entry || now - entry.windowStart >= UDP_RATE_LIMIT_WINDOW) {
+  if (!entry || hasPassed(entry.windowStart, UDP_RATE_LIMIT_WINDOW, now)) {
     entry = { count: 0, windowStart: now };
     preAuthByIp.set(address, entry);
     // Opportunistically prune stale IP entries so the map cannot grow without
     // bound under source-IP spoofing.
     if (preAuthByIp.size > MAX_CLIENT_SESSIONS * 4) {
       for (const [ip, e] of preAuthByIp) {
-        if (now - e.windowStart >= UDP_RATE_LIMIT_WINDOW) {
+        if (hasPassed(e.windowStart, UDP_RATE_LIMIT_WINDOW, now)) {
           preAuthByIp.delete(ip);
         }
       }

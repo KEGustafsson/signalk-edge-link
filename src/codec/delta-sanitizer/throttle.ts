@@ -4,6 +4,7 @@
 
 import type { Delta, DeltaUpdate, DeltaValue } from "../../foundation/types";
 import { PATH_THROTTLE_STATE_MAX } from "../../foundation/constants";
+import { hasPassed } from "../../foundation/elapsed";
 import type { DeltaPayload } from "./internal";
 import { mapDeltaPayload } from "./internal";
 
@@ -66,7 +67,7 @@ function shouldDropValue(
   if (last === undefined) {
     return false;
   }
-  if (rule.minIntervalMs !== undefined && nowMs - last.atMs < rule.minIntervalMs) {
+  if (rule.minIntervalMs !== undefined && !hasPassed(last.atMs, rule.minIntervalMs, nowMs)) {
     return true;
   }
   if (

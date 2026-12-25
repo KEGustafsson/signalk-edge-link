@@ -195,12 +195,11 @@ export function buildReliabilitySettings(
 
 /** Construct the initial mutable runtime state for a fresh pipeline. */
 export function createMutableState(): ClientMutableState {
-  const now = Date.now();
   return {
     congestionAdjustInterval: null,
     bondingManager: null,
     metricsInterval: null,
-    lastMetricsTime: now,
+    lastMetricsTime: performance.now(),
     lastBytesSent: 0,
     lastPacketsSent: 0,
     lastRetransmissions: 0,

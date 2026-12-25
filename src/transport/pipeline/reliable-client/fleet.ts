@@ -34,6 +34,7 @@ import {
   FLEET_NAK_WINDOW_MS,
   HELLO_PAYLOAD_MAX_BYTES
 } from "../../../foundation/constants";
+import { hasPassed } from "../../../foundation/elapsed";
 import { ensureFleetMetrics } from "../../fleet/common";
 import type {
   Delta,
@@ -63,9 +64,9 @@ export interface FleetClientRuntime {
   tracker: SequenceTracker;
   replay: ReplayWindow;
   learnedContexts: LearnedContexts;
-  /** Newest applied timestamp per (context, $source, path). A retransmitted
-   *  packet can arrive after a newer one; its older values must not win. */
-  appliedTimes: Map<string, number>;
+  /** Newest applied timestamp per (context, $source, path), and the performance.now() of
+   *  that. A retransmitted packet can arrive after a newer one; its older values must not win. */
+  appliedTimes: Map<string, { at: number; since: number }>;
   lastFleetPacketAt: number;
   lastAckSentAt: number;
   ackTimer: ReturnType<typeof setTimeout> | null;
@@ -246,11 +247,12 @@ function scheduleAck(ctx: ClientContext): void {
   if (!fleet || fleet.ackTimer) {
     return;
   }
-  const wait = FLEET_ACK_MIN_INTERVAL_MS - (Date.now() - fleet.lastAckSentAt);
-  if (wait <= 0) {
+  const now = Date.now();
+  if (hasPassed(fleet.lastAckSentAt, FLEET_ACK_MIN_INTERVAL_MS, now)) {
     sendAck(ctx);
     return;
   }
+  const wait = fleet.lastAckSentAt + FLEET_ACK_MIN_INTERVAL_MS - now;
   fleet.ackTimer = setTimeout(() => {
     fleet.ackTimer = null;
     sendAck(ctx);
@@ -336,7 +338,7 @@ export function handleHelloAck(ctx: ClientContext, parsed: ParsedPacket): void {
 }
 
 function inboundRateLimited(fleet: FleetClientRuntime, now: number): boolean {
-  if (now - fleet.inboundWindowStart >= 1000) {
+  if (hasPassed(fleet.inboundWindowStart, 1000, now)) {
     fleet.inboundWindowStart = now;
     fleet.inboundCount = 0;
   }

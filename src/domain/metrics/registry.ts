@@ -9,6 +9,7 @@ import {
   SMART_BATCH_INITIAL_ESTIMATE,
   calculateMaxDeltasPerBatch
 } from "../../foundation/constants";
+import { hasPassed } from "../../foundation/elapsed";
 import { NO_LINK_EVIDENCE, noteLinkEvent } from "../../foundation/link-events";
 import type { Metrics, MetricsApi, Delta, PathStat } from "../../foundation/types";
 
@@ -241,6 +242,13 @@ function resetMetrics(metrics: Metrics): void {
   Object.assign(metrics.smartBatching, buildSmartBatchingMetrics());
 }
 
+/** The next sample of the data rate starts here. */
+function startRateSample({ bandwidth }: Metrics, now: number): void {
+  bandwidth.lastBytesOut = bandwidth.bytesOut;
+  bandwidth.lastBytesIn = bandwidth.bytesIn;
+  bandwidth.lastRateCalcTime = now;
+}
+
 /**
  * Recompute the bandwidth rate gauges from the bytes seen since the last
  * sample.
@@ -258,6 +266,8 @@ function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
   const elapsedMs = now - metrics.bandwidth.lastRateCalcTime;
 
   if (elapsedMs < BANDWIDTH_RATE_MIN_INTERVAL_MS) {
+    // The clock was set back, so nobody knows how long this sample took.
+    if (elapsedMs < 0) startRateSample(metrics, now);
     return;
   }
 
@@ -279,7 +289,7 @@ function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
   // Append on a fixed cadence rather than once per sample, so the fixed-size
   // buffer spans the documented 5 minutes regardless of how many readers are
   // polling.
-  if (now - metrics.bandwidth.lastHistoryPushTime >= BANDWIDTH_HISTORY_INTERVAL_MS) {
+  if (hasPassed(metrics.bandwidth.lastHistoryPushTime, BANDWIDTH_HISTORY_INTERVAL_MS, now)) {
     metrics.bandwidth.history.push({
       timestamp: now,
       rateOut: metrics.bandwidth.rateOut,
@@ -289,9 +299,7 @@ function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
     metrics.bandwidth.lastHistoryPushTime = now;
   }
 
-  metrics.bandwidth.lastBytesOut = metrics.bandwidth.bytesOut;
-  metrics.bandwidth.lastBytesIn = metrics.bandwidth.bytesIn;
-  metrics.bandwidth.lastRateCalcTime = now;
+  startRateSample(metrics, now);
 }
 
 // Evict the stalest path entry when the map is at capacity. Uses the cached
@@ -366,7 +374,7 @@ function trackPathValue(
     count: 1,
     bytes: bytesPerPath,
     lastUpdate: now,
-    firstSeen: now
+    firstSeen: performance.now()
   });
 
   // Do not cache the newly added path as "stalest" — it has lastUpdate = now
@@ -435,8 +443,8 @@ function formatBytes(bytes: number): string {
  * LRU eviction — so process uptime is the wrong divisor for anything but a
  * path present since startup.
  */
-function computeUpdatesPerMinute(stats: PathStat, now: number): number {
-  const windowMs = now - stats.firstSeen;
+function computeUpdatesPerMinute(stats: PathStat): number {
+  const windowMs = performance.now() - stats.firstSeen;
   // Below a second the sample is too short to extrapolate from; reporting the
   // raw count is honest and avoids a single early update reading as thousands
   // per minute.
@@ -451,7 +459,6 @@ function getTopNPaths(metrics: Metrics, n: number, _uptimeSeconds: number): Path
   const pathStats = metrics.pathStats;
   const entries = Array.from(pathStats.entries());
   const result: PathStatEntry[] = [];
-  const now = Date.now();
 
   for (const [path, stats] of entries) {
     const item: PathStatEntry = {
@@ -460,7 +467,7 @@ function getTopNPaths(metrics: Metrics, n: number, _uptimeSeconds: number): Path
       bytes: stats.bytes,
       bytesFormatted: formatBytes(stats.bytes),
       lastUpdate: stats.lastUpdate,
-      updatesPerMinute: computeUpdatesPerMinute(stats, now)
+      updatesPerMinute: computeUpdatesPerMinute(stats)
     };
 
     if (result.length < n) {

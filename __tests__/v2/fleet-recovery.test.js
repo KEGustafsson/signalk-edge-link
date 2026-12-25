@@ -61,12 +61,16 @@ describe("fleet client recovery", () => {
   let clients;
   let clocks;
   let offset;
+  /** By how much the time of day is behind, because somebody has set it back. */
+  let setBack;
 
   beforeEach(() => {
     offset = 0;
+    setBack = 0;
     clocks = [Date, performance].map((clock) => {
       const now = clock.now.bind(clock);
-      return jest.spyOn(clock, "now").mockImplementation(() => now() + offset);
+      const behind = () => (clock === Date ? setBack : 0);
+      return jest.spyOn(clock, "now").mockImplementation(() => now() + offset - behind());
     });
   });
 
@@ -166,6 +170,25 @@ describe("fleet client recovery", () => {
     waiting.forEach((done) => done(null));
     await wait(20);
     expect(boat.toHub).toHaveLength(3);
+  });
+
+  test("a client asks again after a minute without fleet packets, also after its clock was set back", async () => {
+    const { a } = await connect();
+    const tick = captureTick(a);
+    setBack = 3600_000;
+    tick();
+    // Its heartbeat timer sends one HELLO then. That gets lost.
+    await a.client.sendHello(HUB_ADDR, HUB_PORT);
+    expect(a.metricsApi.metrics.fleet.state).toBe("active");
+    a.toHub.length = 0;
+    offset += 59_000;
+    tick();
+    await wait(5);
+    expect(a.toHub).toHaveLength(0);
+    offset += 2000;
+    tick();
+    await wait(5);
+    expect(a.toHub).toHaveLength(1);
   });
 
   test("a keepalive for the current stream is acknowledged, so a lost confirmation is repeated", async () => {
@@ -311,6 +334,19 @@ describe("learned fleet contexts", () => {
     await learned.save(101_000); // changed, but within the interval
     expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts)).toEqual(["vessels.a"]);
     await learned.save(101_000, true);
+    expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts)).toEqual([
+      "vessels.a",
+      "vessels.b"
+    ]);
+  });
+
+  test("goes on saving after the clock was set back", async () => {
+    const file = path.join(dir, "fleet-learned.json");
+    const learned = new LearnedContexts(file, 1e9, 10);
+    learned.touch("vessels.a", 7_200_000);
+    await learned.save(7_200_000);
+    learned.touch("vessels.b", 3_600_000);
+    await learned.save(3_600_000);
     expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts)).toEqual([
       "vessels.a",
       "vessels.b"

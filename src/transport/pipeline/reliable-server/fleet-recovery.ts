@@ -16,6 +16,7 @@ import {
   FLEET_NAK_RETRANSMIT_MIN_MS,
   FLEET_RETRANSMIT_AFTER_MS
 } from "../../../foundation/constants";
+import { hasPassed } from "../../../foundation/elapsed";
 import { ensureFleetMetrics } from "../../fleet/common";
 import type { ServerContext, ClientSession } from "./context";
 import type { FleetSessionState } from "./fleet";
@@ -134,7 +135,7 @@ export async function retransmitStale(
       const entry = queue.get(seq);
       return (
         !!entry &&
-        now - entry.timestamp >= FLEET_RETRANSMIT_AFTER_MS &&
+        hasPassed(entry.timestamp, FLEET_RETRANSMIT_AFTER_MS, now) &&
         !selectivelyAcked(fleetSession, seq)
       );
     })
@@ -214,7 +215,8 @@ export async function handleFleetNak(
   const due = lost.slice(0, FLEET_MAX_NAK_SEQUENCES).filter((sequence) => {
     const entry = queue.get(sequence);
     return (
-      !!entry && (entry.attempts === 0 || now - entry.timestamp >= FLEET_NAK_RETRANSMIT_MIN_MS)
+      !!entry &&
+      (entry.attempts === 0 || hasPassed(entry.timestamp, FLEET_NAK_RETRANSMIT_MIN_MS, now))
     );
   });
   await retransmit(ctx, session, due);

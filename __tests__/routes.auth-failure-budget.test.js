@@ -77,6 +77,46 @@ describe("management auth failure budget", () => {
     expect((await status("192.0.2.7", TOKEN)).statusCode).toBe(200);
   });
 
+  test.each([
+    ["after a minute", 60_000],
+    ["when the clock is set back", -3600_000]
+  ])("a lockout ends %s, also the shared one", async (_when, step) => {
+    const { status } = setup(createRoutesWithMaxKeys(1));
+    const guess = async (source) => {
+      for (let i = 0; i < 10; i++) {
+        await status(source, `guess-${i}`);
+      }
+    };
+    const codes = async (...sources) => {
+      const answers = [];
+      for (const source of sources) {
+        answers.push((await status(source, TOKEN)).statusCode);
+      }
+      return answers;
+    };
+    await guess("192.0.2.1");
+    await guess("192.0.2.2");
+    expect(await codes("192.0.2.1", "192.0.2.2", "192.0.2.3")).toEqual([429, 429, 429]);
+
+    now += step;
+    expect(await codes("192.0.2.1", "192.0.2.2", "192.0.2.3")).toEqual([200, 200, 200]);
+    // Another source gets the place of the one whose window is over.
+    await guess("192.0.2.4");
+    expect(await codes("192.0.2.4", "192.0.2.3")).toEqual([429, 200]);
+  });
+
+  test("guesses from before the clock was set back do not count later", async () => {
+    const { status } = setup();
+    for (let i = 0; i < 9; i++) {
+      await status("192.0.2.7", `guess-${i}`);
+    }
+    now -= 3600_000;
+    await status("192.0.2.7", "guess");
+    now += 3600_000;
+    await status("192.0.2.7", "guess");
+    expect((await status("192.0.2.7", TOKEN)).statusCode).toBe(200);
+  });
+
   test("IPv6 sources in one /64 share a budget", async () => {
     const { status } = setup();
     for (let i = 0; i < 10; i++) {

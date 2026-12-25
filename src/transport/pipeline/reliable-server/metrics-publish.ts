@@ -118,7 +118,7 @@ export function publishServerMetrics(ctx: ServerContext): void {
   const { app, state, metrics, mut, metricsPublisher, updateBandwidthRates } = ctx;
   updateBandwidthRates(true);
 
-  const now = Date.now();
+  const now = performance.now();
   const elapsed = (now - mut.lastMetricsTime) / 1000;
   if (elapsed <= 0) {
     return;

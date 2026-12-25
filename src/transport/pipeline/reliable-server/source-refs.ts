@@ -17,6 +17,7 @@ import {
   type RestoredSources
 } from "../../../codec/source-elision";
 import { SOURCE_REF_RESEND_REQUEST_INTERVAL_MS } from "../../../foundation/constants";
+import { hasPassed } from "../../../foundation/elapsed";
 import type { Delta } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
 import { sendFullStatusRequest } from "./sessions";
@@ -86,7 +87,7 @@ export function makeUnknownSourceRefHandler(
   return (count: number) => {
     ctx.metrics.unknownSourceRefs = (ctx.metrics.unknownSourceRefs ?? 0) + count;
     const now = Date.now();
-    if (now - session.lastSourceRefRequestAt < SOURCE_REF_RESEND_REQUEST_INTERVAL_MS) {
+    if (!hasPassed(session.lastSourceRefRequestAt, SOURCE_REF_RESEND_REQUEST_INTERVAL_MS, now)) {
       return;
     }
     session.lastSourceRefRequestAt = now;

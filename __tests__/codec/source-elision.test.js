@@ -86,6 +86,9 @@ describe("elideRepeatedSources", () => {
     const later = 40 + SOURCE_RESEND_INTERVAL_MS;
     expect(sent(state, A, later)).toEqual(A);
     expect(sent(state, A, later + 1)).toBe(refOf(A));
+    // The clock was set back.
+    expect(sent(state, A, 50)).toEqual(A);
+    expect(sent(state, A, 60)).toBe(refOf(A));
 
     resetSourceElision(owner);
     expect(sent(state, A, later + 2)).toEqual(A);

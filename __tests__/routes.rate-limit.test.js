@@ -146,6 +146,13 @@ describe("rate limit middleware client identity", () => {
 
     expect(res.status).toHaveBeenCalledWith(429);
     expect(json).toHaveBeenCalledWith({ error: "Too many requests, please try again later" });
+
+    // The minute starts anew if the clock is set back, and does not take an hour.
+    next.mockClear();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+    rateLimitMiddleware(req, res, next);
+    clock.mockRestore();
+    expect(next).toHaveBeenCalledTimes(1);
   });
 
   test("new clients are still admitted once the identity map is at capacity", () => {

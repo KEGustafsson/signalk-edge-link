@@ -19,6 +19,7 @@ import {
   MAX_UDP_DATAGRAM_PAYLOAD,
   FLEET_SNAPSHOT_MIN_INTERVAL_MS
 } from "../../../foundation/constants";
+import { hasPassed } from "../../../foundation/elapsed";
 import { ensureFleetMetrics } from "../../fleet/common";
 import type { Delta, DeltaUpdate } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
@@ -229,7 +230,7 @@ function unconfirmedHeld(fleetSession: FleetSessionState): boolean {
   return (
     fleetSession.retransmitQueue.getSize() > 0 ||
     (fleetSession.unconfirmedSentAt !== 0 &&
-      Date.now() - fleetSession.unconfirmedSentAt < FLEET_KEEPALIVE_MS)
+      !hasPassed(fleetSession.unconfirmedSentAt, FLEET_KEEPALIVE_MS))
   );
 }
 
@@ -315,30 +316,29 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
   if (!ctx.fleet) {
     return;
   }
-  const now = Date.now();
   // First of all, so that nothing goes to a client that is not in the fleet any more.
   for (const context of [...ctx.fleet.members.keys()]) {
     ownerOf(ctx, context);
   }
   for (const session of acceptedSessions(ctx)) {
     try {
-      await retransmitStale(ctx, session, now);
+      await retransmitStale(ctx, session, Date.now());
       if (session.fleet) {
-        recoverRate(session.fleet, now);
+        recoverRate(session.fleet, Date.now());
         if (session.fleet.snapshotCursor !== null) {
           // A pass part-way through runs to its end before an owed snapshot
           // starts a new one, so the last keys of a large tree are reached.
           resumeSnapshot(ctx, session);
         } else if (
           session.fleet.snapshotDue &&
-          now - session.fleet.lastSnapshotAt >= FLEET_SNAPSHOT_MIN_INTERVAL_MS
+          hasPassed(session.fleet.lastSnapshotAt, FLEET_SNAPSHOT_MIN_INTERVAL_MS)
         ) {
           queueJoinSnapshots(ctx, session, session.fleet.self, session.fleet.fanOutDue);
         }
       }
       await flushSession(ctx, session);
       const fleetSession = session.fleet;
-      if (fleetSession && now - fleetSession.lastSentAt >= FLEET_KEEPALIVE_MS) {
+      if (fleetSession && hasPassed(fleetSession.lastSentAt, FLEET_KEEPALIVE_MS)) {
         await sendHelloAck(ctx, session, true, fleetSession.nonce);
         ensureFleetMetrics(ctx.metrics).keepalivesSent++;
       }

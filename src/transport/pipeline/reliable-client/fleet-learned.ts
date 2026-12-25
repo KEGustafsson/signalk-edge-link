@@ -24,6 +24,7 @@ import {
   FLEET_LEARNED_SAVE_INTERVAL_MS,
   FLEET_LEARNED_TTL_MS
 } from "../../../foundation/constants";
+import { hasPassed } from "../../../foundation/elapsed";
 
 /** Re-stamp a context at most this often, so busy contexts cost one Map hit. */
 const TOUCH_GRANULARITY_MS = 60_000;
@@ -169,7 +170,7 @@ export class LearnedContexts {
     if (!this.file || !this.dirty) {
       return;
     }
-    if (!force && now - this.lastSavedAt < FLEET_LEARNED_SAVE_INTERVAL_MS) {
+    if (!force && !hasPassed(this.lastSavedAt, FLEET_LEARNED_SAVE_INTERVAL_MS, now)) {
       return;
     }
     this.dirty = false;

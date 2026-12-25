@@ -40,6 +40,29 @@ function valueWithFirstSightMeta(context, $source, extraValues = []) {
   };
 }
 
+test("a value older than the last one is late for a minute; then its vessel's clock was set back", () => {
+  const ctx = makeCtx();
+  const rt = runtime(new LearnedContexts(null));
+  const elapsed = jest.spyOn(performance, "now");
+  const applied = [
+    [1000, "12:00:00"],
+    [60_999, "11:00:59"],
+    [61_000, "11:01:00"],
+    [62_000, "11:01:01"],
+    [63_000, "11:01:00"]
+  ].map(([now, time]) => {
+    elapsed.mockReturnValue(now);
+    ctx.app.handleMessage.mockClear();
+    const timestamp = `2026-12-09T${time}.000Z`;
+    const update = { $source: "gps", timestamp, values: [{ path: SOG, value: 3 }] };
+    dispatchFleetDeltas(ctx, rt, [{ context: TARGET, updates: [update] }]);
+    return ctx.app.handleMessage.mock.calls.length;
+  });
+  elapsed.mockRestore();
+  expect(applied).toEqual([1, 0, 1, 1, 0]);
+  expect(ctx.metricsApi.metrics.fleet.staleValues).toBe(2);
+});
+
 describe("own uplink with first-sight metadata", () => {
   test("is dropped whole, and the context is not learned", () => {
     const learned = new LearnedContexts(null);
@@ -82,10 +105,10 @@ describe("own uplink with first-sight metadata", () => {
     const rt = runtime(learned);
     const COG = "navigation.courseOverGroundTrue";
     // A newer COG from ais.hub was already applied; this packet was delayed.
-    rt.appliedTimes.set(
-      `${TARGET}\u0000ais.hub\u0000${COG}`,
-      Date.parse("2026-12-09T12:05:00.000Z")
-    );
+    rt.appliedTimes.set(`${TARGET}\u0000ais.hub\u0000${COG}`, {
+      at: Date.parse("2026-12-09T12:05:00.000Z"),
+      since: performance.now()
+    });
     const stale = {
       $source: "ais.hub",
       timestamp: "2026-12-09T12:00:00.000Z",

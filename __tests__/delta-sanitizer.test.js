@@ -498,6 +498,18 @@ describe("throttleDelta — per-path rate limit + deadband", () => {
     expect(after.updates[0].values[0].value).toBe(1510);
   });
 
+  test("minIntervalMs starts anew when the clock is set back", () => {
+    const state = createPathThrottleState();
+    const rules = { p: { minIntervalMs: 500 } };
+    const at = (nowMs) => throttleDelta(makeDelta("p", nowMs), rules, state, nowMs);
+    expect(at(3_600_000)).not.toBeNull();
+    expect([at(1000), at(1200), at(1600)].map((delta) => delta !== null)).toEqual([
+      true,
+      false,
+      true
+    ]);
+  });
+
   test("deadband drops values whose change is below the threshold", () => {
     const state = createPathThrottleState();
     const rules = { "electrical.batteries.house.voltage": { deadband: 0.05 } };

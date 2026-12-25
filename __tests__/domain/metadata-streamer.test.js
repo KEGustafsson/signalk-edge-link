@@ -191,6 +191,18 @@ describe("domain/metadata-streamer", () => {
       expect(sendMetadata).toHaveBeenCalledTimes(1);
     });
 
+    test("sends one again after the clock was set back", async () => {
+      collectSnapshot.mockReturnValue([{ context: "c", path: "p", meta: {} }]);
+      const { streamer, sendMetadata } = makeStreamer();
+      streamer.handleMetaRequest();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+      streamer.handleMetaRequest();
+      streamer.handleMetaRequest();
+      clock.mockRestore();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sendMetadata).toHaveBeenCalledTimes(2);
+    });
+
     test("is a no-op when metadata is disabled", () => {
       const state = makeState({
         metaConfig: { enabled: false, intervalSec: 60 },

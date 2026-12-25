@@ -126,9 +126,10 @@ async function flush() {
   }
 }
 
-/** Run one 1 s metrics tick. */
+/** Run one metrics tick, which takes 1 s: what came just before it is that old afterwards. */
 function tick(pipeline) {
   pipeline.startMetricsPublishing();
+  mono += 1000;
   jest.advanceTimersByTime(1000);
   pipeline.stopMetricsPublishing();
 }
@@ -301,7 +302,7 @@ describe("F22: blackout loss, ACK age and congestion", () => {
   test("the metrics tick publishes ACK age and backs congestion control off", async () => {
     const { pipeline, metrics } = makeClient({ congestionControl: { enabled: true } });
     await sendDeltas(pipeline, 1);
-    mono += 5000;
+    mono += 4000;
     tick(pipeline);
     expect(metrics.ackAgeMs).toBe(5000);
     expect(pipeline.getCongestionControl().getAvgLoss()).toBe(1);
@@ -336,7 +337,7 @@ describe("F26(c): liveness only from the active link", () => {
   test("an ACK on the standby link acknowledges but does not refresh liveness", async () => {
     const { pipeline, metrics, app } = await bondedClient();
     await sendDeltas(pipeline, 2);
-    mono += 15000;
+    mono += 14000;
 
     await onLink(pipeline, "backup", ack(FIRST_SEQ + 1));
     expect(pipeline.getRetransmitQueue().getSize()).toBe(0);
@@ -347,7 +348,7 @@ describe("F26(c): liveness only from the active link", () => {
 
     await onLink(pipeline, "primary", ack(FIRST_SEQ + 1));
     tick(pipeline);
-    expect(metrics.ackAgeMs).toBe(0);
+    expect(metrics.ackAgeMs).toBe(1000);
     expect(app.setPluginStatus).toHaveBeenLastCalledWith("Connected", true);
     pipeline.stop();
   });
@@ -375,14 +376,14 @@ describe("F26(c): liveness only from the active link", () => {
     const { pipeline, metrics } = makeClient();
     await sendDeltas(pipeline, 2);
     await deliver(pipeline, ack(FIRST_SEQ));
-    mono += 15000;
+    mono += 14000;
     await deliver(pipeline, ack(FIRST_SEQ));
     tick(pipeline);
     expect(metrics.ackAgeMs).toBe(15000);
 
     await deliver(pipeline, ack(FIRST_SEQ + 1));
     tick(pipeline);
-    expect(metrics.ackAgeMs).toBe(0);
+    expect(metrics.ackAgeMs).toBe(1000);
   });
 });
 
@@ -393,7 +394,7 @@ describe("I3: client link status", () => {
     expect(app.setPluginStatus).toHaveBeenLastCalledWith("Waiting for server", true);
 
     await sendDeltas(pipeline, 1);
-    mono += 11000;
+    mono += 10000;
     tick(pipeline);
     expect(app.setPluginStatus).toHaveBeenLastCalledWith("No response from server for 11s", false);
 

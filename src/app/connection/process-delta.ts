@@ -18,6 +18,7 @@ import {
   OUTBOUND_DUPLICATE_SUPPRESS_MS,
   OUTBOUND_DEDUPE_MAX_ENTRIES
 } from "../../foundation/constants";
+import { hasPassed } from "../../foundation/elapsed";
 import { extractLiveMeta, resolveSelfContext } from "../../codec/metadata-codec";
 import type { SignalKApp } from "../../foundation/types";
 import { sanitizeDeltaForSignalK, stripOwnDataFromDelta } from "../../codec/delta-sanitizer";
@@ -88,7 +89,7 @@ function logSuppressedDuplicate(ctx: ConnectionContext, outboundDelta: Delta, no
 function suppressDuplicate(ctx: ConnectionContext, outboundDelta: Delta, now: number): boolean {
   const key = buildOutboundDedupeKey(outboundDelta);
   const seenAt = ctx.recentOutboundDeltas.get(key);
-  if (seenAt !== undefined && now - seenAt <= OUTBOUND_DUPLICATE_SUPPRESS_MS) {
+  if (seenAt !== undefined && !hasPassed(seenAt, OUTBOUND_DUPLICATE_SUPPRESS_MS, now)) {
     ctx.metrics.suppressedOutboundDuplicates = (ctx.metrics.suppressedOutboundDuplicates || 0) + 1;
     logSuppressedDuplicate(ctx, outboundDelta, now);
     return true;

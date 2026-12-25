@@ -10,6 +10,7 @@
  */
 
 import { MONITORING_ALERT_COOLDOWN } from "../../foundation/constants";
+import { hasPassed } from "../../foundation/elapsed";
 
 interface AlertApp {
   handleMessage(source: string, delta: unknown): void;
@@ -188,7 +189,7 @@ export class AlertManager {
   _claimNotification(metricName: string, level: string): boolean {
     const lastTime = this._lastAlertTime.get(metricName) || 0;
     const effectiveCooldown = this._perMetricCooldown.get(metricName) ?? this.cooldown;
-    const cooldownExpired = Date.now() - lastTime >= effectiveCooldown;
+    const cooldownExpired = hasPassed(lastTime, effectiveCooldown);
     const peak = cooldownExpired ? undefined : this._windowPeakLevel.get(metricName);
     if (!cooldownExpired && levelRank(level) <= levelRank(peak)) {
       return false;

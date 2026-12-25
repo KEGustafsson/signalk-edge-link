@@ -13,6 +13,7 @@ import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 import { endStream } from "./fleet";
 import { rememberDeparted } from "./senders";
 import { releaseSlot } from "./telemetry";
+import { hasPassed } from "../../../foundation/elapsed";
 import { serialAhead } from "../../../foundation/serial";
 
 import {
@@ -136,12 +137,12 @@ export function removeSession(ctx: ServerContext, key: string): void {
  */
 export function expireIdleSessions(ctx: ServerContext): void {
   const { app, clientSessions, SESSION_IDLE_TTL_MS } = ctx;
-  const now = Date.now();
+  const now = performance.now();
   // Collect keys to evict first, then delete — avoids modifying the Map
   // during iteration, which can cause entries to be silently skipped in V8.
   const toEvict: string[] = [];
   for (const [key, session] of clientSessions) {
-    if (now - session.lastPacketTime > SESSION_IDLE_TTL_MS) {
+    if (now - session.run.heardAt > SESSION_IDLE_TTL_MS) {
       toEvict.push(key);
     }
   }
@@ -260,7 +261,7 @@ export function ackDelayFor(
  */
 export function buildSessionAck(session: ClientSession, ackSeq: number): Buffer {
   const { run, sequenceTracker } = session;
-  const ackDelayMs = ackDelayFor(session, ackSeq, Date.now());
+  const ackDelayMs = ackDelayFor(session, ackSeq, performance.now());
   if (ackDelayMs === undefined) {
     return run.packetBuilder.buildACKPacket(ackSeq);
   }
@@ -299,7 +300,7 @@ function isAckDue(ctx: ServerContext, session: ClientSession): boolean {
     return false;
   }
   const isNew = (expectedSeq - 1) >>> 0 !== session.lastAckSeq;
-  return isNew || Date.now() - session.lastAckSentAt >= ctx.ackResendInterval;
+  return isNew || hasPassed(session.lastAckSentAt, ctx.ackResendInterval);
 }
 
 /**
@@ -382,7 +383,7 @@ export function isRateLimited(
 ): boolean {
   const { app, metrics } = ctx;
   const now = Date.now();
-  if (now - session.rateLimitWindowStart >= UDP_RATE_LIMIT_WINDOW) {
+  if (hasPassed(session.rateLimitWindowStart, UDP_RATE_LIMIT_WINDOW, now)) {
     session.rateLimitCount = 0;
     session.rateLimitWindowStart = now;
   }

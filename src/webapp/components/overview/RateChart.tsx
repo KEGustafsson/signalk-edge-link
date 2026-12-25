@@ -24,7 +24,10 @@ function agoText(seconds: number): string {
   return seconds <= 0 ? "now" : `${seconds} s ago`;
 }
 
-/** A longer gap between two points means that nobody asked for the rate in between. */
+/**
+ * A longer gap between two points means that nobody asked for the rate in between, and a negative
+ * one that the clock of the server was set back.
+ */
 const MAX_GAP_MS = 30_000;
 /** Server-side spacing of points, for ones without a time. */
 const POINT_SPACING_MS = 5000;
@@ -48,8 +51,12 @@ export function latestRun(history: History, direction: "out" | "in"): Point[] {
         ? end - h.timestamp
         : (last - i) * POINT_SPACING_MS
   }));
+  const isNextTo = (i: number) => {
+    const gap = points[i - 1].agoMs - points[i].agoMs;
+    return gap >= 0 && gap <= MAX_GAP_MS;
+  };
   let first = last;
-  while (first > 0 && points[first - 1].agoMs - points[first].agoMs <= MAX_GAP_MS) first--;
+  while (first > 0 && isNextTo(first)) first--;
   return points.slice(Math.max(0, first));
 }
 

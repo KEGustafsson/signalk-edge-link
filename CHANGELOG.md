@@ -77,6 +77,19 @@ All notable changes to signalk-edge-link are documented here.
 - An older value could replace a newer one when a small packet arrived right after
   a large one and was unpacked first. Each packet is now handled as it arrives,
   which also takes less computing time.
+- When the clock of a computer was set back, several things stopped until it had
+  caught up. The dashboard was refused after 120 requests, its data rate stood still,
+  and a lockout after wrong tokens lasted that long, too. An Advanced (v3) server
+  dropped the data of each client after about 200 more packets, and did not answer the
+  probes of bonded links.
+  A client dropped the data of other boats, held back paths with a `minIntervalMs` in
+  `pathThrottle`, raised and cleared no link alarms, and did not answer when a server
+  asked for all values or metadata. The other boats also refused the data of a boat
+  whose clock was set back. That can still take up to a minute, because until then an
+  older value can be a late one.
+- The updates per minute of a path were wrong on the dashboard after the clock was set
+  back or forward, for example at the start of a computer without a battery-backed
+  clock.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

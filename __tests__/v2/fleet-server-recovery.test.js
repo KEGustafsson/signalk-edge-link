@@ -278,6 +278,34 @@ describe("I9: bounded fleet sender work", () => {
     expect(ctx.metrics.fleet.snapshotsSent).toBe(1);
   });
 
+  test("an owed snapshot goes out after the clock was set back", async () => {
+    const ctx = makeCtx();
+    mockWalk([sogDelta(OTHER, 1)]);
+    const session = addMember(ctx, 1000, MEMBER);
+    session.fleet.flushing = true;
+    session.fleet.lastSnapshotAt = Date.now() + 3600_000;
+    session.fleet.snapshotDue = true;
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.snapshotsSent).toBe(1);
+  });
+
+  test("a cached tree walk is not used any more after the clock was set back", () => {
+    const ctx = makeCtx();
+    const walk = mockWalk([sogDelta(OTHER, 1)]);
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+    const join = (port) => fleet.queueJoinSnapshots(ctx, addMember(ctx, port, MEMBER), MEMBER);
+    join(1000);
+    join(1001);
+    expect(walk).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now - 3600_000);
+    join(1002);
+    expect(walk).toHaveBeenCalledTimes(2);
+    clock.mockReturnValue(now - 7200_000);
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 2));
+    expect(ctx.fleet.snapshotCache).toBeNull();
+  });
+
   test("a tree that cannot be read is not cached and keeps the snapshot owed", () => {
     const ctx = makeCtx();
     const walk = jest.spyOn(valuesSnapshot, "readValuesSnapshot").mockReturnValue(null);

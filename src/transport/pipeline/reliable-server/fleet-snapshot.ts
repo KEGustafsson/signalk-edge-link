@@ -12,6 +12,7 @@
  */
 
 import { readValuesSnapshot } from "../../../codec/values-snapshot";
+import { hasPassed } from "../../../foundation/elapsed";
 import type { Delta } from "../../../foundation/types";
 import type { ServerContext } from "./context";
 import type { FleetSessionState, PendingValue } from "./fleet";
@@ -34,7 +35,7 @@ export const FLEET_SNAPSHOT_RESUME_AT = FLEET_SNAPSHOT_PENDING_LIMIT / 2;
 export function noteLiveDelta(ctx: ServerContext, delta: Delta): void {
   const fleet = ctx.fleet!;
   const cache = fleet.snapshotCache;
-  if (cache && Date.now() - cache.at >= SNAPSHOT_REUSE_MS) {
+  if (cache && hasPassed(cache.at, SNAPSHOT_REUSE_MS)) {
     fleet.snapshotCache = null;
   } else if (cache) {
     // A join served from the cached snapshot replays these after it, so a
@@ -165,7 +166,7 @@ export function takeSnapshot(ctx: ServerContext): Delta[] | null {
   const fleet = ctx.fleet!;
   const now = Date.now();
   const cache = fleet.snapshotCache;
-  if (cache && now - cache.at < SNAPSHOT_REUSE_MS) {
+  if (cache && !hasPassed(cache.at, SNAPSHOT_REUSE_MS, now)) {
     return cachedSnapshot(cache);
   }
   const read = readValuesSnapshot(ctx.app);

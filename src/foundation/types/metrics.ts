@@ -12,7 +12,7 @@ export interface PathStat {
   bytes: number;
   lastUpdate: number;
   /**
-   * When this path was first seen, or last re-added after an LRU eviction.
+   * The performance.now() when this path was first seen, or last re-added after an LRU eviction.
    *
    * `count` restarts from 1 at that moment, so any rate derived from it must
    * be divided by the time since then rather than by process uptime.
@@ -288,8 +288,8 @@ export interface FleetMetrics {
   ownUplinkDrops: number;
   /** FLEET_DATA already received, replayed, or older than the replay window. */
   duplicatePackets: number;
-  /** Values older than one already applied for the same (context, $source,
-   *  path), e.g. from a retransmit overtaken by newer data. */
+  /** Values older than one applied in the last minute for the same (context,
+   *  $source, path), e.g. from a retransmit overtaken by newer data. */
   staleValues: number;
   /** FLEET_DATA or HELLO_ACK rejected: wrong stream, stale nonce, over the
    *  inbound packet cap, or undecodable. */

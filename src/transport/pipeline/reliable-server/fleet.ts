@@ -31,6 +31,7 @@ import {
   FLEET_RETRANSMIT_QUEUE_SIZE,
   MAX_SAFE_UDP_PAYLOAD
 } from "../../../foundation/constants";
+import { hasPassed } from "../../../foundation/elapsed";
 import {
   ensureFleetMetrics,
   resolveFleetConfig,
@@ -221,11 +222,11 @@ const SERVER_SELF_RETRY_MS = 5000;
 
 export function serverSelf(ctx: ServerContext): string | null {
   const fleet = ctx.fleet!;
-  const now = Date.now();
   // Resolving can read the whole tree; while it fails, retry at most every
   // SERVER_SELF_RETRY_MS instead of on every delta.
-  if (fleet.serverSelf === null && now - fleet.serverSelfCheckedAt >= SERVER_SELF_RETRY_MS) {
-    fleet.serverSelfCheckedAt = now;
+  const isDue = hasPassed(fleet.serverSelfCheckedAt, SERVER_SELF_RETRY_MS);
+  if (fleet.serverSelf === null && isDue) {
+    fleet.serverSelfCheckedAt = Date.now();
     try {
       fleet.serverSelf = resolveSelfContext(ctx.app);
     } catch {
@@ -493,7 +494,7 @@ export function queueJoinSnapshots(
 ): void {
   const fleetSession = session.fleet!;
   const now = Date.now();
-  if (now - fleetSession.lastSnapshotAt < FLEET_SNAPSHOT_MIN_INTERVAL_MS) {
+  if (!hasPassed(fleetSession.lastSnapshotAt, FLEET_SNAPSHOT_MIN_INTERVAL_MS, now)) {
     fleetSession.snapshotDue = true;
     fleetSession.fanOutDue ||= fanOut;
     return;

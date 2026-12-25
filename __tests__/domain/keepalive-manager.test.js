@@ -116,6 +116,18 @@ describe("domain/keepalive-manager", () => {
     expect(sendHello).not.toHaveBeenCalled();
   });
 
+  test("sends the keepalive after the clock was set back", async () => {
+    const sendHello = jest.fn().mockResolvedValue(undefined);
+    const state = makeState({ pipeline: { sendHello }, lastPacketTime: Date.now() });
+    const { manager } = makeManager({ state });
+
+    manager.start();
+    jest.setSystemTime(Date.now() - 3600_000);
+    await jest.advanceTimersByTimeAsync(10000);
+
+    expect(sendHello).toHaveBeenCalledTimes(1);
+  });
+
   test("stop() clears the interval and nulls the handle", () => {
     const { manager, state } = makeManager();
     manager.start();

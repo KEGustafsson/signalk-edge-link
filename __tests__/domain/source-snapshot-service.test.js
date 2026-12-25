@@ -171,6 +171,17 @@ describe("domain/source-snapshot-service", () => {
       expect(cascade).toHaveBeenCalledTimes(1);
     });
 
+    test("replays again after the clock was set back", () => {
+      const cascade = jest.fn();
+      const { service } = makeService({ state: makeState({ processDelta: jest.fn() }), cascade });
+      service.handleFullStatusRequest();
+      const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+      service.handleFullStatusRequest();
+      service.handleFullStatusRequest();
+      clock.mockRestore();
+      expect(cascade).toHaveBeenCalledTimes(2);
+    });
+
     test("marks sent structured sources for resend, even when the replay is rate-limited", () => {
       const state = makeState({ processDelta: jest.fn() });
       const { service } = makeService({ state });

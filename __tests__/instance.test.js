@@ -351,6 +351,11 @@ describe("createConnection", () => {
     state.processDelta(JSON.parse(JSON.stringify(delta)));
 
     expect(state.deltas).toHaveLength(2);
+
+    // Also if the clock was set back: a server that asks for all values gets this one.
+    jest.setSystemTime(Date.now() - 3600_000);
+    state.processDelta(JSON.parse(JSON.stringify(delta)));
+    expect(state.deltas).toHaveLength(3);
     jest.useRealTimers();
   });
 

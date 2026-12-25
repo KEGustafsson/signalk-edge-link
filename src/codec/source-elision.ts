@@ -41,6 +41,7 @@ import {
   SOURCE_REF_CACHE_MAX_ENTRIES,
   SOURCE_REF_CACHE_MAX_JSON_LENGTH
 } from "../foundation/constants";
+import { hasPassed } from "../foundation/elapsed";
 
 /** Resend interval so a receiver that lost its state relearns each source
  *  even when it cannot ask for it (v1 has no return channel). */
@@ -235,7 +236,7 @@ function elideUpdate(
   }
   const key = `${context}\u0000${sourceRef}`;
   const last = state.sent.get(key);
-  if (last && last.json === json && nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS) {
+  if (last && last.json === json && !hasPassed(last.atMs, SOURCE_RESEND_INTERVAL_MS, nowMs)) {
     return { ...update, source: last.ref as unknown as DeltaUpdate["source"] };
   }
   const ref = last && last.json === json ? last.ref : `#${sourceDigest(json)}`;

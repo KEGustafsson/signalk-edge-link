@@ -581,14 +581,16 @@ describe("sessions", () => {
     expect(verify).toHaveBeenCalledTimes(8);
   });
 
-  test("one ends when nothing has come for a while, and asks for nothing any more", async () => {
+  test("one ends when nothing has come for a while, whatever the clock says, and asks for nothing any more", async () => {
     const { ctx, send, missed } = await connect();
     expect(ctx.SESSION_IDLE_TTL_MS).toBe(5 * 60_000);
     ctx.SESSION_IDLE_TTL_MS = 10;
     await send([10, 12]);
+    jest.setSystemTime(Date.now() + 3600_000);
     jest.advanceTimersByTime(10);
     expireIdleSessions(ctx);
     expect(ctx.clientSessions.size).toBe(1);
+    jest.setSystemTime(Date.now() - 2 * 3600_000);
     jest.advanceTimersByTime(1);
     expireIdleSessions(ctx);
     expect(ctx.clientSessions.size).toBe(0);
@@ -614,6 +616,8 @@ describe("ACKs", () => {
     expect(await acksAfter(server, 100)).toEqual([]);
     expect(await acksAfter(server, 900)).toEqual([11]);
     await server.send([12]);
+    expect(await acksAfter(server, 100)).toEqual([12]);
+    jest.setSystemTime(Date.now() - 3600_000);
     expect(await acksAfter(server, 100)).toEqual([12]);
   });
 
@@ -656,11 +660,16 @@ describe("ACKs", () => {
     jest.advanceTimersByTime(100);
     await receive(packet);
     expect(acked(EPOCH)).toEqual([10, 10]);
+    jest.setSystemTime(Date.now() - 3600_000);
+    await receive(packet);
+    await receive(packet);
+    expect(acked(EPOCH)).toEqual([10, 10, 10]);
   });
 
-  test("F27: they carry the receive window and how long the server has waited", async () => {
+  test("F27: they carry the receive window and how long the server has waited, whatever the clock says", async () => {
     const server = await connect({ sequence: 7 });
     await server.send([7]);
+    jest.setSystemTime(Date.now() - 3600_000);
     await acksAfter(server, 80);
     const [{ payload }] = server.answers(PacketType.ACK, EPOCH);
     expect(payload.length).toBe(10);

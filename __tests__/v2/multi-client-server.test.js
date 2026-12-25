@@ -172,6 +172,25 @@ describe("pipeline-v2-server multi-client sessions", () => {
     expect(server.getMetrics().totalSessions).toBe(0);
   });
 
+  test("heartbeat probes are answered again after the clock was set back", async () => {
+    const probe = makeHbProbe(SECRET);
+    state.socketUdp = { send: jest.fn((data, port, address, cb) => cb(null)) };
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await server.receivePacket(probe, SECRET, clientA);
+      clock.mockReturnValue(now - 3600_000);
+      // As many as in several seconds.
+      for (let i = 0; i < 500; i++) {
+        clock.mockReturnValue(now - 3600_000 + i * 10);
+        await server.receivePacket(probe, SECRET, clientA);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    expect(state.socketUdp.send).toHaveBeenCalledTimes(501);
+  });
+
   test("unauthenticated/forged bonding heartbeat probe is dropped (not reflected)", async () => {
     // A probe with no HMAC tag, while a secret is configured, must not be
     // echoed — otherwise the server is an unauthenticated UDP reflector and a

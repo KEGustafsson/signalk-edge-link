@@ -48,6 +48,15 @@ describe("AlertManager notification cooldown", () => {
     expect(states().map((v) => v.value.state)).toEqual(["warn", "alert", "warn"]);
   });
 
+  test("the cooldown ends when the clock is set back", () => {
+    const { manager, states } = makeManager();
+    manager.check("rtt", 500);
+    manager.check("rtt", 100);
+    now -= 3600_000;
+    manager.check("rtt", 500);
+    expect(states().map((v) => v.value.state)).toEqual(["warn", "normal", "warn"]);
+  });
+
   test("after a clear, the same level waits but a higher level is sent at once", () => {
     const { manager, states } = makeManager();
     manager.check("rtt", 500);

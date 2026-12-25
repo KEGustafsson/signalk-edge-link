@@ -65,7 +65,7 @@ function startMetricsPublishing(ctx: ServerContext): void {
   if (ctx.mut.metricsInterval) {
     return;
   }
-  ctx.mut.lastMetricsTime = Date.now();
+  ctx.mut.lastMetricsTime = performance.now();
   ctx.mut.lastBytesReceived = ctx.metrics.bandwidth.bytesIn;
   ctx.mut.lastPacketsReceived = ctx.metrics.bandwidth.packetsIn;
 

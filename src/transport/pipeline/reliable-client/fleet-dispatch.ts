@@ -4,7 +4,7 @@
  * Signal K Edge Link - reliable client: write fleet deltas into the tree.
  *
  * Drops the client's own vessel, applies the client's requested path filter,
- * refuses values older than one already applied for the same
+ * refuses values older than one applied in the last minute for the same
  * (context, $source, path) — a retransmit can arrive after newer data — and
  * records each context for the uplink loop guard (protocol-v3-spec §15.7).
  *
@@ -20,6 +20,9 @@ import type { FleetClientRuntime } from "./fleet";
 
 /** Bound on remembered (context, $source, path) timestamps. */
 export const MAX_TRACKED_VALUE_TIMES = 20000;
+
+/** An older value is late for this long. After that, the clock of its vessel was set back. */
+const LATE_VALUE_MS = 60_000;
 
 type FleetMetricsRef = ReturnType<typeof ensureFleetMetrics>;
 type MetaEntry = { path?: unknown; value?: unknown };
@@ -45,18 +48,18 @@ function filterValues(
     }
     const key = `${context}\u0000${update.$source ?? ""}\u0000${v.path}`;
     const previous = fleet.appliedTimes.get(key);
-    if (previous !== undefined && at < previous) {
+    if (previous && at < previous.at && performance.now() - previous.since < LATE_VALUE_MS) {
       metrics.staleValues++;
       return false;
     }
     // Least recently updated first, so the bound forgets a quiet path rather
     // than dropping every path's protection at once.
-    if (previous !== undefined) {
+    if (previous) {
       fleet.appliedTimes.delete(key);
     } else if (fleet.appliedTimes.size >= MAX_TRACKED_VALUE_TIMES) {
       fleet.appliedTimes.delete(fleet.appliedTimes.keys().next().value as string);
     }
-    fleet.appliedTimes.set(key, at);
+    fleet.appliedTimes.set(key, { at, since: performance.now() });
     return true;
   });
 }
