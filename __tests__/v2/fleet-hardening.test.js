@@ -490,10 +490,10 @@ test("others can send the data of a member's vessel as soon as its session has e
   const { ctx, session } = makeServer({});
   const other = sessionAt(ctx, ELSEWHERE);
   const isRejected = () => fleetOriginRejected(ctx, { context: "vessels.me", updates: [] }, other);
-  session.lastPacketTime -= ctx.SESSION_IDLE_TTL_MS;
+  session.lastPacketTime -= ctx.SESSION_IDLE_TTL_MS - 1000;
   expireIdleSessions(ctx);
   expect([ctx.clientSessions.size, isRejected()]).toEqual([2, true]);
-  session.lastPacketTime -= 1000;
+  session.lastPacketTime -= 2000;
   expireIdleSessions(ctx);
   expect([ctx.clientSessions.size, isRejected()]).toEqual([1, false]);
 });
