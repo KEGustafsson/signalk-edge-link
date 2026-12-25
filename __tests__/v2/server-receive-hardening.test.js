@@ -472,6 +472,45 @@ test.each([
   expect(counts).toEqual(expected);
 });
 
+test("one for an unknown client that fails is sent with its next packet where another one was long ago", async () => {
+  const ctx = makeCtx(makeApp());
+  const now = jest.spyOn(performance, "now").mockReturnValue(1000);
+  try {
+    await receivePacket(ctx, helloPacket(1000, { epoch: 1000 }), SECRET, client);
+    now.mockReturnValue(200_000);
+    await receivePacket(ctx, await dataPacket(2_000_000_000, 1), SECRET, client);
+    const { send } = ctx.state.socketUdp;
+    ctx.state.socketUdp.send = (data, port, address, done) => done(new Error("unreachable"));
+    const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+    await expect(request).rejects.toThrow("unreachable");
+    ctx.state.socketUdp.send = send;
+    await receivePacket(ctx, await dataPacket(2_000_000_001, 2), SECRET, client);
+  } finally {
+    now.mockRestore();
+  }
+  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+  expect(requests.map(({ port }) => port)).toEqual([client.port]);
+});
+
+test("one that fails after the client has said hello and moved on is sent with its next packet", async () => {
+  const ctx = makeCtx(makeApp());
+  const next = { address: "10.0.0.7", port: 6002 };
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+  const { send } = ctx.state.socketUdp;
+  let answer;
+  ctx.state.socketUdp.send = (data, port, address, done) => (answer = done);
+  const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+  ctx.state.socketUdp.send = send;
+  await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, client);
+  await receivePacket(ctx, await dataPacket(1001, 2), SECRET, next);
+  answer(new Error("unreachable"));
+  await expect(request).rejects.toThrow("unreachable");
+  ctx.sent.length = 0;
+  await receivePacket(ctx, await dataPacket(1002, 3), SECRET, next);
+  const requests = ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST);
+  expect(requests.map(({ port }) => port)).toContain(next.port);
+});
+
 test("one for an unknown client is sent with its HELLO, also if that takes the last place for a run", async () => {
   const ctx = makeCtx(makeApp());
   for (let i = 1; i < 256; i++) {

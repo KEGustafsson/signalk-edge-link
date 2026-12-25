@@ -423,7 +423,8 @@ export async function sendFullStatusRequest(
   const [sent] = await Promise.allSettled([place, ...(isAlsoThere ? [other] : [])].map(send));
   if (sent.status === "rejected") {
     // An unknown client can have said hello meanwhile. Then it goes on in the run of that.
-    const current = run.lastHello ? run : (runsAt(ctx, run)[0] ?? run);
+    const goesOnIn = ({ greeted }: ClientRun) => !run.lastHello && greeted > run.heard;
+    const current = runsAt(ctx, run).find(goesOnIn) ?? run;
     if (current.lastStatusRequest <= request) current.isStatusKeptBack = true;
     throw sent.reason;
   }
