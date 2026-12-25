@@ -112,12 +112,13 @@ afterEach(() => {
 
 describe("F1: a gap given up on is delivered when it arrives late", () => {
   test("the late retransmission is dispatched once", async () => {
+    useFakeTimers();
     const app = makeApp();
     const ctx = makeCtx(app, { nakTimeout: 5, maxNakRounds: 1 });
     await receivePacket(ctx, helloPacket(10, { epoch: 1000 }), SECRET, client);
     await receivePacket(ctx, await dataPacket(10, 1), SECRET, client);
     await receivePacket(ctx, await dataPacket(12, 3), SECRET, client);
-    await sleep(60);
+    jest.advanceTimersByTime(60);
     expect(ctx.metrics.abandonedSequences).toBe(1);
 
     const late = await dataPacket(11, 2);
@@ -280,8 +281,9 @@ describe("the share of lost packets", () => {
     [30, 20]
   ])("does not rise when %i that were given up arrive after %i later ones", async (lost, since) => {
     const next = 1003 + lost + since;
+    useFakeTimers();
     await lossAfter(ctx, range(1003 + lost, since));
-    await sleep(60);
+    jest.advanceTimersByTime(60);
     expect(ctx.metrics.abandonedSequences).toBe(lost);
     expect(await lossAfter(ctx, [...range(1003, lost), next])).toBe(0);
     expect(sessionAt(ctx, client).sequenceTracker.expectedSeq).toBe(next + 1);
