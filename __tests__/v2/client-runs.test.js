@@ -35,7 +35,9 @@ const VESSELS = {
   hub: { mmsi: "230000010", name: "Hub" },
   aurora: { mmsi: "230000011", name: "Aurora" },
   borealis: { mmsi: "230000012", name: "Borealis" },
-  cumulus: { mmsi: "230000013", name: "Cumulus" }
+  cumulus: { mmsi: "230000013", name: "Cumulus" },
+  // The second client on the first boat.
+  spare: { mmsi: "230000011", name: "Aurora" }
 };
 
 let boats;
@@ -1694,21 +1696,22 @@ describe("a boat", () => {
     expect(boats.aurora.metrics.queueDepth).toBe(0);
   });
 
-  test("gets its ACKs at once when two boats have swapped their addresses", async () => {
+  test("gets its ACKs with its next HELLO when two boats have swapped their addresses", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
     await start("borealis", 3000, ELSEWHERE);
     boats.aurora.at = ELSEWHERE;
     boats.borealis.at = SPOT;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 20; i++) {
       await sail("aurora", 1);
       await sail("borealis", 1);
     }
-    const queues = ["aurora", "borealis"].map((name) => boats[name].metrics.queueDepth);
-    expect(queues).toEqual([0, 0]);
+    const names = ["aurora", "borealis"];
+    expect(names.map((name) => boats[name].metrics.queueDepth)).toEqual([0, 0]);
+    expect(names.map((name) => received(name).length)).toEqual([20, 20]);
   });
 
-  test("gets its ACKs at once when it is back and the one that was there has moved on", async () => {
+  test("gets its ACKs with its next HELLO when it is back and the one that was there has moved on", async () => {
     startServer();
     await start("aurora", 2000, SPOT);
     boats.aurora.at = null;
@@ -1716,8 +1719,52 @@ describe("a boat", () => {
     boats.borealis.at = ELSEWHERE;
     await sail("borealis", 2);
     boats.aurora.at = SPOT;
-    await sail("aurora", 2);
+    await sail("aurora", 40);
     expect(boats.aurora.metrics.queueDepth).toBe(0);
+    expect(received("aurora")).toHaveLength(40);
+  });
+
+  test.each([
+    ["is gone", null],
+    ["has moved on", { address: "10.0.0.3", port: 3000 }]
+  ])(
+    "gets its ACKs with its next HELLO where a client on the same boat was that %s",
+    async (_, next) => {
+      startServer();
+      await start("aurora", 2000, ELSEWHERE);
+      await pass(1);
+      await start("spare", 3000, SPOT, { instanceId: "spare" });
+      await sail("spare", 1);
+      boats.spare.at = next;
+      await sail("spare", 1);
+      boats.aurora.at = SPOT;
+      for (let i = 0; i < 40; i++) {
+        await sendValue("spare");
+        await sail("aurora", 1);
+      }
+      expect(boats.aurora.metrics.queueDepth).toBe(0);
+    }
+  );
+
+  test("gets nothing of the last boat there that is late, though its own data came from elsewhere since", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await sail("aurora", 2);
+    boats.aurora.at = null;
+    await sendValue("aurora");
+    await start("borealis", 3000, SPOT);
+    boats.borealis.at = ELSEWHERE;
+    await sail("borealis", 1);
+    // Its first way still works.
+    boats.borealis.at = SPOT;
+    answers = [];
+    arriveAt(SPOT, recorded("aurora", PacketType.DATA).pop());
+    await settle();
+    server.pipeline.requestFullStatusFromAllClients();
+    await pass(5);
+    expect(received("aurora")).toHaveLength(3);
+    expect(isSentTo(SPOT, PacketType.ACK)).toBe(false);
+    expect(isSentTo(SPOT, PacketType.FULL_STATUS_REQUEST)).toBe(false);
   });
 
   test("gets no answers any more where another one is by now", async () => {
@@ -2221,21 +2268,29 @@ describe("a boat", () => {
     expect(askedAt()).toEqual(["10.0.0.1:1000"]);
   });
 
-  test("is asked for it when it says hello after a restart of the server, if it could not be before", async () => {
-    startServer();
-    await start("aurora", 2000, null);
-    boats.aurora.at = SPOT;
-    await sail("aurora", 1);
-    boats.aurora.at = null;
-    await pass(20);
-    server.pipeline.requestFullStatusFromAllClients();
-    await settle();
-    expect(askedAt()).toEqual([]);
-    boats.aurora.at = SPOT;
-    await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
-    await settle();
-    expect(askedAt()).toEqual(["10.0.0.1:1000"]);
-  });
+  test.each([
+    ["", 0],
+    [", though much that it has sent since got lost", 80_000]
+  ])(
+    "is asked for it with its first HELLO at a server if it could not be before%s",
+    async (_, lost) => {
+      startServer();
+      await start("aurora", 2000, null);
+      boats.aurora.at = SPOT;
+      await sail("aurora", 1);
+      boats.aurora.at = null;
+      const builder = boats.aurora.pipeline.getPacketBuilder();
+      builder.setSequence(builder.getCurrentSequence() + lost);
+      await pass(20);
+      server.pipeline.requestFullStatusFromAllClients();
+      await settle();
+      expect(askedAt()).toEqual([]);
+      boats.aurora.at = SPOT;
+      await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+      await settle();
+      expect(askedAt()).toEqual(["10.0.0.1:1000"]);
+    }
+  );
 
   test("is still asked for it after a copy of its DATA has come from elsewhere", async () => {
     startServer();
@@ -2289,6 +2344,22 @@ describe("a boat", () => {
     expect(askedAt()).toEqual([]);
     boats.borealis.pipeline.startHeartbeat(HUB.address, HUB.port, { heartbeatInterval: 25_000 });
     await pass(25);
+    expect(askedAt()).toEqual(["10.0.0.2:2000"]);
+  });
+
+  test("is still asked for its own state if it says hello where an unknown one was", async () => {
+    startServer();
+    await start("aurora", 2000, SPOT);
+    await pass(20);
+    server.pipeline.requestFullStatusFromAllClients();
+    await start("borealis", 3000, null);
+    boats.borealis.at = ELSEWHERE;
+    await sail("borealis", 1);
+    boats.borealis.at = null;
+    expect(askedAt()).toEqual([]);
+    boats.aurora.at = ELSEWHERE;
+    await boats.aurora.pipeline.sendHello(HUB.address, HUB.port);
+    await settle();
     expect(askedAt()).toEqual(["10.0.0.2:2000"]);
   });
 
@@ -2363,6 +2434,10 @@ describe("a boat", () => {
     await sail("aurora", 1);
     answers = [];
     server.pipeline.requestFullStatusFromAllClients();
+    await settle();
+    expect(askedAt()).toEqual(["10.0.0.2:2000"]);
+    mute = false;
+    await boats.borealis.pipeline.sendHello(HUB.address, HUB.port);
     await settle();
     expect(askedAt()).toEqual(["10.0.0.2:2000", "10.0.0.1:1000"]);
   });

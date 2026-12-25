@@ -317,12 +317,16 @@ export const currentSessions = (ctx: ServerContext): ClientSession[] =>
 
 /**
  * The times of the HELLOs tell, also for different clients. But the clock of a client can
- * be set back when it restarts. Its epoch only goes up.
+ * be set back when it restarts. Its epoch only goes up. It has the same name then, and is on
+ * the same vessel: two clients can be on one.
  */
 function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
   const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
-  const [vessel, otherVessel] = [run, other].map(({ identity }) => identity?.sender?.vessel);
-  return vessel && vessel.context === otherVessel?.context ? helloNewer(a, b) : a.ts > b.ts;
+  const [sender, otherSender] = [run, other].map(({ identity }) => identity?.sender);
+  const vessel = sender?.vessel?.context;
+  const isSameClient =
+    !!vessel && vessel === otherSender?.vessel?.context && sender?.name === otherSender?.name;
+  return isSameClient ? helloNewer(a, b) : a.ts > b.ts;
 }
 
 /**
@@ -382,9 +386,8 @@ const greetedAt = (run: ClientRun, place: Place): number =>
  * This client must have been heard there lately. Later, another one can have come unnoticed.
  *
  * Another one can be there if its last sign from there came after the last new packet of this
- * client. Or if it was heard there last, and its HELLO is the later one, by its arrival or its
- * time, or this client has not said any there: then what comes from this client can be late or
- * recorded.
+ * client. Or if its HELLO there is the later one, by its arrival or its time, or it has said
+ * one and this client none there: then what comes from this client can be late or recorded.
  */
 export function isAt(ctx: ServerContext, session: ClientSession, place: Place): boolean {
   const own = ctx.runs.get(session.key);
@@ -400,7 +403,7 @@ export function isAt(ctx: ServerContext, session: ClientSession, place: Place): 
   const isThere = (other: ClientRun) => {
     const sign = lastSignAt(other, place);
     if (other === own || sign < now - SILENT_MS) return false;
-    return sign > since || (isSamePlace(other.from, place) && needsHello(other));
+    return sign > since || needsHello(other);
   };
   const isAnswered = isSamePlace(session, place) || isOpen(ctx, place);
   return isAnswered && ![...ctx.runs.values()].some(isThere);

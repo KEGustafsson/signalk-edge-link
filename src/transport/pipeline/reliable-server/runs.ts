@@ -306,7 +306,7 @@ interface Hello {
  * What has arrived without a name where the client goes on: after a restart of the server, or
  * from an address that it had not said hello from.
  *
- * @returns the runs in which there was something new
+ * @returns whether there was something new
  */
 function takeOverUnnamed(
   ctx: ServerContext,
@@ -314,21 +314,21 @@ function takeOverUnnamed(
   { order, sequence }: Hello,
   received: ReceivedSequences,
   resent: number
-): ClientRun[] {
+): boolean {
   // Old clients all start at 0. And without authenticated headers, anybody can use the
   // sequences that this one goes on with.
   const isAnywhere = ctx.authenticatedHeaders && order.epoch > 0;
-  const taken: ClientRun[] = [];
+  let isTaken = false;
   for (const other of [...ctx.runs.values()].filter(isUnnamed)) {
     const isThere = isSamePlace(other, place);
     if (!isThere && !isAnywhere) continue;
     // What was sent after the HELLO can have overtaken it.
     const count = resent + (other.received.hasClosedGaps ? 0 : WINDOW);
-    if (received.takeOver(other.received, sequence - resent, count)) taken.push(other);
+    isTaken = received.takeOver(other.received, sequence - resent, count) || isTaken;
     // Elsewhere, it can be of another client, which still waits for its answers.
     if (isThere) removeSession(ctx, other.key);
   }
-  return taken;
+  return isTaken;
 }
 
 /** Let the session of a run go on with what has arrived elsewhere, and ask for what is missing. */
@@ -359,7 +359,7 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   const received = known?.received ?? new ReceivedSequences();
   // Else some of the client's next ones could seem to have arrived.
   if (received.hasClosedGaps) received.forgetFrom(sequence);
-  const taken = takeOverUnnamed(ctx, place, hello, received, resent);
+  const isTaken = takeOverUnnamed(ctx, place, hello, received, resent);
   const run = known ?? addRun(ctx, place, received);
   if (!known) {
     run.epoch = order.epoch;
@@ -373,12 +373,12 @@ export function runOfHello(ctx: ServerContext, place: Place, hello: Hello): Clie
   move(ctx, run, place);
   markHeard(ctx, run, place);
   run.greeted = run.heard;
-  if (taken.length > 0) goOnInSession(ctx, run, sequence);
-  // Elsewhere, it can be of another client, which still has to be asked.
-  for (const other of taken.filter((unnamed) => isSamePlace(unnamed, place))) {
-    run.isStatusKeptBack ||= other.isStatusKeptBack;
-    // Another unknown client can use this one next.
-    other.isStatusKeptBack = false;
+  if (isTaken) goOnInSession(ctx, run, sequence);
+  // The unknown client that was here goes on in this run. One elsewhere can be another one.
+  for (const unknown of runsAt(ctx, place).filter(isUnnamed)) {
+    run.isStatusKeptBack ||= unknown.isStatusKeptBack;
+    // Another unknown client can use its run next.
+    unknown.isStatusKeptBack = false;
   }
   return run;
 }

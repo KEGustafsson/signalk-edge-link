@@ -421,6 +421,26 @@ test.each([
   expect(requests.map(({ port }) => port)).toEqual(again);
 });
 
+test("one for an unknown client that fails after its HELLO is sent with the next HELLO", async () => {
+  const ctx = makeCtx(makeApp());
+  await receivePacket(ctx, await dataPacket(1000, 1), SECRET, client);
+  const { send } = ctx.state.socketUdp;
+  let answer;
+  ctx.state.socketUdp.send = (data, port, address, done) => (answer = done);
+  const request = sendFullStatusRequest(ctx, sessionAt(ctx, client), SECRET);
+  ctx.state.socketUdp.send = send;
+  const hello = async () => {
+    await sleep(2);
+    await receivePacket(ctx, helloPacket(1001, { epoch: 1000 }), SECRET, client);
+    return ctx.sent.filter(({ data }) => data[3] === PacketType.FULL_STATUS_REQUEST).length;
+  };
+  expect(await hello()).toBe(0);
+  answer(new Error("unreachable"));
+  await expect(request).rejects.toThrow("unreachable");
+  expect(await hello()).toBe(1);
+  expect(await hello()).toBe(1);
+});
+
 describe("F15/F16: clients behind one address", () => {
   test("refused DATA does not evict a session at the per-address cap", async () => {
     const ctx = makeCtx(makeApp());
