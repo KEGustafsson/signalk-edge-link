@@ -76,7 +76,7 @@ Every v3 packet starts with a 15-byte header: magic `SK`, version `0x03`, packet
 | 0x0B | FLEET_ACK           | Client → Server | Acknowledges FLEET_DATA                                         |
 | 0x0C | FLEET_NAK           | Client → Server | Missing FLEET_DATA sequences                                    |
 
-The server sends HELLO_ACK (`0x09`) in reply to a HELLO that offers fleet sharing, accepted or declined, and after acceptance also as a periodic keepalive while the fleet session is idle. FLEET_DATA, FLEET_ACK and FLEET_NAK (`0x0A`–`0x0C`) are sent only after the server accepts it. ([spec §15](protocol-v3-spec.md#15-fleet-sharing-capability-fleet-v1)).
+The server sends HELLO_ACK (`0x09`) in reply to a HELLO that offers fleet sharing, accepted or declined (exceptions: spec §15.1), and after acceptance also as a periodic keepalive while the fleet session is idle. FLEET_DATA, FLEET_ACK and FLEET_NAK (`0x0A`–`0x0C`) are sent only after the server accepts it. ([spec §15](protocol-v3-spec.md#15-fleet-sharing-capability-fleet-v1)).
 
 ### Delivery
 
@@ -105,4 +105,4 @@ Every packet ends with a 16-byte truncated HMAC-SHA256 tag, keyed by `secretKey`
 
 ### Settings both peers must match
 
-The settings marked "Both ends" in the [configuration reference](configuration-reference.md#common-fields-client-and-server): in Advanced mode these are the key settings and `protocolVersion`. In Advanced mode, both ends also need version 5.0.0 or later. Encoding options such as `useMsgpack` and `usePathDictionary` are detected by the receiver. A mismatch shows up as decrypt or authentication failures, `malformedPackets` or general errors, depending on the setting and the direction; see [troubleshooting.md](troubleshooting.md).
+The settings marked "Both ends" in the [configuration reference](configuration-reference.md#common-fields-client-and-server): in Advanced mode these are `udpPort`, the key settings and `protocolVersion`. In Advanced mode, both ends also need version 5.0.0 or later. Encoding options such as `useMsgpack` and `usePathDictionary` are detected by the receiver. A mismatch shows up as decrypt or authentication failures, `epochAuthPending`, `epochAuthMismatches`, `malformedPackets` or general errors, depending on the setting and the direction; see [troubleshooting.md](troubleshooting.md).
