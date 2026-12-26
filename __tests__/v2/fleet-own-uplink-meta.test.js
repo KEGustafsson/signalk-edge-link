@@ -65,33 +65,68 @@ describe("a value older than the last one", () => {
       [1, "12:00:03"],
       [2, "12:00:01"],
       [3, "12:00:02"],
-      // For example from the snapshot after a new start of the stream.
+      // For example from a snapshot after a new start of the stream.
       [100, "12:00:02"],
-      [200, "12:00:02"],
-      [201, "12:00:01"],
+      [200, "12:00:01"],
       [300, "12:00:02"],
       [301, "12:05:00"],
       [302, "12:04:59"],
-      [400, "12:06:00"]
+      // Two other boats have heard it, too, and send it from time to time.
+      [400, "11:40:00"],
+      [520, "11:50:00"],
+      [640, "11:40:00"],
+      [760, "11:50:00"],
+      [800, "12:06:00"]
     ];
     expect(applied(values)).toEqual(["12:00:03", "12:05:00", "12:06:00"]);
   });
 
-  test("is applied if such ones go on for a minute: the clock of the vessel was set back", () => {
+  test("is applied if such ones go on like the real time for a minute: the clock was set back", () => {
     const values = [
       [1, "12:00:00"],
       // A late one, from before.
       [2, "11:59:59"],
       [300, "11:00:00"],
       [330, "11:00:30"],
-      // One that was sent again.
       [331, "11:00:29"],
       [359, "11:00:59"],
-      [360, "11:01:00"],
-      [361, "11:01:01"],
-      [362, "11:01:00"]
+      // One that was sent again comes first after the minute.
+      [361, "11:00:58"],
+      [362, "11:01:02"],
+      [363, "11:01:01"]
     ];
-    expect(applied(values)).toEqual(["12:00:00", "11:01:00", "11:01:01"]);
+    expect(applied(values)).toEqual(["12:00:00", "11:00:58", "11:01:02"]);
+  });
+
+  test("is applied then with the next change after a minute if the value changes rarely", () => {
+    const values = [
+      [1, "12:00:00"],
+      [300, "11:00:00"],
+      [320, "11:00:20"],
+      // Snapshots have the last one again.
+      [400, "11:00:20"],
+      [500, "11:00:20"],
+      [900, "11:10:00"]
+    ];
+    expect(applied(values)).toEqual(["12:00:00", "11:10:00"]);
+  });
+
+  test("goes on like the real time if it differs from that by up to 30 seconds", () => {
+    const late = [
+      [1, "12:00:00"],
+      [100, "11:00:00"],
+      [191, "11:01:00"],
+      [221, "11:01:31"]
+    ];
+    expect(applied(late)).toEqual(["12:00:00", "11:01:31"]);
+    const early = [
+      [1, "12:00:00"],
+      [100, "11:00:00"],
+      [170, "11:01:41"],
+      [229, "11:02:40"],
+      [230, "11:02:41"]
+    ];
+    expect(applied(early)).toEqual(["12:00:00", "11:02:41"]);
   });
 });
 

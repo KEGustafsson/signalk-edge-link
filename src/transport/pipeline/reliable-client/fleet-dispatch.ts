@@ -21,26 +21,30 @@ import type { AppliedTime, FleetClientRuntime } from "./fleet";
 /** Bound on remembered (context, $source, path) timestamps. */
 export const MAX_TRACKED_VALUE_TIMES = 20000;
 
-/** Late values do not come for that long. */
-const LATE_VALUES_MS = 60_000;
+/** For how long the times of older values have to go on like the real time. */
+const SET_BACK_AFTER_MS = 60_000;
+/** By how much they can differ from it: a packet that was sent again comes later. */
+const MAX_DELAY_MS = 30_000;
 
 type FleetMetricsRef = ReturnType<typeof ensureFleetMetrics>;
 type MetaEntry = { path?: unknown; value?: unknown };
 
 /**
- * Whether a value is older than the last one. But if older ones have come for a minute, and this one
- * is newer than all of them, the clock of its vessel was set back, and it is not late. If it is not
- * newer, the minute starts anew: snapshots of the server can have the same old value again and again.
+ * Whether a value is older than the last one. If the clock of its vessel was set back, all new ones
+ * are. But then their times go on like the real time. When they have done so for a minute, they are
+ * not late. Old values do not do that, for example those that a snapshot of the server has again.
  */
 function isLate(applied: AppliedTime, at: number): boolean {
   if (at >= applied.at) return false;
-  const { older } = applied;
   const now = performance.now();
-  if (older && now - older.since < LATE_VALUES_MS) {
-    older.at = Math.max(older.at, at);
-    return true;
+  const { older } = applied;
+  if (older) {
+    const passed = now - older.since;
+    const passedThere = at - older.at;
+    if (Math.abs(passedThere - passed) <= MAX_DELAY_MS) return passed < SET_BACK_AFTER_MS;
+    // The same one again, or one from soon after it.
+    if (passedThere >= 0 && passedThere < passed) return true;
   }
-  if (older && at > older.at) return false;
   applied.older = { at, since: now };
   return true;
 }

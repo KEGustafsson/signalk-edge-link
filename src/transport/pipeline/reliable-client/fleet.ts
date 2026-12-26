@@ -54,7 +54,7 @@ const RECENT_NONCES = 4;
 /** The time of the newest value that was applied. */
 export interface AppliedTime {
   at: number;
-  /** The newest of the older ones that came after it, and the performance.now() of the first. */
+  /** The time of an older one that came after it, and the performance.now() of that. */
   older?: { at: number; since: number };
 }
 
