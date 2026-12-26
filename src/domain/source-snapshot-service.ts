@@ -30,7 +30,6 @@ import type {
   Delta
 } from "../foundation/types";
 import { SNAPSHOT_REPLAY_CHUNK_SIZE, SOURCE_SNAPSHOT_INTERVAL_MS } from "../foundation/constants";
-import { hasPassed } from "../foundation/elapsed";
 import { collectSourceSnapshot } from "../codec/source-snapshot";
 import { collectValuesSnapshot } from "../codec/values-snapshot";
 import { resetSourceElision } from "../codec/source-elision";
@@ -75,8 +74,8 @@ function handleFullStatusRequest(ctx: SnapshotServiceContext): void {
   // The server lost its state; it needs each structured source again even
   // when the replay below is rate-limited.
   resetSourceElision(state);
-  const now = Date.now();
-  if (!hasPassed(state.lastFullStatusRequestAt, FULL_STATUS_REQUEST_RATE_LIMIT_MS, now)) {
+  const now = performance.now();
+  if (now - state.lastFullStatusRequestAt < FULL_STATUS_REQUEST_RATE_LIMIT_MS) {
     app.debug(`[${instanceId}] FULL_STATUS_REQUEST rate-limited, skipping`);
     return;
   }

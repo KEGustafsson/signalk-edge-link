@@ -355,6 +355,25 @@ describe("clients and what they have reported", () => {
     expect(metrics.rtt).toBe(42);
   });
 
+  test("the slot is the last report of its client, without what that has reported before", async () => {
+    const alpha = await startClient("alpha", 1);
+    const bravo = await startClient("bravo", 2, { at: THERE });
+    const slot = () => [metrics.remoteNetworkQuality, metrics.rtt];
+    const lastUpdate = expect.any(Number);
+    await alpha.report({ rtt: 40 });
+    await alpha.report({ packetLoss: 0.1 });
+    const ofAlpha = [{ packetLoss: 0.1, lastUpdate, receivedAt: 1000 }, undefined];
+    expect(slot()).toEqual(ofAlpha);
+    // Alpha reports nothing more. Bravo gets the slot after 15 seconds, and changes nothing before.
+    clock.mockReturnValue(2000);
+    await bravo.report({ rtt: 900 });
+    expect(slot()).toEqual(ofAlpha);
+    clock.mockReturnValue(20_000);
+    await bravo.report({ packetLoss: 0.2 });
+    expect(pipeline.getMetrics().telemetryOwner).toBe("10.0.0.7:1000");
+    expect(slot()).toEqual([{ packetLoss: 0.2, lastUpdate, receivedAt: 20_000 }, undefined]);
+  });
+
   test("of two reports the later one counts, also when the clock was set back between them", async () => {
     const alpha = await startClient("alpha", 1, { vessel: AURORA });
     const bravo = await startClient("bravo", 2, { vessel: AURORA, at: THERE });

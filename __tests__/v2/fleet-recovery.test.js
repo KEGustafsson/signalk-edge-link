@@ -264,6 +264,7 @@ describe("learned fleet contexts", () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -293,7 +294,7 @@ describe("learned fleet contexts", () => {
     const first = new LearnedContexts(file, 10_000, 10);
     first.touch("vessels.a", 1000);
     first.touch("vessels.b", 2000);
-    await first.save(2000, true);
+    await first.save(true);
     const next = new LearnedContexts(file, 10_000, 10);
     next.load(11_500); // vessels.a is now past the TTL
     expect(next.has("vessels.a")).toBe(false);
@@ -305,29 +306,18 @@ describe("learned fleet contexts", () => {
   test("saves at most once per interval unless forced, and only after a change", async () => {
     const file = path.join(dir, "fleet-learned.json");
     const learned = new LearnedContexts(file, 1e9, 10);
+    const savedAt = async (at, force) => {
+      jest.spyOn(performance, "now").mockReturnValue(at);
+      await learned.save(force);
+      return Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts).join();
+    };
     learned.touch("vessels.a", 100_000);
-    await learned.save(100_000);
+    expect(await savedAt(0)).toBe("vessels.a");
     learned.touch("vessels.b", 200_000);
-    await learned.save(101_000); // changed, but within the interval
-    expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts)).toEqual(["vessels.a"]);
-    await learned.save(101_000, true);
-    expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts)).toEqual([
-      "vessels.a",
-      "vessels.b"
-    ]);
-  });
-
-  test("goes on saving after the clock was set back", async () => {
-    const file = path.join(dir, "fleet-learned.json");
-    const learned = new LearnedContexts(file, 1e9, 10);
-    learned.touch("vessels.a", 7_200_000);
-    await learned.save(7_200_000);
-    learned.touch("vessels.b", 3_600_000);
-    await learned.save(3_600_000);
-    expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts)).toEqual([
-      "vessels.a",
-      "vessels.b"
-    ]);
+    expect(await savedAt(59_999)).toBe("vessels.a"); // changed, but within the interval
+    expect(await savedAt(60_000)).toBe("vessels.a,vessels.b");
+    learned.touch("vessels.c", 300_000);
+    expect(await savedAt(60_001, true)).toBe("vessels.a,vessels.b,vessels.c");
   });
 
   test("a missing, garbled or hand-edited file leaves the set usable", () => {
@@ -353,10 +343,10 @@ describe("learned fleet contexts", () => {
     const file = path.join(dir, "fleet-learned.json");
     const learned = new LearnedContexts(file, 1e9, 10);
     learned.touch("vessels.a", 100_000);
-    const periodic = learned.save(100_000);
+    const periodic = learned.save();
     // Learned while the periodic save is writing, then the connection stops.
     learned.touch("vessels.b", 200_000);
-    await learned.save(200_000, true);
+    await learned.save(true);
     await periodic;
     expect(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8")).contexts)).toEqual([
       "vessels.a",
@@ -368,7 +358,7 @@ describe("learned fleet contexts", () => {
     const file = path.join(dir, "fleet-learned.json");
     const saved = new LearnedContexts(file);
     saved.touch("vessels.other", Date.now());
-    await saved.save(Date.now(), true);
+    await saved.save(true);
     // A fresh instance state, as after a plugin restart.
     const runtime = createFleetClientRuntime(
       { options: { fleetSharing: { enabled: true } } },
@@ -382,10 +372,10 @@ describe("learned fleet contexts", () => {
     const file = path.join(dir, "missing-dir", "fleet-learned.json");
     const learned = new LearnedContexts(file, 1e9, 10);
     learned.touch("vessels.a", 0);
-    await learned.save(0, true);
+    await learned.save(true);
     expect(fs.existsSync(file)).toBe(false);
     fs.mkdirSync(path.dirname(file));
-    await learned.save(1, true);
+    await learned.save(true);
     expect(fs.existsSync(file)).toBe(true);
   });
 });

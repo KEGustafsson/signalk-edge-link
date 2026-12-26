@@ -252,8 +252,9 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
     const typesAfter = serverState.socketUdp.send.mock.calls.map((c) => c[0][3]);
     expect(typesAfter.filter((t) => t === 0x08)).toHaveLength(1);
 
-    // It does after the clock was set back: else the server would wait until it has caught up.
+    // It does after 30 seconds, also when the clock was set back.
     jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+    jest.spyOn(performance, "now").mockReturnValue(performance.now() + 30_000);
     await client.sendDelta([sampleDelta(4.2)], secretKey, "127.0.0.1", 9200);
     await server.receivePacket(wire[3], secretKey, rinfo);
     const typesLater = serverState.socketUdp.send.mock.calls.map((c) => c[0][3]);
@@ -385,8 +386,9 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
       expect(recordWithA.raw.source).toEqual(A);
 
       await send(B, 2); // lost
-      const now = Date.now();
-      const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+      // Whole milliseconds, so that a second from then on is not less by rounding.
+      const now = Math.ceil(performance.now());
+      const clock = jest.spyOn(performance, "now").mockReturnValue(now);
       try {
         for (const packet of await send(B, 3)) {
           await server.receivePacket(packet, secretKey, rinfo);
@@ -410,15 +412,6 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
         expect(requests()).toHaveLength(2);
         expect(record()).toEqual(recordWithA);
         expect(serverMetrics.metrics.unknownSourceRefs).toBe(3);
-
-        // Also if the clock is set back meanwhile. The packet in which the client then sends B
-        // itself is lost.
-        clock.mockReturnValue(now - 3600_000);
-        await send(B, 5.4);
-        for (const packet of await send(B, 5.5)) {
-          await server.receivePacket(packet, secretKey, rinfo);
-        }
-        expect(requests()).toHaveLength(3);
       } finally {
         clock.mockRestore();
       }

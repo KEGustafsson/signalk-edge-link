@@ -22,8 +22,7 @@ describe("RetransmitQueue", () => {
       const entry = queue.get(42);
 
       expect(entry.packet).toEqual(packet);
-      expect(entry.timestamp).toBeDefined();
-      expect(entry.timestamp).toBeGreaterThan(0);
+      expect(entry.lastSentAt).toBeGreaterThan(0);
       expect(entry.attempts).toBe(0);
     });
 
@@ -249,17 +248,17 @@ describe("RetransmitQueue", () => {
       expect(retransmits).toHaveLength(0);
     });
 
-    test("updates timestamp on retransmit", () => {
+    test("updates the time of the last send on retransmit", () => {
       jest.useFakeTimers();
       const queue = new RetransmitQueue();
 
       queue.add(0, Buffer.from("test"));
-      const originalTs = queue.get(0).timestamp;
+      const originalTs = queue.get(0).lastSentAt;
 
       jest.advanceTimersByTime(500);
       queue.retransmit([0]);
 
-      expect(queue.get(0).timestamp).toBeGreaterThan(originalTs);
+      expect(queue.get(0).lastSentAt).toBeGreaterThan(originalTs);
 
       jest.useRealTimers();
     });

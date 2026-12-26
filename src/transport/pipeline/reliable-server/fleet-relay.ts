@@ -27,7 +27,7 @@ export function noteUplink(ctx: ServerContext, session: ClientSession, context: 
   if (!fleet || !self || typeof context !== "string" || context === self) {
     return;
   }
-  const now = Date.now();
+  const now = performance.now();
   let relayers = fleet.relays.get(context);
   const last = relayers?.get(self);
   if (last !== undefined && now - last < TOUCH_GRANULARITY_MS) {
@@ -53,5 +53,5 @@ export function relaysContext(
 ): boolean {
   const self = session.fleet?.self;
   const at = self ? ctx.fleet?.relays.get(context)?.get(self) : undefined;
-  return at !== undefined && Date.now() - at < FLEET_RELAY_MEMORY_MS;
+  return at !== undefined && performance.now() - at < FLEET_RELAY_MEMORY_MS;
 }

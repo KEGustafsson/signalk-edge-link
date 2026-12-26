@@ -31,7 +31,6 @@ import {
   FLEET_RETRANSMIT_QUEUE_SIZE,
   MAX_SAFE_UDP_PAYLOAD
 } from "../../../foundation/constants";
-import { hasPassed } from "../../../foundation/elapsed";
 import {
   ensureFleetMetrics,
   resolveFleetConfig,
@@ -110,7 +109,7 @@ export interface FleetSessionState {
    * the server stream fleet data to that address.
    */
   confirmed: boolean;
-  /** When the last new FLEET_DATA went out while unconfirmed (0 = none yet). */
+  /** When the last new FLEET_DATA went out while unconfirmed (-Infinity: none yet). */
   unconfirmedSentAt: number;
   /** Highest sequence counted as lost on this stream, by NAK or timeout. */
   highestLost: number | null;
@@ -158,8 +157,8 @@ export function createFleetServerState(ctx: Pick<ServerContext, "state">): Fleet
     timer: null,
     ticking: false,
     serverSelf: null,
-    serverSelfCheckedAt: 0,
-    unresolvedSelfWarnedAt: 0
+    serverSelfCheckedAt: -Infinity,
+    unresolvedSelfWarnedAt: -Infinity
   };
 }
 
@@ -222,11 +221,11 @@ const SERVER_SELF_RETRY_MS = 5000;
 
 export function serverSelf(ctx: ServerContext): string | null {
   const fleet = ctx.fleet!;
+  const now = performance.now();
   // Resolving can read the whole tree; while it fails, retry at most every
   // SERVER_SELF_RETRY_MS instead of on every delta.
-  const isDue = hasPassed(fleet.serverSelfCheckedAt, SERVER_SELF_RETRY_MS);
-  if (fleet.serverSelf === null && isDue) {
-    fleet.serverSelfCheckedAt = Date.now();
+  if (fleet.serverSelf === null && now - fleet.serverSelfCheckedAt >= SERVER_SELF_RETRY_MS) {
+    fleet.serverSelfCheckedAt = now;
     try {
       fleet.serverSelf = resolveSelfContext(ctx.app);
     } catch {
@@ -420,7 +419,7 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     bytesPerSec,
     // Start with one packet's worth so the join snapshot starts immediately.
     tokens: Math.max(bytesPerSec, MAX_SAFE_UDP_PAYLOAD),
-    lastRefillAt: Date.now(),
+    lastRefillAt: performance.now(),
     pending: new Map(),
     retransmitQueue: new RetransmitQueue({
       maxSize: FLEET_RETRANSMIT_QUEUE_SIZE,
@@ -436,8 +435,8 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
         fleetSession.snapshotDue = true;
       }
     }),
-    lastSentAt: 0,
-    lastSnapshotAt: 0,
+    lastSentAt: -Infinity,
+    lastSnapshotAt: -Infinity,
     snapshotDue: false,
     fanOutDue: false,
     snapshotCursor: null,
@@ -446,10 +445,10 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     flushing: false,
     metaSent,
     rateFactor: 1,
-    lastBackoffAt: 0,
-    lastRateIncreaseAt: Date.now(),
+    lastBackoffAt: -Infinity,
+    lastRateIncreaseAt: performance.now(),
     confirmed: false,
-    unconfirmedSentAt: 0,
+    unconfirmedSentAt: -Infinity,
     highestLost: null
   };
   return fleetSession;
@@ -476,7 +475,7 @@ export async function sendHelloAck(
   const packet = run.packetBuilder.buildHelloAckPacket(body, { secretKey: secretKeyOf(ctx) });
   await sendUDP(ctx, packet, run);
   if (session.fleet) {
-    session.fleet.lastSentAt = Date.now();
+    session.fleet.lastSentAt = performance.now();
   }
 }
 
@@ -493,8 +492,8 @@ export function queueJoinSnapshots(
   fanOut = true
 ): void {
   const fleetSession = session.fleet!;
-  const now = Date.now();
-  if (!hasPassed(fleetSession.lastSnapshotAt, FLEET_SNAPSHOT_MIN_INTERVAL_MS, now)) {
+  const now = performance.now();
+  if (now - fleetSession.lastSnapshotAt < FLEET_SNAPSHOT_MIN_INTERVAL_MS) {
     fleetSession.snapshotDue = true;
     fleetSession.fanOutDue ||= fanOut;
     return;

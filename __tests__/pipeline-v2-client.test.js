@@ -8,6 +8,7 @@
 const { createPipeline } = require("../lib/pipeline-factory");
 const createMetrics = require("../lib/metrics");
 const { PacketBuilder } = require("../lib/packet");
+const { HELLO_RETRY_BASE_MS } = require("../lib/constants");
 
 const SECRET_KEY = "12345678901234567890123456789012";
 
@@ -337,6 +338,29 @@ describe("pipeline.stop() owns the heartbeat timer", () => {
     first.stop();
     expect(jest.getTimerCount()).toBe(before);
   });
+});
+
+// The keepalive waits from then on.
+test("the time of the last packet is that of performance.now(), whatever was sent", async () => {
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+  try {
+    const { pipeline, state } = makeClient();
+    const to = ["127.0.0.1", 12345];
+    const sentAgo = () => performance.now() - state.lastPacketTime;
+    await pipeline.sendHello(...to);
+    expect(sentAgo()).toBe(0);
+    await jest.advanceTimersByTimeAsync(HELLO_RETRY_BASE_MS); // sent again
+    expect(sentAgo()).toBe(0);
+    pipeline.startHeartbeat(...to, { heartbeatInterval: 100 });
+    await jest.advanceTimersByTimeAsync(150);
+    expect(sentAgo()).toBe(50);
+    const delta = { context: "vessels.self", updates: [{ values: [{ path: "a.b", value: 1 }] }] };
+    await pipeline.sendDelta([delta], SECRET_KEY, ...to);
+    expect(sentAgo()).toBe(0);
+    pipeline.stop();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 describe("periodic HELLO refresh", () => {

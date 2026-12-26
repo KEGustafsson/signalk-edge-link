@@ -134,9 +134,9 @@ export function createFleetClientRuntime(
     learnedContexts,
     appliedTimes: new Map(),
     lastFleetPacketAt: performance.now(),
-    lastAckSentAt: 0,
+    lastAckSentAt: -Infinity,
     ackTimer: null,
-    inboundWindowStart: 0,
+    inboundWindowStart: -Infinity,
     inboundCount: 0
   };
 }
@@ -442,10 +442,9 @@ export function fleetMaintenance(ctx: ClientContext, resendHello: () => void): v
     return;
   }
   const metrics = ensureFleetMetrics(ctx.metricsApi.metrics);
-  const now = Date.now();
-  fleet.learnedContexts.prune(now);
+  fleet.learnedContexts.prune(Date.now());
   metrics.contextsKnown = fleet.learnedContexts.size;
-  void fleet.learnedContexts.save(now);
+  void fleet.learnedContexts.save();
   if (
     metrics.state !== "active" &&
     metrics.state !== "declined" &&
@@ -492,5 +491,5 @@ export function stopFleetClient(ctx: ClientContext): void {
   // A FLEET_DATA that arrives after stop() fails the stream check.
   fleet.stream = null;
   fleet.tracker.reset();
-  void fleet.learnedContexts.save(Date.now(), true);
+  void fleet.learnedContexts.save(true);
 }

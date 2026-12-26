@@ -83,6 +83,15 @@ describe("FULL_STATUS_REQUEST cascade — API surface (regression for e919d68)",
     inst.stop();
   });
 
+  test("the first requests of a server are not too early, also right after the start", () => {
+    const inst = createConnection(makeMockApp(), makeOptions(), "client-id", "plugin", jest.fn());
+    const first = { lastMetaRequestAt: -Infinity, lastFullStatusRequestAt: -Infinity };
+    expect(inst.getState()).toMatchObject(first);
+    inst.getState().lastFullStatusRequestAt = 1000;
+    inst.stop();
+    expect(inst.getState()).toMatchObject(first);
+  });
+
   test("server-mode instance exposes both methods", () => {
     const inst = createConnection(
       makeMockApp(),

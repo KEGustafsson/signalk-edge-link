@@ -20,7 +20,6 @@
  */
 
 import type { SignalKApp, InstanceState, MetricsApi, Delta, MetaConfig } from "../foundation/types";
-import { hasPassed } from "../foundation/elapsed";
 import { MetaCache } from "../codec/metadata-codec";
 import {
   createDebouncedConfigHandler,
@@ -217,8 +216,8 @@ function createSubscriptionErrorHandler(
     // churn resubscribes every few seconds; a quiet period (or an operator
     // config change) starts the escalation over.
     if (!state.subscriptionRetryTimer) {
-      const now = Date.now();
-      if (hasPassed(ctx.lastErrorRetryAt, SUBSCRIPTION_ERROR_ESCALATION_RESET_MS, now)) {
+      const now = performance.now();
+      if (now - ctx.lastErrorRetryAt > SUBSCRIPTION_ERROR_ESCALATION_RESET_MS) {
         ctx.errorRetryAttempt = 0;
       }
       ctx.lastErrorRetryAt = now;
@@ -472,7 +471,7 @@ function processSubscriptionConfig(ctx: SubscriptionContext, config: unknown): v
     }
     // An operator-driven (re)subscribe starts the error-retry escalation over.
     ctx.errorRetryAttempt = 0;
-    ctx.lastErrorRetryAt = 0;
+    ctx.lastErrorRetryAt = -Infinity;
     // Commit the new metadata config AFTER a successful subscribe: swap
     // state.metaConfig, (re)start the periodic timer, and reset the diff
     // cache so the next snapshot represents the live state in full. We
@@ -518,7 +517,7 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
     deps,
     activeSubscriptionGeneration: 0,
     errorRetryAttempt: 0,
-    lastErrorRetryAt: 0,
+    lastErrorRetryAt: -Infinity,
     initialLoadPending: false,
     subscriptionApplied: false,
     initialLoadRetryTimer: null

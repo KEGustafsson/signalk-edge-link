@@ -23,7 +23,6 @@ import type {
   MetricsApi,
   MetaEntry
 } from "../foundation/types";
-import { hasPassed } from "../foundation/elapsed";
 import { MetaCache, collectSnapshot } from "../codec/metadata-codec";
 
 /** Debounce window for coalescing live meta entries observed in the delta
@@ -222,8 +221,8 @@ function handleMetaRequest(ctx: StreamerContext): void {
   if (!state.metaConfig?.enabled) {
     return;
   }
-  const now = Date.now();
-  if (!hasPassed(state.lastMetaRequestAt, META_REQUEST_RATE_LIMIT_MS, now)) {
+  const now = performance.now();
+  if (now - state.lastMetaRequestAt < META_REQUEST_RATE_LIMIT_MS) {
     return;
   }
   state.lastMetaRequestAt = now;

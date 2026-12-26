@@ -110,22 +110,10 @@ describe("domain/keepalive-manager", () => {
     // Halfway to the interval, record fresh traffic so that when the timer
     // fires at 10s the gap (5s) is still within the hello interval.
     await jest.advanceTimersByTimeAsync(5000);
-    state.lastPacketTime = Date.now();
+    state.lastPacketTime = performance.now();
     await jest.advanceTimersByTimeAsync(5000);
 
     expect(sendHello).not.toHaveBeenCalled();
-  });
-
-  test("sends the keepalive after the clock was set back", async () => {
-    const sendHello = jest.fn().mockResolvedValue(undefined);
-    const state = makeState({ pipeline: { sendHello }, lastPacketTime: Date.now() });
-    const { manager } = makeManager({ state });
-
-    manager.start();
-    jest.setSystemTime(Date.now() - 3600_000);
-    await jest.advanceTimersByTimeAsync(10000);
-
-    expect(sendHello).toHaveBeenCalledTimes(1);
   });
 
   test("stop() clears the interval and nulls the handle", () => {

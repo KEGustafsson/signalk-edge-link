@@ -24,7 +24,6 @@ import {
   FLEET_LEARNED_SAVE_INTERVAL_MS,
   FLEET_LEARNED_TTL_MS
 } from "../../../foundation/constants";
-import { hasPassed } from "../../../foundation/elapsed";
 
 /** Re-stamp a context at most this often, so busy contexts cost one Map hit. */
 const TOUCH_GRANULARITY_MS = 60_000;
@@ -47,7 +46,7 @@ export class LearnedContexts {
    *  only. Map order is least recently uplinked context first. */
   private readonly uplinked = new Map<string, Map<string, number>>();
   private dirty = false;
-  private lastSavedAt = 0;
+  private lastSavedAt = -Infinity;
   private saving: Promise<void> | null = null;
 
   constructor(
@@ -160,7 +159,7 @@ export class LearnedContexts {
    * complete file. A forced save (connection stop) waits for a save already
    * in flight and then writes whatever changed since that one's snapshot.
    */
-  async save(now: number, force = false): Promise<void> {
+  async save(force = false): Promise<void> {
     if (this.saving) {
       if (!force) {
         return;
@@ -170,7 +169,8 @@ export class LearnedContexts {
     if (!this.file || !this.dirty) {
       return;
     }
-    if (!force && !hasPassed(this.lastSavedAt, FLEET_LEARNED_SAVE_INTERVAL_MS, now)) {
+    const now = performance.now();
+    if (!force && now - this.lastSavedAt < FLEET_LEARNED_SAVE_INTERVAL_MS) {
       return;
     }
     this.dirty = false;

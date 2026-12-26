@@ -176,8 +176,8 @@ describe("fleet sharing end-to-end", () => {
     // The hub learns its own vessel; the next HELLOs are answered (the
     // lookup is retried at most every 5 s).
     identity.mmsi = "999000999";
-    const realNow = Date.now.bind(Date);
-    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + 6000);
+    const realNow = performance.now.bind(performance);
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
     try {
       for (const c of clients) {
         await c.client.sendHello(HUB_ADDR, HUB_PORT);
@@ -210,8 +210,8 @@ describe("fleet sharing end-to-end", () => {
     // Not deferred: the hub's vessel is shared anyway, so both join.
     expect(hub.metricsApi.metrics.fleet.members).toBe(2);
     identity.mmsi = "999000999";
-    const realNow = Date.now.bind(Date);
-    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + 6000);
+    const realNow = performance.now.bind(performance);
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
     try {
       await impostor.client.sendDelta(
         [sog(urn("999000999"), 9.9, "gps.fake")],
@@ -247,8 +247,8 @@ describe("fleet sharing end-to-end", () => {
     await pump(hub, clients);
     expect(hub.metricsApi.metrics.fleet.members).toBe(3);
     identity.mmsi = "999000999";
-    const realNow = Date.now.bind(Date);
-    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + 6000);
+    const realNow = performance.now.bind(performance);
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
     try {
       // The ID resolves while A's value is checked against the impostor.
       await a.client.sendDelta([sog(a.self, 7.7)], secretKey, HUB_ADDR, HUB_PORT);

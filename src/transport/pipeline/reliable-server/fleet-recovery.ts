@@ -16,7 +16,6 @@ import {
   FLEET_NAK_RETRANSMIT_MIN_MS,
   FLEET_RETRANSMIT_AFTER_MS
 } from "../../../foundation/constants";
-import { hasPassed } from "../../../foundation/elapsed";
 import { ensureFleetMetrics } from "../../fleet/common";
 import type { ServerContext, ClientSession } from "./context";
 import type { FleetSessionState } from "./fleet";
@@ -52,7 +51,7 @@ export async function retransmit(
   }
   const metrics = ensureFleetMetrics(ctx.metrics);
   for (const sequence of sequences) {
-    refillTokens(fleetSession, Date.now());
+    refillTokens(fleetSession, performance.now());
     const entry = fleetSession.retransmitQueue.get(sequence);
     // An ACK handled while an earlier send of this batch was awaited may
     // report this packet received since the batch was chosen.
@@ -64,7 +63,7 @@ export async function retransmit(
     }
     for (const item of fleetSession.retransmitQueue.retransmit([sequence])) {
       fleetSession.tokens -= item.packet.length;
-      fleetSession.lastSentAt = Date.now();
+      fleetSession.lastSentAt = performance.now();
       await sendFleetPacket(ctx, session, item.packet);
       metrics.retransmits++;
     }
@@ -135,7 +134,7 @@ export async function retransmitStale(
       const entry = queue.get(seq);
       return (
         !!entry &&
-        hasPassed(entry.timestamp, FLEET_RETRANSMIT_AFTER_MS, now) &&
+        now - entry.lastSentAt >= FLEET_RETRANSMIT_AFTER_MS &&
         !selectivelyAcked(fleetSession, seq)
       );
     })
@@ -204,7 +203,7 @@ export async function handleFleetNak(
     return;
   }
   const queue = fleetSession.retransmitQueue;
-  const now = Date.now();
+  const now = performance.now();
   // A NAK sent before a packet arrived can reach the server after an ACK
   // that reports it received; that packet is neither lost nor resent.
   const lost = missing.filter((sequence) => !selectivelyAcked(fleetSession, sequence));
@@ -215,8 +214,7 @@ export async function handleFleetNak(
   const due = lost.slice(0, FLEET_MAX_NAK_SEQUENCES).filter((sequence) => {
     const entry = queue.get(sequence);
     return (
-      !!entry &&
-      (entry.attempts === 0 || hasPassed(entry.timestamp, FLEET_NAK_RETRANSMIT_MIN_MS, now))
+      !!entry && (entry.attempts === 0 || now - entry.lastSentAt >= FLEET_NAK_RETRANSMIT_MIN_MS)
     );
   });
   await retransmit(ctx, session, due);

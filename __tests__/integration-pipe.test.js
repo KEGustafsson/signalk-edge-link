@@ -741,6 +741,7 @@ describe("Integration: Input → Backend → Frontend Pipe", () => {
       await pipeline.packCrypt([navigationDelta], state.options.secretKey, "10.0.0.1", 4446);
 
       expect(state.lastPacketTime).toBeGreaterThan(0);
+      expect(state.lastPacketTime).toBeLessThanOrEqual(performance.now());
     });
   });
 

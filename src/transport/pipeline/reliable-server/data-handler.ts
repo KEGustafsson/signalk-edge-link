@@ -43,7 +43,6 @@ import type { Delta } from "../../../foundation/types";
 
 import { MAX_PARSE_PAYLOAD_SIZE, MAX_DELTAS_PER_PACKET } from "../../../foundation/constants";
 
-import { hasPassed } from "../../../foundation/elapsed";
 import { serialAhead as isAhead } from "../../../foundation/serial";
 
 /** Minimum spacing of FULL_STATUS_REQUESTs caused by an unusable dedup baseline. */
@@ -208,7 +207,7 @@ function refuseCopy(ctx: ServerContext, { key }: ClientRun, sequence: number): v
   metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
   // At once, so that the client stops. But no more often than for new data: copies do not count
   // for the rate limit, as somebody else could use that up with them.
-  if (hasPassed(session.lastAckSentAt, ackInterval)) {
+  if (performance.now() - session.lastAckSentAt >= ackInterval) {
     void sendAck(ctx, session);
   }
 }
@@ -306,8 +305,8 @@ function makeMissingBaselineHandler(
     // Rate-limited rather than once per baseline: a sentinel refused because
     // an earlier packet was lost for good stays unusable until the sender
     // re-baselines, which only a full-status replay makes it do.
-    const now = Date.now();
-    if (!hasPassed(session.dedupResyncRequestedAt ?? 0, DEDUP_RESYNC_REQUEST_INTERVAL_MS, now)) {
+    const now = performance.now();
+    if (now - (session.dedupResyncRequestedAt ?? -Infinity) < DEDUP_RESYNC_REQUEST_INTERVAL_MS) {
       return;
     }
     session.dedupResyncRequestedAt = now;

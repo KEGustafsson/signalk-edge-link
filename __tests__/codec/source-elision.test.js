@@ -94,14 +94,17 @@ describe("elideRepeatedSources", () => {
     expect(sent(state, A, later + 2)).toEqual(A);
   });
 
-  test("the resend interval does not depend on the clock", () => {
+  test.each([
+    ["a delta", elideRepeatedSources],
+    ["a payload", elideRepeatedSourcesInPayload]
+  ])("the resend interval does not depend on the clock: %s", (_what, elide) => {
     const state = sourceElisionStateFor({});
     const elapsed = jest.spyOn(performance, "now");
     const clock = jest.spyOn(Date, "now");
     const sentAt = (ms, time) => {
       elapsed.mockReturnValue(ms);
       clock.mockReturnValue(time);
-      return elideRepeatedSourcesInPayload(delta(A), state).updates[0].source;
+      return elide(delta(A), state).updates[0].source;
     };
     expect(sentAt(1000, 7_200_000)).toEqual(A);
     expect(sentAt(999 + SOURCE_RESEND_INTERVAL_MS, 3_600_000)).toBe(refOf(A));

@@ -13,7 +13,6 @@ import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 import { endStream } from "./fleet";
 import { rememberDeparted } from "./senders";
 import { releaseSlot } from "./telemetry";
-import { hasPassed } from "../../../foundation/elapsed";
 import { serialAhead } from "../../../foundation/serial";
 
 import {
@@ -91,7 +90,7 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
       }
     }),
     lastAckSeq: null,
-    lastAckSentAt: 0,
+    lastAckSentAt: -Infinity,
     hasReceivedData: false,
     lastPacketTime: 0,
     // per-session loss window counters
@@ -109,7 +108,7 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
     statusRequested: false,
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
-    lastSourceRefRequestAt: 0,
+    lastSourceRefRequestAt: -Infinity,
     hasAskedForGaps: false,
     // Fleet sharing: set when a fleet HELLO is accepted
     fleet: null
@@ -283,7 +282,7 @@ export async function sendAck(ctx: ServerContext, session: ClientSession): Promi
     await sendUDP(ctx, buildSessionAck(session, ackSeq), session.run);
 
     session.lastAckSeq = ackSeq;
-    session.lastAckSentAt = Date.now();
+    session.lastAckSentAt = performance.now();
     metrics.acksSent = (metrics.acksSent ?? 0) + 1;
     app.debug(`Sent ACK to ${session.key}: seq=${ackSeq}`);
   } catch (err: unknown) {
@@ -300,7 +299,7 @@ function isAckDue(ctx: ServerContext, session: ClientSession): boolean {
     return false;
   }
   const isNew = (expectedSeq - 1) >>> 0 !== session.lastAckSeq;
-  return isNew || hasPassed(session.lastAckSentAt, ctx.ackResendInterval);
+  return isNew || performance.now() - session.lastAckSentAt >= ctx.ackResendInterval;
 }
 
 /**

@@ -140,6 +140,7 @@ describe("rate limit middleware client identity", () => {
     const next = jest.fn();
     const json = jest.fn();
     const res = { status: jest.fn(() => ({ json })) };
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(0);
 
     for (let i = 0; i < RATE_LIMIT_MAX_REQUESTS; i++) {
       rateLimitMiddleware(req, res, next);
@@ -151,13 +152,13 @@ describe("rate limit middleware client identity", () => {
 
     // It takes a minute, whatever the clock says.
     next.mockClear();
-    const elapsed = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 59_000);
+    elapsed.mockReturnValue(59_999);
     for (const hours of [-1, 1]) {
       jest.spyOn(Date, "now").mockReturnValue(Date.now() + hours * 3600_000);
       rateLimitMiddleware(req, res, next);
     }
     expect(next).not.toHaveBeenCalled();
-    elapsed.mockReturnValue(performance.now() + 1000);
+    elapsed.mockReturnValue(60_000);
     rateLimitMiddleware(req, res, next);
     expect(next).toHaveBeenCalledTimes(1);
   });

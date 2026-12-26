@@ -19,7 +19,6 @@
  */
 
 import type { SignalKApp, ConnectionConfig, InstanceState, Delta } from "../foundation/types";
-import { hasPassed } from "../foundation/elapsed";
 
 /** Default hello interval (seconds) when none is configured. */
 const DEFAULT_HELLO_INTERVAL_SECONDS = 60;
@@ -72,7 +71,7 @@ export function createKeepaliveManager(deps: KeepaliveManagerDeps): KeepaliveMan
     clearInterval(state.helloMessageSender ?? undefined);
     state.helloMessageSender = setInterval(async () => {
       try {
-        const timeSinceLastPacket = Date.now() - state.lastPacketTime;
+        const timeSinceLastPacket = performance.now() - state.lastPacketTime;
         if (state.stopped) {
           // The instance was torn down while this interval was live (e.g. a
           // stop() that raced a start()). Do not keep logging or sending.
@@ -82,7 +81,7 @@ export function createKeepaliveManager(deps: KeepaliveManagerDeps): KeepaliveMan
         }
         if (!state.readyToSend) {
           app.debug(`[${instanceId}] Skipping hello (not ready)`);
-        } else if (hasPassed(state.lastPacketTime, helloInterval)) {
+        } else if (timeSinceLastPacket >= helloInterval) {
           // For v2/v3, send a real HELLO packet. It keeps the session of an
           // idle client, and tells the server where the client is after a NAT
           // rebind. For v1 there is no HELLO frame, so we fall back to the

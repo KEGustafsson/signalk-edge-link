@@ -18,7 +18,6 @@ import {
   FLEET_RATE_RECOVERY_DELAY_MS,
   FLEET_RATE_RECOVERY_PER_SEC
 } from "../../../foundation/constants";
-import { hasPassed } from "../../../foundation/elapsed";
 import { ensureFleetMetrics } from "../../fleet/common";
 import type { ServerContext } from "./context";
 import type { FleetSessionState } from "./fleet";
@@ -59,7 +58,7 @@ export function budgetCovers(fleetSession: FleetSessionState, length: number): b
  * bottleneck — sets the pace without any configuration.
  */
 export function backOff(ctx: ServerContext, fleetSession: FleetSessionState, now: number): void {
-  if (!hasPassed(fleetSession.lastBackoffAt, FLEET_RATE_BACKOFF_INTERVAL_MS, now)) {
+  if (now - fleetSession.lastBackoffAt < FLEET_RATE_BACKOFF_INTERVAL_MS) {
     return;
   }
   fleetSession.lastBackoffAt = now;
@@ -75,7 +74,7 @@ export function backOff(ctx: ServerContext, fleetSession: FleetSessionState, now
 export function recoverRate(fleetSession: FleetSessionState, now: number): void {
   if (
     fleetSession.rateFactor >= 1 ||
-    !hasPassed(fleetSession.lastBackoffAt, FLEET_RATE_RECOVERY_DELAY_MS, now)
+    now - fleetSession.lastBackoffAt < FLEET_RATE_RECOVERY_DELAY_MS
   ) {
     fleetSession.lastRateIncreaseAt = now;
     return;

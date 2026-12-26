@@ -311,17 +311,12 @@ describe("domain/subscription-manager", () => {
       expect(subscribe).toHaveBeenCalledTimes(2);
 
       // More than 10 minutes of quiet — the next error is unrelated and
-      // retries at the base 5s delay again instead of escalating.
+      // retries at the base 5s delay again instead of escalating, also when the clock was set back.
+      jest.setSystemTime(Date.now() - 3600_000);
       jest.advanceTimersByTime(10 * 60 * 1000 + 1);
       errorHandler(new Error("err 2"));
       jest.advanceTimersByTime(5000);
       expect(subscribe).toHaveBeenCalledTimes(3);
-
-      // The same if the clock was set back: nobody knows how long it was quiet.
-      jest.setSystemTime(Date.now() - 3600_000);
-      errorHandler(new Error("err 3"));
-      jest.advanceTimersByTime(5000);
-      expect(subscribe).toHaveBeenCalledTimes(4);
     });
 
     test("a stale generation's late error is ignored after resubscribe", () => {

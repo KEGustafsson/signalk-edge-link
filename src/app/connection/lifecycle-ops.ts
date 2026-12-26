@@ -171,8 +171,8 @@ function teardownSession(ctx: ConnectionContext): void {
   state.droppedDeltaCount = 0;
   Object.keys(state.configContentHashes).forEach((k) => delete state.configContentHashes[k]);
   state.excludedSentences = ["GSV"];
-  state.lastPacketTime = 0;
-  state.lastFullStatusRequestAt = 0;
+  state.lastPacketTime = -Infinity;
+  state.lastFullStatusRequestAt = -Infinity;
 }
 
 /** Clear every per-instance timer and the metadata caches. */

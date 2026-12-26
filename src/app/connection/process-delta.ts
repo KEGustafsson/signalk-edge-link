@@ -149,7 +149,7 @@ const SENTENCE_DROP_LOG_INTERVAL_MS = 10_000;
 function logSentenceDrops(ctx: ConnectionContext, dropped: number, now: number): void {
   let entry = SENTENCE_DROP_LOG.get(ctx);
   if (!entry) {
-    entry = { pending: 0, lastLogAt: 0 };
+    entry = { pending: 0, lastLogAt: -Infinity };
     SENTENCE_DROP_LOG.set(ctx, entry);
   }
   entry.pending += dropped;
@@ -184,7 +184,7 @@ export function applySentenceFilter(ctx: ConnectionContext, delta: Delta): Delta
     else if (!drop && kept !== null) kept.push(update);
   }
   if (kept === null) return delta;
-  logSentenceDrops(ctx, delta.updates.length - kept.length, Date.now());
+  logSentenceDrops(ctx, delta.updates.length - kept.length, performance.now());
   return kept.length === 0 ? null : { ...delta, updates: kept };
 }
 
@@ -272,7 +272,8 @@ export function processDelta(ctx: ConnectionContext, delta: Delta): void {
   const outboundDelta = options.skipOwnData ? stripOwnDataFromDelta(sanitized) : sanitized;
   if (!outboundDelta) return;
 
-  if (suppressDuplicate(ctx, outboundDelta, performance.now())) return;
+  const now = performance.now();
+  if (suppressDuplicate(ctx, outboundDelta, now)) return;
 
-  enqueueOutbound(ctx, outboundDelta, Date.now());
+  enqueueOutbound(ctx, outboundDelta, now);
 }

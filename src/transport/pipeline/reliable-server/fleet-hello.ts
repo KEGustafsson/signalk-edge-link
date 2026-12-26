@@ -98,11 +98,8 @@ const UNRESOLVED_SELF_WARN_MS = 10 * 60 * 1000;
 /** Tell the operator, at most every ten minutes, why fleet members cannot join. */
 function warnUnresolvedSelf(ctx: ServerContext): void {
   const fleet = ctx.fleet!;
-  const now = Date.now();
-  if (
-    fleet.unresolvedSelfWarnedAt !== 0 &&
-    now - fleet.unresolvedSelfWarnedAt < UNRESOLVED_SELF_WARN_MS
-  ) {
+  const now = performance.now();
+  if (now - fleet.unresolvedSelfWarnedAt < UNRESOLVED_SELF_WARN_MS) {
     return;
   }
   fleet.unresolvedSelfWarnedAt = now;

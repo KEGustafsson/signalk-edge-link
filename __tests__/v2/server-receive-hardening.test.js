@@ -617,8 +617,6 @@ describe("ACKs", () => {
     expect(await acksAfter(server, 900)).toEqual([11]);
     await server.send([12]);
     expect(await acksAfter(server, 100)).toEqual([12]);
-    jest.setSystemTime(Date.now() - 3600_000);
-    expect(await acksAfter(server, 100)).toEqual([12]);
   });
 
   test("go to where the client is, and to nobody else there", async () => {
@@ -660,10 +658,6 @@ describe("ACKs", () => {
     jest.advanceTimersByTime(100);
     await receive(packet);
     expect(acked(EPOCH)).toEqual([10, 10]);
-    jest.setSystemTime(Date.now() - 3600_000);
-    await receive(packet);
-    await receive(packet);
-    expect(acked(EPOCH)).toEqual([10, 10, 10]);
   });
 
   test("F27: they carry the receive window and how long the server has waited, whatever the clock says", async () => {

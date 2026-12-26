@@ -127,7 +127,7 @@ export interface ClientSession {
    *  Created lazily on first sentinel/absolute-value receipt. */
   valueDedupState: ValueDedupState | null;
   /** When this session was last asked to resend its sources because a
-   *  source reference it sent was unknown (0: never). */
+   *  source reference it sent was unknown (-Infinity: never). */
   lastSourceRefRequestAt: number;
   /** A FULL_STATUS_REQUEST for abandoned gaps has gone out in this turn of the
    *  event loop, so one loss burst sends one request. */

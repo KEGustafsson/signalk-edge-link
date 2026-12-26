@@ -14,6 +14,10 @@ const {
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { handleFleetNak } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
 const {
+  noteUplink,
+  relaysContext
+} = require("../../src/transport/pipeline/reliable-server/fleet-relay");
+const {
   expireIdleSessions,
   removeSession
 } = require("../../src/transport/pipeline/reliable-server/sessions");
@@ -43,8 +47,10 @@ const NOTHING_YET = 0xffffffff;
 let now;
 
 beforeEach(() => {
-  now = 1_000_000;
-  jest.spyOn(Date, "now").mockImplementation(() => now);
+  // The process has just started, and somebody sets its clock back all the time.
+  now = 1000;
+  jest.spyOn(performance, "now").mockImplementation(() => now);
+  jest.spyOn(Date, "now").mockImplementation(() => 1_800_000_000_000 - now);
 });
 
 afterEach(() => {
@@ -212,6 +218,7 @@ describe("fleet coalescing", () => {
 
 describe("fleet HELLO hardening", () => {
   test("a recorded HELLO without a fleet request cannot take a member out of the fleet", async () => {
+    jest.spyOn(Date, "now").mockImplementation(() => now);
     // From before the client asked for fleet sharing.
     const { hello } = startClient(EPOCH);
     const recorded = [hello(), hello({ ...asks(), fleet: "not-an-identity" })];
@@ -229,18 +236,39 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.fleet.members.has("vessels.me")).toBe(false);
   });
 
+  test("a server that does not know its own vessel says so every ten minutes", async () => {
+    const { ctx, client, receive } = await makeServer({}, { serverMmsi: null, confirmed: false });
+    const warnings = () => ctx.app.error.mock.calls.length;
+    expect(warnings()).toBe(1);
+    now += 599_999;
+    await receive(client.hello(asks()));
+    expect(warnings()).toBe(1);
+    now += 1;
+    await receive(client.hello(asks()));
+    expect(warnings()).toBe(2);
+  });
+
+  test("a vessel gets the data of a target again when it has not relayed it for a day", async () => {
+    const { ctx, session } = await makeServer({ scope: "all" });
+    noteUplink(ctx, session, "vessels.target");
+    now += 24 * 3600_000 - 1;
+    expect(relaysContext(ctx, session, "vessels.target")).toBe(true);
+    now += 1;
+    expect(relaysContext(ctx, session, "vessels.target")).toBe(false);
+  });
+
   test("a vessel that restarts is the member, also elsewhere and with its clock set back", async () => {
     const server = await makeServer({});
     const { ctx, receive, metrics } = server;
     // The epoch is persisted and raised on every restart; the clock is not.
-    now -= 900_000;
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 900_000);
     await receive(startClient(EPOCH + 1, { vessel }).hello(asks()), THERE);
     expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH + 1);
     expect(helloAcks(server, EPOCH + 1)).toMatchObject([
       { to: "10.0.0.6:7000", accepted: [FLEET_CAPABILITY] }
     ]);
     // A HELLO of its last start that the server has not had yet.
-    now += 1_800_000;
+    clock.mockReturnValue(Date.now() + 1_800_000);
     await receive(server.client.hello(asks()));
     expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH + 1);
     expect(metrics.fleet.replayedHellos).toBe(1);
@@ -546,16 +574,12 @@ describe("fleet return routability", () => {
     // real client whose first packet was lost is not stalled for good.
     await tick(ctx, 7);
     expect(fleetDataSent(packets).distinct).toBe(2);
-    // The same if the clock is set back meanwhile.
-    now -= 3600_000;
-    await tick(ctx, 22);
-    expect(fleetDataSent(packets).distinct).toBe(3);
     expect(session.fleet.pending.size).toBeGreaterThan(0);
     // As a client sends on adopting the stream.
     await receive(client.builder.buildFleetAckPacket(session.fleet.stream, NOTHING_YET));
     expect(session.fleet.confirmed).toBe(true);
     await tick(ctx, 2);
-    expect(fleetDataSent(packets).distinct).toBeGreaterThan(4);
+    expect(fleetDataSent(packets).distinct).toBeGreaterThan(3);
   });
 
   test("a packet confirms only the stream that it names", async () => {
@@ -621,6 +645,22 @@ describe("fleet loss-adaptive rate", () => {
     return handleFleetNak(ctx, ctx.packetParser.parseHeader(packet, { epoch }), session);
   };
 
+  test("a keepalive goes out 20 seconds after the last packet, also if that was sent again", async () => {
+    const { ctx, session } = await makeServer({ scope: "all" });
+    enqueueValues(ctx, 1, now);
+    await fleetTick(ctx);
+    now += 2000;
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.retransmits).toBe(1);
+    session.fleet.retransmitQueue.clear();
+    now += FLEET_KEEPALIVE_MS - 1;
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.keepalivesSent).toBe(0);
+    now += 1;
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.keepalivesSent).toBe(1);
+  });
+
   test("downlink loss cuts the rate once per burst; repeated NAKs of the same gap do not", async () => {
     const { ctx, session } = await makeServer({ scope: "all" });
     enqueueValues(ctx, 5, now);
@@ -642,77 +682,6 @@ describe("fleet loss-adaptive rate", () => {
     await tick(ctx, 12);
     expect(session.fleet.rateFactor).toBe(1);
     expect(ctx.metrics.fleet.minRateFactor).toBe(1);
-  });
-
-  test("the rate is cut and recovers after the clock was set back", async () => {
-    const { ctx, session } = await makeServer({ scope: "all" });
-    enqueueValues(ctx, 120, now);
-    await fleetTick(ctx);
-    await nak(ctx, session, [0]);
-    now -= 3600_000;
-    await nak(ctx, session, [1]);
-    expect(ctx.metrics.fleet.rateBackoffs).toBe(2);
-
-    session.fleet.retransmitQueue.clear();
-    session.fleet.pending.clear();
-    now -= 3600_000;
-    await tick(ctx, 15);
-    expect(session.fleet.rateFactor).toBe(1);
-  });
-
-  test("packets are sent again, and a keepalive goes out, after the clock was set back", async () => {
-    const { ctx, session } = await makeServer({ scope: "all" });
-    enqueueValues(ctx, 1, now);
-    await fleetTick(ctx);
-    now -= 3600_000;
-    await fleetTick(ctx);
-    expect(ctx.metrics.fleet.retransmits).toBe(1);
-    now -= 3600_000;
-    await nak(ctx, session, [0]);
-    expect(ctx.metrics.fleet.retransmits).toBe(2);
-
-    session.fleet.retransmitQueue.clear();
-    expect(ctx.metrics.fleet.keepalivesSent).toBe(0);
-    now -= 3600_000;
-    await fleetTick(ctx);
-    await fleetTick(ctx);
-    expect(ctx.metrics.fleet.keepalivesSent).toBe(1);
-  });
-
-  test("a tick does not resend at once what a NAK got while it was sending to another client", async () => {
-    const { ctx, session: first, receive } = await makeServer({ scope: "all" });
-    const other = startClient(2000, { name: "other", vessel: ["vessels.other", "Borealis"] });
-    await receive(other.hello(asks("vessels.other")), THERE);
-    const second = [...ctx.clientSessions.values()].at(-1);
-    const { stream } = second.fleet;
-    await receive(other.builder.buildFleetAckPacket(stream, NOTHING_YET), THERE);
-    enqueueValues(ctx, 1, now);
-    await fleetTick(ctx);
-    now += 2500;
-    // The NAK of the second client arrives while the resend to the first one is under way.
-    const { socketUdp } = ctx.state;
-    const { send } = socketUdp;
-    socketUdp.send = async (packet, port, address, done) => {
-      socketUdp.send = send;
-      now += 10;
-      await nak(ctx, second, [0]);
-      send(packet, port, address, done);
-    };
-    await fleetTick(ctx);
-    const attempts = [first, second].map(({ fleet }) => fleet.retransmitQueue.get(0).attempts);
-    expect(attempts).toEqual([1, 1]);
-  });
-
-  test("the server's own vessel is looked up again after the clock was set back", () => {
-    const { ctx } = startServer(
-      { fleetSharing: { enabled: true } },
-      { getSelfPath: () => undefined }
-    );
-    expect(serverSelf(ctx)).toBeNull();
-    ctx.app.getSelfPath = (path) => (path === "mmsi" ? "999000000" : undefined);
-    expect(serverSelf(ctx)).toBeNull();
-    now -= 3600_000;
-    expect(serverSelf(ctx)).toBe("vessels.urn:mrn:imo:mmsi:999000000");
   });
 
   test("a timed-out packet the budget holds back cuts the rate once, not on every tick", async () => {

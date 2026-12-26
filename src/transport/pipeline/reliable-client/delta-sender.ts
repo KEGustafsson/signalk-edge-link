@@ -359,7 +359,7 @@ export async function sendDelta(
 
   const onSent = (sentSeq: number, sentPacket: Buffer, count: number): void => {
     recordDataSend(ctx, sentSeq, sentPacket, udpAddress, udpPort, count);
-    state.lastPacketTime = Date.now();
+    state.lastPacketTime = performance.now();
   };
   // First sends go out in sequence order, each after the previous one has
   // completed, including one still in flight or failed on this host (see

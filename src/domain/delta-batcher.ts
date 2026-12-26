@@ -181,7 +181,7 @@ async function flushDeltaBatch(
     await sendDeltaBatch(ctx, batch);
     state.deltas.splice(0, actualBatchSize);
     state.timer = false;
-    state.lastPacketTime = Date.now(); // suppress hello sends right after real data
+    state.lastPacketTime = performance.now(); // suppress hello sends right after real data
   } catch (err: unknown) {
     handleBatchSendFailure(ctx, err, actualBatchSize, retryCount);
   } finally {
