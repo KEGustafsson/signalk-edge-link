@@ -62,9 +62,8 @@ All notable changes to signalk-edge-link are documented here.
   seconds or more; a full queue drops the oldest one sooner
   (`docs/configuration-reference.md`, Reliability).
 - After an outage of a few seconds, or of more than 5 minutes, a value that had
-  changed only once could stay old at an Advanced (v3) server.
-- The same could happen on a weak link when two packets got lost for good within 10
-  seconds.
+  changed only once could stay old at an Advanced (v3) server. Now that needs a
+  second loss: of the server's request for all values, or of that value in the answer.
 - After an outage, a client with many packets per second or a slow link could go on
   sending packets twice without end, and reported losses that did not exist.
 - With more than five boats behind one router, an Advanced (v3) server closed their

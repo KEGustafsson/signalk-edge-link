@@ -375,8 +375,6 @@ export class SequenceTracker {
    * @private
    */
   private _processAhead(sequence: number, result: ProcessSequenceResult): void {
-    // Gap detected - record missing sequences
-    const gapSize = serialDistance(this.expectedSeq!, sequence);
     if (this.isTooFarAhead(sequence)) {
       this._resync(sequence);
       result.inOrder = true;
@@ -384,6 +382,8 @@ export class SequenceTracker {
       return;
     }
 
+    // Gap detected - record missing sequences
+    const gapSize = serialDistance(this.expectedSeq!, sequence);
     let candidate = this.expectedSeq!;
     for (let i = 0; i < gapSize; i++) {
       if (!this.receivedSeqs.has(candidate)) {

@@ -349,7 +349,7 @@ Metrics are available as JSON (`GET /metrics`), Prometheus text (`GET /prometheu
 | Value                                          | Healthy    | Otherwise                                                 |
 | ---------------------------------------------- | ---------- | --------------------------------------------------------- |
 | `stats.encryptionErrors`                       | `0`        | Key or `stretchAsciiKey` differs between the ends         |
-| `stats.malformedPackets`                       | `0`        | Mode (`protocolVersion`) or codec flags differ            |
+| `stats.malformedPackets`                       | `0`        | Mode (`protocolVersion`) differs                          |
 | `networkQuality.linkQuality`                   | 70 or more | Below 50: delivery unreliable                             |
 | `networkQuality.queueDepth`                    | near `0`   | Rising with no `rtt`: data is sent but nothing comes back |
 | `stats.rejectedControlPackets` (client)        | `0`        | `udpAddress` is not the host the server replies from      |
@@ -405,7 +405,7 @@ Check these first:
 
 1. Same plugin version on both ends (`npm list signalk-edge-link`).
 2. Same key, same key format and same `stretchAsciiKey` on both ends.
-3. Same `protocolVersion` and codec flags on both ends.
+3. Same `protocolVersion` on both ends, and in Basic mode the same `useMsgpack`.
 4. The UDP port is open on the server's firewall, in both directions for Advanced (ACK and NAK return to the client).
 5. The plugin is enabled, and Node.js is 24 or later.
 

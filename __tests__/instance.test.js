@@ -1013,7 +1013,6 @@ describe("createConnection", () => {
     state.socketRecoveryTimer = setTimeout(jest.fn(), 1000);
     state.pendingRetry = setTimeout(jest.fn(), 1000);
     state.sourceSnapshotTimer = setInterval(jest.fn(), 1000);
-    state.fullStatusTimer = setTimeout(jest.fn(), 1000);
     state.metaTimer = setInterval(jest.fn(), 1000);
     state.metaDiffFlushTimer = setTimeout(jest.fn(), 1000);
     state.metaSnapshotTimers = [setTimeout(jest.fn(), 1000)];
@@ -1033,7 +1032,6 @@ describe("createConnection", () => {
     expect(state.socketRecoveryTimer).toBeNull();
     expect(state.pendingRetry).toBeNull();
     expect(state.sourceSnapshotTimer).toBeNull();
-    expect(state.fullStatusTimer).toBeNull();
     expect(state.metaTimer).toBeNull();
     expect(state.metaSnapshotTimers).toEqual([]);
     expect(state.configDebounceTimers).toEqual({});

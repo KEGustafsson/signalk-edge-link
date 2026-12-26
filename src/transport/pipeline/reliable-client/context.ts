@@ -63,7 +63,7 @@ export interface ClientMutableState {
   lastRetransmissions: number;
   monitoringHooks: MonitoringState | null;
   metaRequestHandler: (() => void) | null;
-  fullStatusRequestHandler: ((again: () => void) => void) | null;
+  fullStatusRequestHandler: (() => void) | null;
   metaEnvelopeSeq: number;
   sourceEnvelopeSeq: number;
   lastAckedSeq: number | null;

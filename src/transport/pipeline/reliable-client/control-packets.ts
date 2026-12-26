@@ -82,30 +82,6 @@ function invokeRequestHandler(
 }
 
 /**
- * Server asks us to replay our full values snapshot (e.g. after a server
- * restart). The handler limits how often that happens, and calls this again
- * later for a request that comes too soon.
- *
- * Clear the dedup and throttle baselines first. A server that asks for a
- * full replay has lost its own state, so every path it wants back looks
- * "unchanged" to us: dedup would encode the whole snapshot as sentinels
- * the server cannot expand (it drops them), and pathThrottle would
- * discard values it had already let through this interval. Both turn the
- * replay into a no-op for exactly the stable paths it exists to restore.
- * The server also sends this when it gives up on a missing packet, or
- * receives a source reference it cannot resolve, so the next update
- * carries each structured source object again.
- */
-function answerFullStatusRequest(ctx: ClientContext): void {
-  resetValueDedupState(ctx.dedupState);
-  resetPathThrottleState(ctx.throttleState);
-  resetSourceElision(ctx.state);
-  const handler = ctx.mut.fullStatusRequestHandler;
-  const again = () => answerFullStatusRequest(ctx);
-  invokeRequestHandler(ctx, handler && (() => handler(again)), "FULL_STATUS_REQUEST");
-}
-
-/**
  * Handle incoming control packets (ACK/NAK/META_REQUEST/FULL_STATUS_REQUEST)
  * from the server. Called when data is received on the UDP socket.
  */
@@ -275,7 +251,22 @@ export async function handleControlPacket(
       // the handler (instance.ts).
       invokeRequestHandler(ctx, mut.metaRequestHandler, "META_REQUEST");
     } else if (parsed.type === PacketType.FULL_STATUS_REQUEST) {
-      answerFullStatusRequest(ctx);
+      // Server asks us to replay our full values snapshot (e.g. after a server
+      // restart). Rate-limited in instance.ts.
+      //
+      // Clear the dedup and throttle baselines first. A server that asks for a
+      // full replay has lost its own state, so every path it wants back looks
+      // "unchanged" to us: dedup would encode the whole snapshot as sentinels
+      // the server cannot expand (it drops them), and pathThrottle would
+      // discard values it had already let through this interval. Both turn the
+      // replay into a no-op for exactly the stable paths it exists to restore.
+      // The server also sends this when it gives up on a missing packet, or
+      // receives a source reference it cannot resolve, so the next update
+      // carries each structured source object again.
+      resetValueDedupState(ctx.dedupState);
+      resetPathThrottleState(ctx.throttleState);
+      resetSourceElision(ctx.state);
+      invokeRequestHandler(ctx, mut.fullStatusRequestHandler, "FULL_STATUS_REQUEST");
     } else if (parsed.type === PacketType.HELLO_ACK) {
       handleHelloAck(ctx, parsed);
     } else if (parsed.type === PacketType.FLEET_DATA) {

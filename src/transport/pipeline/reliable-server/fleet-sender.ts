@@ -295,7 +295,7 @@ async function flushSession(ctx: ServerContext, session: ClientSession): Promise
   }
 }
 
-/** One fleet tick: retransmit, flush, keepalive, member bookkeeping. */
+/** One fleet tick: end what has expired, retransmit, flush, keepalive, count the members. */
 export async function fleetTick(ctx: ServerContext): Promise<void> {
   if (!ctx.fleet || ctx.fleet.ticking) {
     // A tick still sending (slow socket) is not overlapped: a second one

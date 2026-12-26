@@ -24,7 +24,6 @@ function makeState(overrides = {}) {
     processDelta: null,
     sourceSnapshotTimer: null,
     lastFullStatusRequestAt: 0,
-    fullStatusTimer: null,
     ...overrides
   };
 }
@@ -148,12 +147,6 @@ describe("domain/source-snapshot-service", () => {
   });
 
   describe("handleFullStatusRequest", () => {
-    beforeEach(() => jest.useFakeTimers());
-    afterEach(() => {
-      jest.clearAllTimers();
-      jest.useRealTimers();
-    });
-
     test("replays, fires the cascade handler, and counts it", () => {
       collectValuesSnapshot.mockReturnValue([{ d: 1 }]);
       const cascade = jest.fn();
@@ -167,26 +160,15 @@ describe("domain/source-snapshot-service", () => {
       expect(metrics.fullStatusCascadeFired).toBe(1);
     });
 
-    // What the server misses then can have changed after the last replay.
-    test("answers repeats within 10 s when these are over, once, as if they had come then", () => {
+    test("rate-limits repeats within the window", () => {
       const cascade = jest.fn();
       const state = makeState({ processDelta: jest.fn() });
       const { service } = makeService({ state, cascade });
-      const request = jest.fn(() => service.handleFullStatusRequest(request));
-      const replaysAfter = (ms) => {
-        jest.advanceTimersByTime(ms);
-        return cascade.mock.calls.length;
-      };
-      request();
-      for (const before of [1, 2]) {
-        expect(replaysAfter(4000)).toBe(before);
-        request();
-        request();
-        expect(replaysAfter(5999)).toBe(before);
-        expect(replaysAfter(1)).toBe(before + 1);
-      }
-      expect(replaysAfter(60_000)).toBe(3);
-      expect(request).toHaveBeenCalledTimes(1 + 2 * 3);
+
+      service.handleFullStatusRequest();
+      service.handleFullStatusRequest();
+
+      expect(cascade).toHaveBeenCalledTimes(1);
     });
 
     test("marks sent structured sources for resend, even when the replay is rate-limited", () => {

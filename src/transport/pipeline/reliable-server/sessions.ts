@@ -44,7 +44,10 @@ export function evictIfTooMany(ctx: ServerContext): void {
   app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${key}`);
 }
 
-/** A client never goes back in its sequence: that only happens with another run. */
+/**
+ * A client never goes back in its sequence: that only happens with another run. With the largest
+ * possible distance, the tracker would forget a packet that was given up before an earlier one.
+ */
 const NEVER = 2 ** 30;
 
 /** The session of a client that has just sent something. If it has none, a new one. */

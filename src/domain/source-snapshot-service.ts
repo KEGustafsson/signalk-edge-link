@@ -53,7 +53,7 @@ export interface SourceSnapshotServiceDeps {
 
 /** Public API returned by `createSourceSnapshotService`. */
 export interface SourceSnapshotService {
-  handleFullStatusRequest(again: () => void): void;
+  handleFullStatusRequest(): void;
   sendSourceSnapshot(): Promise<void>;
   replayValuesSnapshot(reason: string): void;
   restartSourceSnapshotTimer(): void;
@@ -68,22 +68,15 @@ interface SnapshotServiceContext {
 
 /** Server asked for a full values snapshot (FULL_STATUS_REQUEST control
  *  packet). Replays the entire current Signal K tree to the server.
- *  Rate-limited to prevent replay floods across rapid server restarts: one
- *  that comes too soon is handled `again` later, as it can be about a newer
- *  loss. */
-function handleFullStatusRequest(ctx: SnapshotServiceContext, again: () => void): void {
+ *  Rate-limited to prevent replay floods across rapid server restarts. */
+function handleFullStatusRequest(ctx: SnapshotServiceContext): void {
   const { state, app, instanceId, metrics, getFullStatusCascadeHandler } = ctx.deps;
   // The server lost its state; it needs each structured source again even
   // when the replay below is rate-limited.
   resetSourceElision(state);
   const now = Date.now();
-  const wait = state.lastFullStatusRequestAt + FULL_STATUS_REQUEST_RATE_LIMIT_MS - now;
-  if (wait > 0) {
-    app.debug(`[${instanceId}] FULL_STATUS_REQUEST rate-limited, answered in ${wait} ms`);
-    state.fullStatusTimer ??= setTimeout(() => {
-      state.fullStatusTimer = null;
-      again();
-    }, wait);
+  if (now - state.lastFullStatusRequestAt < FULL_STATUS_REQUEST_RATE_LIMIT_MS) {
+    app.debug(`[${instanceId}] FULL_STATUS_REQUEST rate-limited, skipping`);
     return;
   }
   state.lastFullStatusRequestAt = now;
@@ -244,7 +237,7 @@ export function createSourceSnapshotService(
   };
 
   return {
-    handleFullStatusRequest: (again) => handleFullStatusRequest(ctx, again),
+    handleFullStatusRequest: () => handleFullStatusRequest(ctx),
     sendSourceSnapshot: ctx.sendSourceSnapshot,
     replayValuesSnapshot: ctx.replayValuesSnapshot,
     restartSourceSnapshotTimer: () => restartSourceSnapshotTimer(ctx)
