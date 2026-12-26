@@ -504,7 +504,7 @@ export const requestFullStatusOnRestartProperty: SchemaFragment = {
   type: "boolean",
   title: "Request Full Status on Server Start (reliable protocol v3 only)",
   description:
-    "When enabled, the server asks each client on first contact, and after a change of its address or bonding link, to replay its complete current values snapshot. This rebuilds the server's state immediately after a restart instead of waiting for incremental deltas to arrive.",
+    "When enabled, the server asks each client on first contact, and after a change of its address, port or bonding link, to replay its complete current values snapshot. This rebuilds the server's state immediately after a restart instead of waiting for incremental deltas to arrive.",
   default: false
 };
 

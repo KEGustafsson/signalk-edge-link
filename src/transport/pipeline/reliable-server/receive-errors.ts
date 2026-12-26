@@ -39,7 +39,7 @@ function reportOldVersion(ctx: ServerContext, rinfo: Place): void {
 
 /**
  * Nothing tells whose packet this is: the server has restarted, or the client has another address
- * by now. The client gets no ACK, says HELLO and sends it again. So this is no fault.
+ * or port by now. The client gets no ACK, says HELLO and sends it again. So this is no fault.
  */
 export function reportUnknownSender({ app, metrics }: ServerContext, rinfo: Place): void {
   metrics.epochAuthPending = (metrics.epochAuthPending || 0) + 1;

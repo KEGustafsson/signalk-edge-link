@@ -127,8 +127,8 @@ export function runOfHello(
 }
 
 /**
- * A client has started, has come to another address, or says on which vessel it is, which it can
- * have learnt since. So its last start has ended, and whoever had the address before is gone: their
+ * A client has started, has come to another address or port, or says on which vessel it is, which
+ * it can have learnt since. So its last start has ended, and whoever was there before is gone: their
  * sessions end now, and not only when they expire. The last start also gives up the vessel, as this
  * one can have fleet sharing switched off.
  *
@@ -151,6 +151,6 @@ export function startAnewThere(ctx: ServerContext, session: ClientSession): void
   // What it has sent on the way was refused, and what was asked for can have got lost there.
   session.metaRequested = false;
   session.statusRequested = false;
-  // Its fleet stream has to be confirmed at the new address.
+  // Its fleet stream has to be confirmed there.
   endStream(ctx, session);
 }
