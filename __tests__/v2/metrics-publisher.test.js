@@ -191,14 +191,18 @@ describe("MetricsPublisher", () => {
       expect(metric.value).toBe(0.97);
     });
 
-    test("publishes linkQuality when RTT is measured", () => {
-      publisher.publish({ rtt: 50 });
+    // One that is missing would count as ideal.
+    test("publishes linkQuality only with all four values that it is calculated from", () => {
+      const all = { rtt: 50, jitter: 20, packetLoss: 0.05, retransmitRate: 0.05 };
+      for (const missing of Object.keys(all)) {
+        publisher.publish({ ...all, [missing]: undefined });
+      }
+      const published = () => publishedMessages.flatMap((m) => m.updates[0].values);
+      const isScore = ({ path }) => path === "networking.edgeLink.linkQuality";
+      expect(published().some(isScore)).toBe(false);
 
-      const values = publishedMessages[0].updates[0].values;
-      const quality = values.find((v) => v.path === "networking.edgeLink.linkQuality");
-
-      expect(quality).toBeDefined();
-      expect(typeof quality.value).toBe("number");
+      publisher.publish(all);
+      expect(published().find(isScore).value).toBe(91);
     });
 
     test("publishes every supplied metric, including retransmitRate", () => {
@@ -682,8 +686,7 @@ describe("MetricsPublisher", () => {
       publisher.publish({ rtt: 50 });
 
       const values = publishedMessages[0].updates[0].values;
-      // Should have rtt and linkQuality at minimum
-      expect(values.length).toBeGreaterThanOrEqual(2);
+      expect(values).toEqual([{ path: "networking.edgeLink.rtt", value: 50 }]);
     });
 
     // A score requires a latency measurement behind it. With an empty RTT window
@@ -694,7 +697,7 @@ describe("MetricsPublisher", () => {
       publisher.publish({});
       expect(publishedMessages.length).toBe(0);
 
-      publisher.publish({ rtt: 50 });
+      publisher.publish({ rtt: 50, jitter: 5, packetLoss: 0, retransmitRate: 0 });
       expect(publishedMessages.length).toBe(1);
       const values = publishedMessages[0].updates[0].values;
       expect(values.find((v) => v.path === "networking.edgeLink.linkQuality")).toBeDefined();
@@ -705,11 +708,11 @@ describe("MetricsPublisher", () => {
     // a round trip that is no longer happening and the Signal K paths would
     // retain their last reading indefinitely.
     test("clears retained latency paths when measurement stops", () => {
-      publisher.publish({ rtt: 50, jitter: 5, packetLoss: 0.01 });
+      publisher.publish({ rtt: 50, jitter: 5, packetLoss: 0.01, retransmitRate: 0 });
       expect(publisher.rttWindow.length).toBe(1);
 
       publishedMessages.length = 0;
-      publisher.publish({ rtt: undefined, jitter: undefined, packetLoss: 0.01 });
+      publisher.publish({ rtt: undefined, jitter: undefined, packetLoss: 0.01, retransmitRate: 0 });
 
       const values = publishedMessages[0].updates[0].values;
       const byPath = Object.fromEntries(values.map((v) => [v.path, v.value]));
@@ -721,10 +724,48 @@ describe("MetricsPublisher", () => {
       expect(publisher.rttWindow.length).toBe(0);
 
       publishedMessages.length = 0;
-      publisher.publish({ rtt: undefined, jitter: undefined, packetLoss: 0.01 });
-      const second = publishedMessages[0]?.updates[0].values ?? [];
+      publisher.publish({ rtt: undefined, jitter: undefined, packetLoss: 0.02, retransmitRate: 0 });
+      const second = publishedMessages[0].updates[0].values;
       // Cleared once, not re-announced on every cycle.
       expect(second.find((v) => v.path === "networking.edgeLink.rtt")).toBeUndefined();
+    });
+
+    test("each value that goes away is cleared, and its samples do not count again", () => {
+      const shown = {};
+      const publish = (metrics) => {
+        publishedMessages.length = 0;
+        publisher.publish({ rtt: 50, activeLink: "backup", retransmitRate: 0, ...metrics });
+        for (const { path, value } of publishedMessages[0].updates[0].values) {
+          shown[path.replace("networking.edgeLink.", "")] = value;
+        }
+      };
+      publish({ jitter: 100, packetLoss: 0.5, retransmissions: 7 });
+      publish({ activeLink: undefined });
+      expect(shown).toEqual({
+        rtt: 50,
+        jitter: null,
+        packetLoss: null,
+        linkQuality: null,
+        retransmissions: null,
+        retransmitRate: 0,
+        activeLink: null
+      });
+      publish({ jitter: 10, packetLoss: 0 });
+      expect(shown).toMatchObject({ jitter: 10, packetLoss: 0, linkQuality: 98 });
+    });
+
+    test("the averages start anew when the values are of another source", () => {
+      const averages = (source, value) => {
+        publisher.setSource(source);
+        publisher.publish({ rtt: value, jitter: value, packetLoss: value / 1000 });
+        return publishedMessages.at(-1).updates[0].values.map((v) => v.value);
+      };
+      const [alpha, bravo] = [{}, {}];
+      expect(averages(alpha, 100)).toEqual([100, 100, 0.1]);
+      expect(averages(alpha, 200)).toEqual([150, 150, 0.15]);
+      expect(averages(alpha, 250)).toEqual([183.3, 183.3, 0.183]);
+      expect(averages(bravo, 10)).toEqual([10, 10, 0.01]);
+      expect(averages(null, 30)).toEqual([30, 30, 0.03]);
     });
 
     test("an unmeasured latency is omitted, not published as zero", () => {

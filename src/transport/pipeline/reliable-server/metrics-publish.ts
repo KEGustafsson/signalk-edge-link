@@ -85,30 +85,26 @@ interface NetworkQuality {
 }
 
 /**
- * Blend the published network-quality scalars: fresh remote telemetry wins when
- * present, otherwise everything falls back to neutral defaults (with the locally
- * measured packet loss).
+ * The network quality to publish: what the client reported or, without fresh
+ * telemetry, neutral defaults with the locally measured packet loss.
  */
 function resolveEffectiveQuality(
-  remote: NetworkQuality,
-  hasRemoteTelemetry: boolean,
+  remote: NetworkQuality | null,
   packetLoss: number
-): NetworkQuality & { packetLoss: number; activeLink: string } {
-  // A server measures no latency of its own — rtt and jitter are whatever the
-  // client last reported. Left undefined when the client has reported none, so
-  // an unmeasured link is not published as a 0 ms one (which scores a perfect
-  // 100 and outranks every real measurement).
-  const remoteRtt = hasRemoteTelemetry && typeof remote.rtt === "number" ? remote.rtt : undefined;
-  return {
-    rtt: remoteRtt,
-    jitter:
-      remoteRtt !== undefined && typeof remote.jitter === "number" ? remote.jitter : undefined,
-    packetLoss: hasRemoteTelemetry ? remote.packetLoss || 0 : packetLoss,
-    retransmissions: hasRemoteTelemetry ? remote.retransmissions || 0 : 0,
-    queueDepth: hasRemoteTelemetry ? remote.queueDepth || 0 : 0,
-    retransmitRate: hasRemoteTelemetry ? remote.retransmitRate || 0 : 0,
-    activeLink: hasRemoteTelemetry ? remote.activeLink || "primary" : "primary"
-  };
+): NetworkQuality {
+  if (!remote) {
+    return {
+      packetLoss,
+      retransmissions: 0,
+      queueDepth: 0,
+      retransmitRate: 0,
+      activeLink: "primary"
+    };
+  }
+  // What the client has not reported stays undefined. A 0 would look like a
+  // measurement: an unmeasured link would score a perfect 100 and outrank every
+  // measured one. Jitter says nothing without a round-trip time.
+  return { ...remote, jitter: remote.rtt === undefined ? undefined : remote.jitter };
 }
 
 /**
@@ -133,18 +129,15 @@ export function publishServerMetrics(ctx: ServerContext): void {
 
   const packetLoss = aggregatePacketLoss(ctx);
 
-  const hasRemoteTelemetry = isFreshRemoteTelemetry(ctx);
-  const effective = resolveEffectiveQuality(
-    metrics.remoteNetworkQuality || {},
-    hasRemoteTelemetry,
-    packetLoss
-  );
+  const remote = isFreshRemoteTelemetry(ctx) ? metrics.remoteNetworkQuality : null;
+  const effective = resolveEffectiveQuality(remote, packetLoss);
   const sourceReplicationMetrics = state.sourceRegistry
     ? state.sourceRegistry.getMetrics()
     : { upserts: 0, noops: 0, missingIdentity: 0, conflicts: 0 };
   logSourceReplicationDeltas(ctx, sourceReplicationMetrics);
 
   // Publish to Signal K
+  metricsPublisher.setSource(remote);
   metricsPublisher.publish({
     rtt: effective.rtt,
     jitter: effective.jitter,

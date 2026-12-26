@@ -112,7 +112,7 @@ Alerts fire when a value reaches the threshold (`>=`).
 
 Other fields: `activeLink`, `dataSource` (`local`, or `remote-client` when a server uses client telemetry received within the last 15 s), and on a server `lastRemoteUpdate`. `/network-metrics` adds `timestamp`.
 
-On a server with several clients, the client-reported fields (`rtt`, `jitter`, `packetLoss`, `retransmissions`, `queueDepth`, `retransmitRate`, `activeLink`) describe one client: the first client that completed a HELLO and reported telemetry, kept until it has reported nothing for 15 s or its session ends, after which the next reporting client takes over. Telemetry from the other clients is not mixed in. The server pipeline's `getMetrics()` names that client in `telemetryOwner` (its `address:port`) and lists every client's own values under `sessions[].remoteTelemetry`, with `clientId` and `instanceId`.
+On a server with several clients, the client-reported fields (`rtt`, `jitter`, `packetLoss`, `retransmissions`, `queueDepth`, `retransmitRate`, `activeLink`) describe one client: the first client that completed a HELLO and reported telemetry, kept until it has reported nothing for 15 s or its session ends. Then the next client to report takes over, and only what it reports from then on counts. Telemetry from the other clients is not mixed in. The server pipeline's `getMetrics()` names that client in `telemetryOwner` (its `address:port`) and lists every client's own values under `sessions[].remoteTelemetry`, with `clientId` and `instanceId`.
 
 A server with no client telemetry from the last 15 s (`dataSource: local`) omits `queueDepth` from JSON, but Prometheus still reports `signalk_edge_link_queue_depth 0` (and `signalk_edge_link_retransmissions_total 0`). On a server, 0 in those series does not show that the client's queue is empty; check `dataSource` in `/network-metrics`. When telemetry returns, the retransmissions series jumps back to the client's cumulative count, which `rate()` and `increase()` read as new retransmissions; compute rates from the client's own series.
 
@@ -269,25 +269,27 @@ Alerts run on Advanced (v3) client instances. A metric alerts when its value is 
 | Signal K path                                   | Type           | Unit    | Description                                                                                                             |
 | ----------------------------------------------- | -------------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `networking.modem.rtt`                          | number         | seconds | v1 external ping RTT; published only with an explicit `protocolVersion: 1`                                              |
-| `networking.edgeLink.rtt`                       | number or null | ms      | v3 RTT from DATA ACKs, averaged over the last 10 published samples; `null` clears it when the measurement goes away     |
-| `networking.edgeLink.jitter`                    | number or null | ms      | RTT variance, averaged over the last 10 published samples; `null` as for `rtt`                                          |
-| `networking.edgeLink.packetLoss`                | number         | ratio   | Packet loss (0–1), averaged over the last 10 published samples, so it can differ from the API value and the alert input |
-| `networking.edgeLink.linkQuality`               | number or null | 0–100   | Composite link quality; `null` as for `rtt`                                                                             |
-| `networking.edgeLink.queueDepth`                | number         | packets | Retransmit queue depth. A server publishes `0` once client telemetry expires, which does not mean the queue is empty    |
-| `networking.edgeLink.retransmissions`           | number         | count   | Retransmitted packets; `0` on a server without fresh client telemetry, as for `queueDepth`                              |
-| `networking.edgeLink.retransmitRate`            | number         | ratio   | Retransmissions / packets sent; `0` on a server without fresh client telemetry, as for `queueDepth`                     |
-| `networking.edgeLink.sequenceNumber`            | number         | —       | Last published sequence number                                                                                          |
+| `networking.edgeLink.rtt`                       | number or null | ms      | v3 RTT from DATA ACKs, averaged over the last 10 published samples                                                      |
+| `networking.edgeLink.jitter`                    | number or null | ms      | RTT variance, averaged over the last 10 published samples                                                               |
+| `networking.edgeLink.packetLoss`                | number or null | ratio   | Packet loss (0–1), averaged over the last 10 published samples, so it can differ from the API value and the alert input |
+| `networking.edgeLink.linkQuality`               | number or null | 0–100   | Composite link quality, only while all four of its inputs are known                                                     |
+| `networking.edgeLink.queueDepth`                | number or null | packets | Retransmit queue depth. A server publishes `0` once client telemetry expires, which does not mean the queue is empty    |
+| `networking.edgeLink.retransmissions`           | number or null | count   | Retransmitted packets; `0` on a server without fresh client telemetry, as for `queueDepth`                              |
+| `networking.edgeLink.retransmitRate`            | number or null | ratio   | Retransmissions / packets sent; `0` on a server without fresh client telemetry, as for `queueDepth`                     |
+| `networking.edgeLink.sequenceNumber`            | number or null | —       | Last published sequence number                                                                                          |
 | `networking.edgeLink.bandwidth.upload`          | number         | B/s     | Outbound throughput                                                                                                     |
 | `networking.edgeLink.bandwidth.download`        | number         | B/s     | Inbound throughput                                                                                                      |
 | `networking.edgeLink.packetsPerSecond.sent`     | number         | pkt/s   | Outbound packet rate                                                                                                    |
 | `networking.edgeLink.packetsPerSecond.received` | number         | pkt/s   | Inbound packet rate                                                                                                     |
 | `networking.edgeLink.compressionRatio`          | number         | %       | Compression ratio                                                                                                       |
-| `networking.edgeLink.activeLink`                | string         | —       | Active bonded link name                                                                                                 |
+| `networking.edgeLink.activeLink`                | string or null | —       | Active bonded link name                                                                                                 |
 | `networking.edgeLink.links.<link>.status`       | string         | —       | Per-link status                                                                                                         |
 | `networking.edgeLink.links.<link>.rtt`          | number         | ms      | Per-link RTT                                                                                                            |
 | `networking.edgeLink.links.<link>.loss`         | number         | ratio   | Per-link loss ratio                                                                                                     |
 | `networking.edgeLink.links.<link>.quality`      | number         | 0–100   | Per-link quality score                                                                                                  |
 | `notifications.signalk-edge-link.<name>.*`      | notification   | —       | Alert events ([Alerts](#alerts))                                                                                        |
+
+`null` clears a value that was published and is no longer known. A server clears `rtt`, `jitter` and `linkQuality` when the telemetry of its client expires, `sequenceNumber` when its last session ends, and, when another client takes over, each value that this one has not reported yet. The averages start anew with another client, and when telemetry expires or returns.
 
 When an instance ID is configured, the paths are namespaced as `networking.edgeLink.<instanceId>.*` and `networking.modem.<instanceId>.rtt`.
 

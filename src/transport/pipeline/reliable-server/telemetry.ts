@@ -202,24 +202,11 @@ function claimTelemetrySlot(
 /** Top-level metrics fields the single telemetry slot writes. */
 const SLOT_TOP_LEVEL_FIELDS = ["rtt", "jitter", "retransmissions", "queueDepth"] as const;
 
-/**
- * Make the single slot describe only its new owner: its fields come from that
- * session's own record, and those it has not reported are cleared rather than
- * left over from the previous owner.
- */
-function adoptOwnerRecord(remote: RemoteQuality, metrics: Metrics, own: RemoteQuality): void {
-  const slot = remote as unknown as Record<string, unknown>;
-  for (const key of Object.keys(slot)) {
-    delete slot[key];
-  }
-  Object.assign(remote, own);
+/** The single slot has a new owner, or none: it starts empty, as an object of its own. */
+function clearSlot(metrics: Metrics): void {
+  metrics.remoteNetworkQuality = {} as RemoteQuality;
   for (const key of SLOT_TOP_LEVEL_FIELDS) {
-    const value = own[key];
-    if (typeof value === "number") {
-      metrics[key] = value;
-    } else {
-      delete metrics[key];
-    }
+    delete metrics[key];
   }
 }
 
@@ -228,7 +215,7 @@ export function releaseSlot({ mut, metrics }: ServerContext, { key }: ClientSess
   if (mut.telemetryOwnerSessionKey !== key) return;
   mut.telemetryOwnerSessionKey = null;
   mut.telemetryOwnerLastSeen = 0;
-  adoptOwnerRecord(metrics.remoteNetworkQuality, metrics, {} as RemoteQuality);
+  clearSlot(metrics);
 }
 
 /** A report can lack a reading, so each has a time of its own. */
@@ -250,7 +237,6 @@ function noteReadings(session: ClientSession, { rtt, packetLoss }: Partial<Remot
  */
 function consumeTelemetryUpdate(
   ctx: ServerContext,
-  remote: RemoteQuality,
   update: DeltaUpdate,
   session: ClientSession
 ): { changed: boolean; sessionChanged: boolean; forward: DeltaUpdate | null } {
@@ -280,14 +266,13 @@ function consumeTelemetryUpdate(
     return { changed: false, sessionChanged, forward: null };
   }
   if (claim === "taken") {
-    // The session's record already holds this update's values. A round-trip time
-    // that is not among them can be old, so none is shown until the next one. The
-    // other values stay: without them, the server would publish 0.
-    adoptOwnerRecord(remote, ctx.metrics, { ...own, rtt: report.rtt, jitter: report.jitter });
-    return { changed: true, sessionChanged, forward: null };
+    // What this session reported before can be old, so only this report counts.
+    clearSlot(ctx.metrics);
   }
 
-  const changed = processTelemetryUpdateValues(ctx, remote, update.values, ctx.metrics);
+  const { metrics } = ctx;
+  const slot = metrics.remoteNetworkQuality;
+  const changed = processTelemetryUpdateValues(ctx, slot, update.values, metrics);
   // This update carries the telemetry source label, so every value in it is the
   // peer's own link telemetry — including the ones with no applier
   // (`linkQuality`, `sequenceNumber`, `compressionRatio`). Forwarding those into
@@ -311,11 +296,10 @@ export function ingestRemoteTelemetry(
   }
   let changed = false;
   let sessionChanged = false;
-  const remote = metrics.remoteNetworkQuality || {};
   const filteredUpdates: Delta["updates"] = [];
 
   for (const update of deltaMessage.updates) {
-    const result = consumeTelemetryUpdate(ctx, remote, update, session);
+    const result = consumeTelemetryUpdate(ctx, update, session);
     changed ||= result.changed;
     sessionChanged ||= result.sessionChanged;
     if (result.forward) {
@@ -324,9 +308,8 @@ export function ingestRemoteTelemetry(
   }
 
   if (changed) {
-    remote.lastUpdate = Date.now();
-    remote.receivedAt = performance.now();
-    metrics.remoteNetworkQuality = remote;
+    metrics.remoteNetworkQuality.lastUpdate = Date.now();
+    metrics.remoteNetworkQuality.receivedAt = performance.now();
   }
   if (sessionChanged && session.remoteTelemetry) {
     session.remoteTelemetry.lastUpdate = Date.now();

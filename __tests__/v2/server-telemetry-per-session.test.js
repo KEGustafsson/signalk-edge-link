@@ -12,6 +12,11 @@ const { encryptBinary } = require("../../lib/crypto");
 const { encodeSenderIdentity } = require("../../lib/codec/sender-identity");
 const createMetrics = require("../../lib/metrics");
 const { createPipeline } = require("../../lib/pipeline-factory");
+const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
+const { ingestRemoteTelemetry } = require("../../lib/transport/pipeline/reliable-server/telemetry");
+const {
+  publishServerMetrics
+} = require("../../lib/transport/pipeline/reliable-server/metrics-publish");
 const { listLinkPeers } = require("../../lib/routes/link-health");
 const { REMOTE_TELEMETRY_TTL_MS } = require("../../lib/foundation/constants");
 
@@ -372,20 +377,93 @@ describe("clients and what they have reported", () => {
     });
   });
 
-  test("a client that takes over the slot brings no round-trip time from before", async () => {
+  test("a client that takes over the slot starts with that report", async () => {
     const alpha = await startClient("alpha", 1);
     const bravo = await startClient("bravo", 2, { at: THERE });
-    await alpha.report({ rtt: 40 });
-    await bravo.report({ rtt: 900, jitter: 7, retransmissions: 1234 });
+    await alpha.report({ rtt: 40, queueDepth: 3 });
+    await bravo.report({ rtt: 900, jitter: 7, retransmissions: 1234, activeLink: "backup" });
     // Alpha reports nothing more, so its slot is free after 15 seconds.
     clock.mockReturnValue(20_000);
     await bravo.report({ packetLoss: 0.1 });
     expect(pipeline.getMetrics().telemetryOwner).toBe("10.0.0.7:1000");
-    const slot = { packetLoss: 0.1, retransmissions: 1234, lastUpdate: expect.any(Number) };
-    expect(metrics.remoteNetworkQuality).toEqual({ ...slot, receivedAt: 20_000 });
-    expect([metrics.rtt, metrics.jitter]).toEqual([undefined, undefined]);
+    const slot = { packetLoss: 0.1, lastUpdate: expect.any(Number), receivedAt: 20_000 };
+    expect(metrics.remoteNetworkQuality).toEqual(slot);
+    const { rtt, jitter, retransmissions, queueDepth } = metrics;
+    expect([rtt, jitter, retransmissions, queueDepth]).toEqual(Array(4).fill(undefined));
     await bravo.report({ rtt: 800, jitter: 5 });
-    expect(metrics.remoteNetworkQuality).toMatchObject({ ...slot, rtt: 800, jitter: 5 });
+    expect(metrics.remoteNetworkQuality).toEqual({ ...slot, rtt: 800, jitter: 5 });
+  });
+
+  describe("what Signal K shows", () => {
+    const QUALITY = { rtt: 40, jitter: 200, packetLoss: 0.5, retransmitRate: 0.05 };
+    const ALL = { ...QUALITY, retransmissions: 1234, queueDepth: 3, activeLink: "backup" };
+    const NOTHING = Object.fromEntries(
+      [...Object.keys(ALL), "linkQuality"].map((name) => [name, null])
+    );
+    const alpha = { key: "alpha", sequenceTracker: { setRttEstimate: () => {} } };
+    const bravo = { key: "bravo", sequenceTracker: { setRttEstimate: () => {} } };
+    let ctx;
+    let shown;
+
+    const report = (session, reported) => {
+      const source = { label: ctx.CLIENT_TELEMETRY_SOURCE };
+      const values = Object.entries(reported).map(([name, value]) => ({
+        path: `networking.edgeLink.${name}`,
+        value
+      }));
+      ingestRemoteTelemetry(ctx, { updates: [{ source, values }] }, session);
+    };
+    const publishAt = (at) => {
+      clock.mockReturnValue(at);
+      publishServerMetrics(ctx);
+    };
+
+    beforeEach(() => {
+      shown = {};
+      const handleMessage = (_id, { updates }) => {
+        for (const { path, value } of updates[0].values) {
+          shown[path.replace("networking.edgeLink.", "")] = value;
+        }
+      };
+      ctx = createServerContext({
+        app: { debug: () => {}, handleMessage },
+        state: { options: {}, instanceId: null },
+        metricsApi: createMetrics()
+      });
+      report(alpha, ALL);
+      publishAt(2000);
+      expect(shown).toMatchObject({ ...ALL, linkQuality: 66 });
+    });
+
+    test("a client that takes over: nothing of the one before, and null for what is not known", () => {
+      // Before the server has published that Alpha is silent.
+      clock.mockReturnValue(16_500);
+      report(bravo, { rtt: 900 });
+      publishAt(17_000);
+      expect(shown).toMatchObject({ ...NOTHING, rtt: 900 });
+
+      report(bravo, { ...ALL, jitter: 0, packetLoss: 0 });
+      publishAt(18_000);
+      const averages = { rtt: 470, jitter: 0, packetLoss: 0, linkQuality: 81 };
+      expect(shown).toMatchObject({ ...ALL, ...averages });
+    });
+
+    test("telemetry that expired: what the server measures itself, until a client reports", () => {
+      ctx.metrics.packetLoss = 0.25;
+      publishAt(16_001);
+      const defaults = { retransmissions: 0, queueDepth: 0, retransmitRate: 0 };
+      expect(shown).toMatchObject({
+        ...NOTHING,
+        ...defaults,
+        packetLoss: 0.25,
+        activeLink: "primary"
+      });
+
+      report(alpha, { jitter: 7, packetLoss: 0 });
+      publishAt(17_000);
+      // Without a round-trip time, jitter says nothing.
+      expect(shown).toMatchObject({ ...NOTHING, packetLoss: 0 });
+    });
   });
 
   test("of two reports the later one counts, also when the clock was set back between them", async () => {

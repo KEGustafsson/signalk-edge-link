@@ -89,6 +89,9 @@ All notable changes to signalk-edge-link are documented here.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.
+- On a server with several clients, the averages at `networking.edgeLink` could mix two
+  clients for up to 10 seconds after one took over from the other. A value that this
+  client had not reported yet was given as `0`; now it is `null`.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 
