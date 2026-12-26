@@ -31,6 +31,8 @@ function makeClient(udpAddress = PEER.address) {
       stretchAsciiKey: false
     },
     socketUdp: { send: jest.fn((_p, _port, _addr, cb) => cb && cb(null)) },
+    // The PacketBuilders here have the same, as a server has it from the HELLO.
+    connectionEpoch: 0,
     deltaTimerTime: 1000,
     avgBytesPerDelta: 100,
     maxDeltasPerBatch: 10,

@@ -15,16 +15,15 @@ import * as crypto from "node:crypto";
 import { normalizeKey } from "../../../codec/crypto";
 import { createSourceRefCache, type SourceRefCache } from "../../../codec/source-elision";
 import { PacketBuilder, PacketParser } from "../../../codec/packet-codec";
-import { ClientWindow } from "../../reliability/client-window";
-import { ReceivedSequences } from "../../reliability/received-sequences";
-import { RecentPackets } from "../../reliability/recent-packets";
+import type { ReplayWindow } from "../../reliability/replay-window";
+import type { SequenceTracker } from "../../reliability/sequence";
 import { MetricsPublisher } from "../../metrics/publisher";
 import type { SenderIdentity } from "../../../codec/sender-identity";
 import type { ValueDedupState } from "../../../codec/value-dedup";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../../foundation/types";
+import type { ListedSender } from "./senders";
 import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
-import { helloNewer } from "./fleet-replay";
 
 import {
   MAX_CLIENT_SESSIONS,
@@ -50,31 +49,53 @@ export interface SenderId {
   name: string | null;
   /** The boat it is on; null when it did not say. */
   vessel: SenderIdentity | null;
-  /** Raised at every start of the client; 0 for one before 3.0, which sends none. */
-  epoch: number;
 }
 
-export interface ClientSession {
-  key: string;
-  sourceClientInstanceId: string | null;
-  clientId: string | null;
+/** Where a packet comes from, or goes to. */
+export interface Place {
   address: string;
   port: number;
-  sequenceTracker: ClientWindow;
+}
+
+/**
+ * One start of a client, named by the epoch in its HELLO. All of its packets are bound to that,
+ * so nobody else can send one for it, or use one that is meant for it (protocol-v3-spec §5.1).
+ * The place is where its last HELLO came from: the server takes its packets only from there,
+ * and answers there.
+ *
+ * It outlives its {@link ClientSession}. So what has arrived stays known, and none of it counts
+ * again if somebody has recorded it (H3).
+ */
+export interface ClientRun extends Place {
+  readonly epoch: number;
+  /** Its name for the log, the API and the source registry: where it was first, made unique. */
+  readonly key: string;
+  /** The timestamp of its last HELLO. That of the next one is higher. */
+  greetedAt: number;
+  clientId: string | null;
+  /** The name of its connection, made unique, for the source registry. */
+  sourceClientInstanceId: string;
+  sender: SenderId;
+  /** The DATA and the METADATA that have arrived. */
+  readonly data: ReplayWindow;
+  readonly metadata: ReplayWindow;
+  /** Builds the packets for it. */
+  readonly packetBuilder: PacketBuilder;
+}
+
+/** What the server does for a client that is in contact. */
+export interface ClientSession {
+  /** That of its run. */
+  readonly key: string;
+  readonly run: ClientRun;
+  sequenceTracker: SequenceTracker;
   lastAckSeq: number | null;
   lastAckSentAt: number;
-  /** The last ACK was not sent, because another client can be there ({@link isAt}). The next
-   *  new DATA of the client brings it at once, if that shows where the client is. */
-  isAckKeptBack: boolean;
   hasReceivedData: boolean;
+  /** Date.now() of its last packet. */
   lastPacketTime: number;
-  /**
-   * performance.now() of the last packet that shows its sender is there: a
-   * HELLO, a heartbeat or new data. Null before the first one.
-   */
-  heardAt: number | null;
-  /** Who sends here, for the dashboard. Null until a HELLO says so. */
-  sender: SenderId | null;
+  /** The performance.now() of the same. */
+  heardAt: number;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;
@@ -82,13 +103,28 @@ export interface ClientSession {
   lastLossReceived: number;
   rateLimitCount: number;
   rateLimitWindowStart: number;
-  /** True once we have emitted a META_REQUEST to this client. Used to cap
-   *  outbound META_REQUEST traffic at exactly one per session lifetime. */
+  /** True once we have emitted a META_REQUEST to this client where it is now. */
   metaRequested: boolean;
   /** True once we have emitted a FULL_STATUS_REQUEST to this client. Used to
-   *  cap outbound requests at exactly one per session lifetime. Reset on
-   *  sender-restart detection so a restarted client gets re-primed. */
+   *  cap outbound requests at exactly one per session lifetime. */
   statusRequested: boolean;
+  /** Last observed meta-envelope seq, used to drop stale/duplicate envelopes
+   *  that UDP reorders. null until the first envelope from this session
+   *  arrives. */
+  lastMetaEnvSeq: number | null;
+  /** Recent metadata envelope seq -> the chunk `idx` values already applied for
+   *  it. Lets us drop exact duplicates of a chunk we've already applied without
+   *  rejecting other chunks (different idx, same seq) of the same multi-chunk
+   *  batch. A window of the most recent envelopes is retained rather than only
+   *  the newest, so chunks of a recent envelope that UDP reordered behind the
+   *  next one can still land; older entries are evicted in arrival order. */
+  metaChunkWindow: Map<number, Set<number>>;
+  /** Last observed source snapshot envelope seq; kept separate from metadata
+   *  seq so source resends cannot make in-flight metadata chunks look stale. */
+  lastSourceEnvSeq: number | null;
+  /** Recent source-snapshot envelope seq -> chunk indexes already applied for
+   *  it, windowed exactly like {@link metaChunkWindow}. */
+  sourceChunkWindow: Map<number, Set<number>>;
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */
   valueDedupState: ValueDedupState | null;
@@ -112,95 +148,9 @@ export interface ClientSession {
   pathDictionaryWarned?: boolean;
   /** Last FULL_STATUS_REQUEST sent because a dedup sentinel had no usable
    *  baseline. Kept apart from `statusRequested`, so the eager request a HELLO
-   *  or first DATA sends cannot hold this recovery request back: if that
-   *  request and the absolute value after it are both lost, the sentinel
-   *  still asks. Cleared with the baselines it protects. */
+   *  sends cannot hold this recovery request back: if that request and the
+   *  absolute value after it are both lost, the sentinel still asks. */
   dedupResyncRequestedAt?: number;
-}
-
-/** Where a packet comes from, or goes to. */
-export interface Place {
-  address: string;
-  port: number;
-}
-
-/** What the last packet of a client from a place tells: also a HEARTBEAT, or DATA that has
- *  arrived before. */
-export interface Sign extends Place {
-  /** When it came, as {@link ClientRun.heard}. */
-  at: number;
-  /** The last DATA that the client has sent, by the numbers that came from there lately. */
-  sequence: number;
-}
-
-/** Where a client has got to with its numbered METADATA envelopes of one kind. */
-export interface EnvelopeOrder {
-  /** The newest number, used to drop stale envelopes that UDP reorders. Null before the first. */
-  last: number | null;
-  /** Recent number -> the chunk `idx` values already applied for it. Lets us drop exact
-   *  duplicates of a chunk we've already applied without rejecting other chunks (different
-   *  idx, same number) of the same multi-chunk batch. A window of the most recent envelopes
-   *  is retained rather than only the newest, so chunks of a recent envelope that UDP
-   *  reordered behind the next one can still land; older entries are evicted in arrival
-   *  order. */
-  chunks: Map<number, Set<number>>;
-}
-
-/** A FULL_STATUS_REQUEST. When its client goes on in another run, it goes along. */
-export interface StatusRequest {
-  /**
-   * "due": It is sent at the next DATA, HEARTBEAT or HELLO, also if the client has another
-   * session by then. Another client can be there ({@link isAt}), the socket has refused it, or
-   * nobody has tried yet.
-   */
-  state: "due" | "sending" | "sent";
-}
-
-/**
- * What a client sends from one start to the next (runs.ts), and what of it arrived:
- * the anti-replay guard (H3). It outlives its {@link ClientSession}, so a captured
- * DATA datagram cannot be replayed once that is gone.
- */
-export interface ClientRun extends Place {
-  /** Also the key of its session: the address it was first heard from, made unique. */
-  readonly key: string;
-  /** Another run can have the key once this one is forgotten, but not the number. */
-  readonly id: number;
-  /** The connection epoch in its HELLO; 0 before that, or if it has none. */
-  epoch: number;
-  /** The DATA that arrived, from whichever address. */
-  readonly received: ReceivedSequences;
-  /** The sequence of the client's next DATA, or null before its first HELLO. */
-  next: number | null;
-  /** How many of the packets before that one it can send once more. */
-  resent: number;
-  /** Where its last new DATA or newer HELLO came from. Its address is that of the HELLO. */
-  from: Place;
-  /**
-   * Order (epoch, then timestamp) of its newest HELLO. One that is not newer is a copy
-   * or late, and does nothing.
-   */
-  lastHello: { epoch: number; ts: number } | null;
-  /** Who its HELLO says that it is, for its next session. */
-  identity?: Pick<ClientSession, "clientId" | "sourceClientInstanceId" | "sender">;
-  /** The performance.now() of its last new DATA or newer HELLO. No two runs have the same. */
-  heard: number;
-  /** The same of its last HELLO; 0 before that. */
-  greeted: number;
-  /** The same of the HELLO with which it came to its address, or came back there after another
-   *  client had it; 0 before that. */
-  cameAt: number;
-  /** When another client got its address ({@link takeAddress}), if nothing new has come from
-   *  this one there since. Else Infinity. */
-  replacedAt: number;
-  /** The last signs that it is still at {@link from} and at its address, the newest first. */
-  signs: Sign[];
-  /** The last one to its client, and those to an unknown client that goes on in this run. */
-  statusRequests: StatusRequest[];
-  /** The vessel that the fleet has accepted its client for. */
-  vessel?: string;
-  /** Kept apart, so source resends cannot make in-flight metadata chunks look stale. */
-  readonly envelopes: Record<"metadata" | "sources", EnvelopeOrder>;
 }
 
 /**
@@ -216,14 +166,10 @@ export interface ServerMutableState {
   lastPacketsReceived: number;
   previousSourceMissingIdentity: number;
   previousSourceConflicts: number;
-  lastProtocolVersionMismatchWarnAt: number;
-  lastAuthHeaderMismatchWarnAt: number;
+  /** performance.now() of the last line in the log about a client with an old version. */
+  lastOldVersionWarnAt: number;
   telemetryOwnerSessionKey: string | null;
   telemetryOwnerLastSeen: number;
-  /** The newest {@link Sign.at}. */
-  lastHeard: number;
-  /** The last {@link ClientRun.id}. */
-  lastRunId: number;
 }
 
 export interface ServerContext {
@@ -235,12 +181,8 @@ export interface ServerContext {
   trackPathStats: MetricsApi["trackPathStats"];
   updateBandwidthRates: MetricsApi["updateBandwidthRates"];
 
-  protocolVersion: number;
   stretchAsciiKey: boolean;
-  authenticatedHeaders: boolean;
-  epochBoundAuth: boolean;
   packetParser: PacketParser;
-  packetBuilder: PacketBuilder;
   metricsPublisher: MetricsPublisher;
 
   // Config constants
@@ -252,26 +194,16 @@ export interface ServerContext {
   nakTimeout: number;
   maxNakRounds: number;
   SESSION_IDLE_TTL_MS: number;
-  MAX_SESSIONS_PER_IP: number;
-  META_RESTART_THRESHOLD: number;
   MAX_ENVELOPE_CHUNK_INDICES: number;
   BONDING_HMAC_TAG_LENGTH: number;
-  PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS: number;
 
   // Shared state
   clientSessions: Map<string, ClientSession>;
   preAuthByIp: Map<string, { count: number; windowStart: number }>;
-  /** The runs of the clients that the server knows, by {@link ClientRun.key}. Outlive sessions. */
-  runs: Map<string, ClientRun>;
-  /**
-   * The IP addresses that clients have said hello from, and each address and port that the
-   * server has answered at ({@link isOpen}). The latest are last.
-   */
-  knownPlaces: Set<string>;
-  /** The packets that arrived last, to recognise a copy. */
-  recent: { metadata: RecentPackets; data: RecentPackets };
+  /** The runs of the clients that the server knows, by their epoch: the last to say HELLO last. */
+  runs: Map<number, ClientRun>;
   /** Vessels whose session was removed, by context (see senders.ts). Some may be back by now. */
-  departedVessels: Map<string, { name: string | null; heardAt: number }>;
+  departedVessels: Map<string, ListedSender>;
   /** Structured sources received, by (client, digest), to resolve the
    *  references senders put in their place (codec/source-elision.ts). */
   sourceRefs: SourceRefCache;
@@ -302,171 +234,15 @@ export function peerKeyOf({ address, port }: Place): string {
 export const isSamePlace = (a: Place, b: Place): boolean =>
   a.port === b.port && a.address === b.address;
 
-/**
- * Whether the server takes packets of unknown clients from a place, and answers there: if
- * nobody at that IP address has said hello, or if the server has answered there before. Else
- * a client has to say hello first, for example one that has restarted with another port.
- */
-export const isOpen = ({ knownPlaces }: ServerContext, place: Place): boolean =>
-  knownPlaces.has(peerKeyOf(place)) || !knownPlaces.has(place.address);
-
-/** Whether a client was heard elsewhere since its HELLO, so it can have another address. */
-const isAway = (run: ClientRun): boolean => !isSamePlace(run.from, run);
-
-/** Of two runs at an address, the one heard later there first, and one that is away last. */
-const byPresence = (a: ClientRun, b: ClientRun): number =>
-  Number(isAway(a)) - Number(isAway(b)) || b.heard - a.heard;
-
-export const runsAt = ({ runs }: ServerContext, place: Place): ClientRun[] =>
-  [...runs.values()].filter((run) => isSamePlace(run, place)).sort(byPresence);
-
-/**
- * Whether a session's run is the one heard last at its address, or was heard elsewhere since.
- * An earlier one there is of a client that restarted or left, or of the client that is there
- * if somebody has just sent a recorded packet from its address.
- */
-export function isCurrent(ctx: ServerContext, session: ClientSession): boolean {
-  const run = ctx.runs.get(session.key);
-  return !run || isAway(run) || runsAt(ctx, run)[0] === run;
-}
-
-export const currentSessions = (ctx: ServerContext): ClientSession[] =>
-  [...ctx.clientSessions.values()].filter((session) => isCurrent(ctx, session));
-
-/** Whether two runs are of one client. It has a name and a vessel, as two can be on one vessel. */
-function isSameClient(run: ClientRun, other: ClientRun): boolean {
-  const [sender, otherSender] = [run, other].map(({ identity }) => identity?.sender);
-  const vessel = sender?.vessel?.context;
-  return !!vessel && vessel === otherSender?.vessel?.context && sender?.name === otherSender?.name;
-}
-
-/**
- * The times of the HELLOs tell, also for different clients. But the clock of a client can be
- * set back when it restarts. Its epoch only goes up.
- */
-export function saidHelloLater(run: ClientRun, other: ClientRun): boolean {
-  const [a, b] = [run, other].map(({ lastHello }) => lastHello ?? { epoch: 0, ts: 0 });
-  return isSameClient(run, other) ? helloNewer(a, b) : a.ts > b.ts;
-}
-
-/**
- * A client is at its address, and others that were there have left. The server sends these no
- * NAK, META_REQUEST or fleet data there any more, until something new comes from them: a HELLO,
- * or DATA from there. An earlier start of a client does not take the address from the next one.
- */
-export function takeAddress(
-  ctx: ServerContext,
-  run: ClientRun,
-  hasLeft: (other: ClientRun) => boolean
-): void {
-  const now = performance.now();
-  for (const other of ctx.runs.values()) {
-    if (other === run || !isSamePlace(other, run) || !hasLeft(other)) continue;
-    if (isSameClient(other, run) && !saidHelloLater(run, other)) continue;
-    other.replacedAt = Math.min(other.replacedAt, now);
-  }
-}
-
-/** Whether another client has the address of a session by now ({@link takeAddress}). */
-export const isReplaced = ({ runs }: ServerContext, { key }: ClientSession): boolean =>
-  (runs.get(key)?.replacedAt ?? Infinity) < Infinity;
-
-/** Whether a client that has said hello from a place has been heard there since a time. */
-const isTaken = (ctx: ServerContext, place: Place, since: number): boolean =>
-  runsAt(ctx, place).some((run) => run.lastHello && !isAway(run) && run.heard > since);
-
-/**
- * Where to answer a client: at its address and, if the server answers there ({@link isOpen}),
- * where it was heard last, unless another one is there by now.
- */
-export function placesOf(ctx: ServerContext, session: ClientSession): Place[] {
-  const { from, heard } = ctx.runs.get(session.key) ?? { from: session, heard: 0 };
-  const isAlsoThere =
-    !isSamePlace(from, session) && isOpen(ctx, from) && !isTaken(ctx, from, heard);
-  return [...(isReplaced(ctx, session) ? [] : [session]), ...(isAlsoThere ? [from] : [])];
-}
-
-/** Longer than the longest heartbeatInterval: a client that is there has sent something. */
-export const SILENT_MS = 150_000;
-
-/** Hardly any network gives an address and port to somebody else this soon after a packet. */
-export const LATELY_MS = 15_000;
-
-/** The last sign of a client from a place. */
-export const signFrom = ({ signs }: ClientRun, place: Place): Sign | undefined =>
-  signs.find((sign) => isSamePlace(sign, place));
-
-/** When that came. */
-const lastSignAt = (run: ClientRun, place: Place): number => signFrom(run, place)?.at ?? -Infinity;
-
-/** Where the last sign of a client came from: where it was heard last, or its address. */
-export const lastPlaceOf = (run: ClientRun): Place => run.signs[0] ?? run.from;
-
-/** When the last HELLO of a run came from a place, as {@link ClientRun.heard}. Else 0. */
-const greetedAt = (run: ClientRun, place: Place): number =>
-  isSamePlace(run, place) ? run.greeted : 0;
-
-/**
- * Whether the client of a session is at a place, and no other one as far as is known. Only
- * then it gets what would do harm at another client. That one could take an ACK for one of
- * its own, and drop what has not arrived: before 4.5 it does so with any that is ahead of
- * what it has sent. And it could pass on a FULL_STATUS_REQUEST to all of its own clients.
- *
- * This client must have been heard there lately. Later, another one can have come unnoticed.
- *
- * Another one can be there if its last sign from there came after the last new packet of this
- * client. Or if its HELLO there is the later one, by its arrival or its time, or it has said
- * one and this client none there: then what comes from this client can be late or recorded.
- * That does not count if the other one was replaced there longer ago than SILENT_MS: what
- * still comes from that one can be recorded, too.
- */
-export function isAt(ctx: ServerContext, session: ClientSession, place: Place): boolean {
-  const own = ctx.runs.get(session.key);
-  if (!own) return true;
-  const now = performance.now();
-  if (lastSignAt(own, place) < now - LATELY_MS) return false;
-  const greeted = greetedAt(own, place);
-  const since = isSamePlace(own.from, place) ? own.heard : greeted;
-  const needsHello = (other: ClientRun) =>
-    greetedAt(other, place) > greeted ||
-    (greetedAt(other, place) > 0 && saidHelloLater(other, own)) ||
-    (!greeted && !!other.lastHello);
-  const hasLeft = (other: ClientRun) =>
-    isSamePlace(other, place) && other.replacedAt < now - SILENT_MS;
-  const isThere = (other: ClientRun) => {
-    const sign = lastSignAt(other, place);
-    if (other === own || sign < now - SILENT_MS) return false;
-    return sign > since || (!hasLeft(other) && needsHello(other));
-  };
-  const isAnswered = isSamePlace(session, place) || isOpen(ctx, place);
-  return isAnswered && ![...ctx.runs.values()].some(isThere);
-}
-
-/**
- * Whether a run goes on for the one that owns a vessel, because the client has restarted: the
- * fleet has accepted it for the vessel, or it is at the address of the owner. Not if it says
- * that it is on another vessel, or its HELLO is the older one.
- */
-export function goesOnFor(owner: ClientRun, run: ClientRun, context: string): boolean {
-  const { identity, lastHello } = run;
-  const vessel = identity?.sender?.vessel?.context ?? run.vessel;
-  if (vessel && vessel !== context) return false;
-  if (lastHello && owner.lastHello && !helloNewer(lastHello, owner.lastHello)) return false;
-  return run.vessel === context || isSamePlace(run, owner);
-}
-
-/**
- * Point the shared packet builder at a specific peer's epoch before building a
- * packet destined for that peer.
- *
- * A server talks to many peers, each with its own epoch, so the epoch cannot be
- * fixed at construction the way it is on a client. Build is synchronous and Node
- * is single-threaded, so setting it immediately before `build*Packet()` cannot
- * interleave with another destination. Passing 0 (an unhandshaked peer) simply
- * produces a legacy, epoch-independent tag.
- */
-export function bindBuilderEpochForPeer(ctx: ServerContext, runKey: string): void {
-  ctx.packetBuilder.setConnectionEpoch(ctx.runs.get(runKey)?.epoch ?? 0);
+/** Whether a run is an earlier start of the client: the one with this name on this vessel. */
+export function isEarlierStart(run: ClientRun, { epoch, sender }: ClientRun): boolean {
+  const vessel = sender.vessel?.context;
+  return (
+    run.epoch < epoch &&
+    !!vessel &&
+    vessel === run.sender.vessel?.context &&
+    sender.name === run.sender.name
+  );
 }
 
 /**
@@ -477,26 +253,10 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
   const { app, state, metricsApi } = deps;
   const { metrics, recordError, trackPathStats, updateBandwidthRates } = metricsApi;
 
-  const protocolVersion = 3;
   const stretchAsciiKey = !!state.options?.stretchAsciiKey;
-  // Default ON (v3): authenticate DATA/METADATA headers unless explicitly
-  // disabled. Both ends must agree (see connection schema). Opt out with
-  // `authenticatedHeaders: false` only when both peers are configured off.
-  const authenticatedHeaders = state.options?.authenticatedHeaders !== false;
-  // Opt-in epoch binding; both peers must agree (see connection schema).
-  const epochBoundAuth = state.options?.epochBoundAuth === true;
   const packetParser = new PacketParser({
     secretKey: state.options?.secretKey ?? undefined,
-    stretchAsciiKey,
-    authenticatedHeaders,
-    epochBoundAuth
-  });
-  const packetBuilder = new PacketBuilder({
-    protocolVersion,
-    secretKey: state.options?.secretKey ?? undefined,
-    stretchAsciiKey,
-    authenticatedHeaders,
-    epochBoundAuth
+    stretchAsciiKey
   });
 
   const reliabilityConfig = (state.options && state.options.reliability) || {};
@@ -527,12 +287,8 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     trackPathStats,
     updateBandwidthRates,
 
-    protocolVersion,
     stretchAsciiKey,
-    authenticatedHeaders,
-    epochBoundAuth,
     packetParser,
-    packetBuilder,
     metricsPublisher,
 
     CLIENT_TELEMETRY_SOURCE: "signalk-edge-link-client-telemetry",
@@ -551,17 +307,12 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     nakTimeout,
     maxNakRounds,
     SESSION_IDLE_TTL_MS: 300000,
-    MAX_SESSIONS_PER_IP: 5,
-    META_RESTART_THRESHOLD: 8,
     MAX_ENVELOPE_CHUNK_INDICES: 8192,
     BONDING_HMAC_TAG_LENGTH: 8,
-    PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS: 60_000,
 
     clientSessions: new Map<string, ClientSession>(),
     preAuthByIp: new Map<string, { count: number; windowStart: number }>(),
-    runs: new Map<string, ClientRun>(),
-    knownPlaces: new Set<string>(),
-    recent: { metadata: new RecentPackets(), data: new RecentPackets() },
+    runs: new Map<number, ClientRun>(),
     departedVessels: new Map(),
     sourceRefs: createSourceRefCache(),
     fleet: createFleetServerState({ state }),
@@ -579,18 +330,15 @@ function createMutableState(): ServerMutableState {
     lastPacketsReceived: 0,
     previousSourceMissingIdentity: 0,
     previousSourceConflicts: 0,
-    lastProtocolVersionMismatchWarnAt: 0,
-    lastAuthHeaderMismatchWarnAt: 0,
+    lastOldVersionWarnAt: -Infinity,
     telemetryOwnerSessionKey: null,
-    telemetryOwnerLastSeen: 0,
-    lastHeard: 0,
-    lastRunId: 0
+    telemetryOwnerLastSeen: 0
   };
 }
 
 /**
- * Pre-authentication per-source-IP packet limiter. Bounds the work an
- * unauthenticated peer can force before we have a long-lived session.
+ * Per-source-IP limiter for packets that need no session: bonding heartbeat
+ * probes. Bounds the work that a peer can force.
  */
 export function preAuthRateLimited(ctx: ServerContext, address: string): boolean {
   const { preAuthByIp } = ctx;

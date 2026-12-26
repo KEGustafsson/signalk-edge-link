@@ -7,6 +7,7 @@ import {
   HEADER_SIZE,
   PacketType,
   PacketFlags,
+  isBound,
   normalizeProtocolVersion,
   crc16
 } from "./constants";
@@ -21,8 +22,7 @@ function buildFlagByte(
     messagepack?: boolean;
     pathDictionary?: boolean;
   },
-  authenticateHeader: boolean,
-  epochBoundAuth: boolean
+  type: number
 ): number {
   let flagByte = 0;
   if (flags.compressed) {
@@ -37,10 +37,10 @@ function buildFlagByte(
   if (flags.pathDictionary) {
     flagByte |= PacketFlags.PATH_DICTIONARY;
   }
-  if (authenticateHeader) {
+  if (type === PacketType.DATA || type === PacketType.METADATA) {
     flagByte |= PacketFlags.AUTHENTICATED_HEADER;
   }
-  if (epochBoundAuth) {
+  if (isBound(type)) {
     flagByte |= PacketFlags.EPOCH_BOUND_AUTH;
   }
   return flagByte;
@@ -57,8 +57,6 @@ export class PacketBuilder {
   _protocolVersion: number;
   _secretKey: string | null;
   _stretchAsciiKey: boolean;
-  _authenticatedHeaders: boolean;
-  _epochBoundAuth: boolean;
   _connectionEpoch: number;
   _lastHelloTimestamp: number;
 
@@ -67,6 +65,8 @@ export class PacketBuilder {
    * @param {number} [config.initialSequence=0] - Starting sequence number
    * @param {boolean} [config.stretchAsciiKey=false] - When true, 32-char
    *   ASCII keys are stretched via PBKDF2 before use. Both ends must agree.
+   * @param {number} [config.connectionEpoch=0] - The epoch of the client that the packets are
+   *   from, or for: they are bound to it
    */
   constructor(
     config: {
@@ -74,8 +74,6 @@ export class PacketBuilder {
       protocolVersion?: number;
       secretKey?: string;
       stretchAsciiKey?: boolean;
-      authenticatedHeaders?: boolean;
-      epochBoundAuth?: boolean;
       connectionEpoch?: number;
     } = {}
   ) {
@@ -88,26 +86,8 @@ export class PacketBuilder {
     this._protocolVersion = normalizeProtocolVersion(config.protocolVersion);
     this._secretKey = config.secretKey || null;
     this._stretchAsciiKey = !!config.stretchAsciiKey;
-    this._authenticatedHeaders = !!config.authenticatedHeaders;
-    this._epochBoundAuth = !!config.epochBoundAuth;
     this._connectionEpoch = config.connectionEpoch ?? 0;
     this._lastHelloTimestamp = 0;
-  }
-
-  /**
-   * Epoch to bind into the auth tag, or 0 when epoch binding is off/unavailable.
-   * Binding requires a positive epoch: with none there is nothing to bind, and
-   * emitting the flag anyway would produce a tag no receiver could verify.
-   */
-  _bindableEpoch(): number {
-    if (!this._epochBoundAuth) return 0;
-    const epoch = this._connectionEpoch;
-    return Number.isFinite(epoch) && epoch > 0 ? epoch : 0;
-  }
-
-  /** Update the connection epoch used for epoch-bound authentication. */
-  setConnectionEpoch(epoch: number): void {
-    this._connectionEpoch = Number.isFinite(epoch) && epoch > 0 ? epoch : 0;
   }
 
   /**
@@ -237,7 +217,7 @@ export class PacketBuilder {
   }
 
   /**
-   * Build a HELLO packet
+   * Build a HELLO packet. It names the epoch that the other packets of this builder are bound to.
    * @param {Object} info - Hello information
    * @param {number} [info.protocolVersion] - Protocol version
    * @param {string} [info.clientId] - Client identifier
@@ -245,6 +225,8 @@ export class PacketBuilder {
    *   server to namespace source-registry attribution; falls back to clientId
    *   when omitted)
    * @param {string[]} [info.capabilities] - Supported capabilities
+   * @param {number} [info.oldest] - Sequence of the oldest DATA that the client still has, as it
+   *   is not acknowledged; default: that of the next one
    * @returns {Buffer} Hello packet
    */
   buildHelloPacket(
@@ -253,15 +235,12 @@ export class PacketBuilder {
       clientId?: string;
       instanceId?: string;
       capabilities?: string[];
-      /** Monotonic per-connection epoch, which names this run of the client.
-       *  Optional for backward compatibility with pre-H3 peers. */
-      epoch?: number;
+      oldest?: number;
       /** Encrypted fleet identity (protocol-v3-spec §15.2). Omitted when the
        *  client does not request fleet sharing, so HELLO bytes are unchanged. */
       fleet?: string;
-      /** Ask the server to reset this session's sequence and value-dedup
-       *  state so the next DATA establishes the baseline (sent after a
-       *  bonding link switch). */
+      /** The client goes on over another bonding link, so what comes before `oldest` may have
+       *  arrived at another server connection. */
       resync?: boolean;
       /** PATH_DICTIONARY_ID of the sender's path dictionary, sent when it
        *  encodes paths with the dictionary. */
@@ -275,13 +254,15 @@ export class PacketBuilder {
       options.protocolVersion ?? info.protocolVersion ?? this._protocolVersion
     );
     // Strictly increasing, even within one millisecond or across a backward
-    // clock step: the fleet replay guard orders a vessel's HELLOs by it.
+    // clock step: a server takes a HELLO only if it is later than the last one.
     const timestamp = Math.max(Date.now(), this._lastHelloTimestamp + 1);
     this._lastHelloTimestamp = timestamp;
     const payload: Record<string, unknown> = {
       protocolVersion,
       clientId: info.clientId || "",
       timestamp,
+      epoch: this._connectionEpoch,
+      oldest: (info.oldest ?? this._sequence) >>> 0,
       capabilities: info.capabilities || [
         "compression",
         "encryption",
@@ -291,9 +272,6 @@ export class PacketBuilder {
     };
     if (info.instanceId) {
       payload.instanceId = info.instanceId;
-    }
-    if (typeof info.epoch === "number" && Number.isFinite(info.epoch)) {
-      payload.epoch = info.epoch;
     }
     if (typeof info.fleet === "string" && info.fleet.length > 0) {
       payload.fleet = info.fleet;
@@ -323,10 +301,9 @@ export class PacketBuilder {
 
   /**
    * Build a FLEET_DATA packet (server → client). `encryptedPayload` is the
-   * AES-GCM output; the 4-byte stream id is prefixed and, like a control
-   * packet, the whole payload is HMAC-tagged regardless of
-   * `authenticatedHeaders`. The sequence is the stream's own counter, passed
-   * explicitly so the builder's DATA sequence is untouched.
+   * AES-GCM output; the 4-byte stream id is prefixed. The sequence is the
+   * stream's own counter, passed explicitly so the builder's DATA sequence is
+   * untouched.
    */
   buildFleetDataPacket(
     stream: number,
@@ -392,9 +369,15 @@ export class PacketBuilder {
     return this._sequence;
   }
 
+  /** The timestamp of the last HELLO that was built. */
+  getLastHelloTimestamp(): number {
+    return this._lastHelloTimestamp;
+  }
+
   /**
-   * Manually set the sequence number (for testing/retransmission)
-   * @param {number} seq
+   * Set the sequence number that the packets from now on carry. A server puts the timestamp of
+   * the client's last HELLO there: it sends no DATA.
+   * @param {number} seq - its low 32 bits count
    */
   setSequence(seq: number): void {
     this._sequence = seq >>> 0; // ensure uint32
@@ -433,21 +416,10 @@ export class PacketBuilder {
     );
     const sequence = (options.sequence ?? this._sequence) >>> 0;
 
-    // Opt-in header authentication applies only to DATA/METADATA (control
-    // packets are already HMAC-authenticated). The bit is recorded in the
-    // header so the field is self-describing and downgrade attempts (clearing
-    // the bit) are detectable by a receiver that requires authentication.
-    const authenticateHeader =
-      this._authenticatedHeaders && (type === PacketType.DATA || type === PacketType.METADATA);
-    const isControl = type !== PacketType.DATA && type !== PacketType.METADATA;
-    const hasAuthTag = isControl || authenticateHeader;
-
-    // The wire payload is the caller's payload plus, when authenticated, the
-    // trailing HMAC tag. Its length is known up front, so the whole datagram is
-    // written into one allocation: header, payload copy, tag. This used to be
-    // a 15-byte header plus two Buffer.concat passes (payload+tag, then
-    // header+payload) — three copies of every outbound packet's payload.
-    const finalPayloadLength = payloadBuffer.length + (hasAuthTag ? CONTROL_AUTH_TAG_LENGTH : 0);
+    // The wire payload is the caller's payload plus the trailing HMAC tag. Its
+    // length is known up front, so the whole datagram is written into one
+    // allocation: header, payload copy, tag.
+    const finalPayloadLength = payloadBuffer.length + CONTROL_AUTH_TAG_LENGTH;
     const packet = Buffer.allocUnsafe(HEADER_SIZE + finalPayloadLength);
 
     // Magic bytes
@@ -460,13 +432,8 @@ export class PacketBuilder {
     // Type
     packet[3] = type;
 
-    // Flags.
-    //
-    // HELLO is exempt: it is the packet that ESTABLISHES the epoch, so the
-    // receiver has nothing to verify against yet. Binding it would make the
-    // handshake unverifiable and the connection could never start.
-    const boundEpoch = type === PacketType.HELLO ? 0 : this._bindableEpoch();
-    packet[4] = buildFlagByte(flags, authenticateHeader, boundEpoch > 0);
+    // Flags
+    packet[4] = buildFlagByte(flags, type);
 
     // Sequence number (uint32 big-endian) — DATA uses this._sequence, METADATA
     // uses this._metaSequence, control packets inherit this._sequence.
@@ -477,16 +444,10 @@ export class PacketBuilder {
     packet.writeUInt32BE(finalPayloadLength, 9);
 
     payloadBuffer.copy(packet, HEADER_SIZE);
-    if (hasAuthTag) {
-      const authTag = this._computeAuthTag(
-        packet.subarray(0, 13),
-        payloadBuffer,
-        isControl,
-        options,
-        boundEpoch
-      );
-      authTag.copy(packet, HEADER_SIZE + payloadBuffer.length);
-    }
+    this._computeAuthTag(packet.subarray(0, 13), payloadBuffer, type, options).copy(
+      packet,
+      HEADER_SIZE + payloadBuffer.length
+    );
 
     // CRC16 over header bytes 0..12 (everything except the CRC field itself)
     const crcValue = crc16(packet.subarray(0, 13));
@@ -496,37 +457,27 @@ export class PacketBuilder {
   }
 
   /**
-   * Compute the trailing HMAC tag for a packet that needs header authentication:
-   *  - Control packets (ACK/NAK/HEARTBEAT/HELLO/META_REQUEST/FULL_STATUS_REQUEST)
-   *    are always HMAC-authenticated so they cannot be forged off-path.
-   *  - DATA/METADATA are AEAD ciphertext; with opt-in `authenticatedHeaders`
-   *    the same tag binds the header (type/flags/sequence/length) to the
-   *    ciphertext so an on-path attacker cannot flip header bits and recompute
-   *    only the CRC.
+   * Compute the trailing HMAC tag over header bytes 0..12, the payload and, if the packet is
+   * bound, the epoch of its client. So an on-path attacker cannot flip header bits and
+   * recompute only the CRC, and nobody can take the packet for one of another client.
    *
-   * `header` must already carry the final payload length (payload + tag) in
-   * bytes 9-12, since the tag is authenticated over header bytes 0..12.
+   * `header` must already carry the final payload length (payload + tag) in bytes 9-12.
    *
    * @private
    */
   _computeAuthTag(
     header: Buffer,
     payloadBuffer: Buffer,
-    isControl: boolean,
-    options: { secretKey?: string | null },
-    boundEpoch = 0
+    type: number,
+    options: { secretKey?: string | null }
   ): Buffer {
     const secretKey = options.secretKey || this._secretKey;
     if (!secretKey) {
-      throw new Error(
-        isControl
-          ? "Control packets require a secretKey"
-          : "Authenticated-header DATA/METADATA packets require a secretKey"
-      );
+      throw new Error("Packets require a secretKey");
     }
     return createControlPacketAuthTag(header, payloadBuffer, secretKey, {
       stretchAsciiKey: this._stretchAsciiKey,
-      epoch: boundEpoch > 0 ? boundEpoch : undefined
+      epoch: isBound(type) ? this._connectionEpoch : undefined
     });
   }
 

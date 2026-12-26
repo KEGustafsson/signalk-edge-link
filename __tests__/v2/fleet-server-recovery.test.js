@@ -7,7 +7,8 @@
  */
 
 const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
-const { runOfData } = require("../../lib/transport/pipeline/reliable-server/runs");
+const { runOfHello } = require("../../lib/transport/pipeline/reliable-server/runs");
+const { sessionOf } = require("../../lib/transport/pipeline/reliable-server/sessions");
 const fleet = require("../../lib/transport/pipeline/reliable-server/fleet");
 const {
   fleetTick,
@@ -69,18 +70,10 @@ function makeCtx(fleetSharing = { enabled: true, scope: "all", includeServerVess
 }
 
 function addMember(ctx, port, self) {
-  const key = `10.0.0.1:${port}`;
-  const session = {
-    key,
-    address: "10.0.0.1",
-    port,
-    lastPacketTime: Date.now(),
-    fleet: fleet.createSessionState(ctx, { self, nonce: "00" })
-  };
-  ctx.clientSessions.set(key, session);
-  // The run of the client that sends from there, with the same key.
-  runOfData(ctx, session, 1);
-  ctx.fleet.members.set(self, key);
+  const hello = { epoch: port, timestamp: 0, oldest: 0 };
+  const session = sessionOf(ctx, runOfHello(ctx, { address: "10.0.0.1", port }, hello).run);
+  session.fleet = fleet.createSessionState(ctx, { self, nonce: "00" });
+  ctx.fleet.members.set(self, session.key);
   return session;
 }
 
@@ -253,6 +246,22 @@ describe("I9: bounded fleet sender work", () => {
     expect(ctx.metrics.fleet.pendingEvictions).toBe(0);
   });
 
+  test("a snapshot owed within 10 seconds of the last one is sent once they have passed", async () => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const ctx = makeCtx();
+    mockWalk([sogDelta(OTHER, 1)]);
+    const session = addMember(ctx, 1000, MEMBER);
+    fleet.queueJoinSnapshots(ctx, session, MEMBER);
+    session.fleet.snapshotDue = true;
+    clock.mockReturnValue(1_009_999);
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.snapshotsSent).toBe(1);
+    clock.mockReturnValue(1_010_000);
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.snapshotsSent).toBe(2);
+    expect(session.fleet.snapshotDue).toBe(false);
+  });
+
   test("an owed snapshot waits until the pass part-way through has finished", async () => {
     const ctx = makeCtx();
     mockWalk([sogDelta(OTHER, 1)]);
@@ -399,10 +408,7 @@ describe("I7: selective FLEET_ACK", () => {
       0,
       { received: (1 << 1) | (1 << 2) }
     );
-    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), {
-      address: "10.0.0.1",
-      port: 1000
-    });
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), session);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
     await retransmitStale(ctx, session, Date.now() + 5000);
@@ -417,7 +423,6 @@ describe("I7: selective FLEET_ACK", () => {
       queue.add(seq, Buffer.from([seq]));
     }
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    const from = { address: "10.0.0.1", port: 1000 };
     // The client receives 3 while the server resends 1 from the NAK [1, 3];
     // its ACK (cumulative 0, 3 received) is handled during that send.
     const ack = ctx.packetParser.parseHeader(
@@ -427,13 +432,13 @@ describe("I7: selective FLEET_ACK", () => {
     const socket = ctx.state.socketUdp;
     const send = socket.send.getMockImplementation();
     socket.send.mockImplementation((pkt, port, address, cb) => {
-      handleFleetAck(ctx, ack, from);
+      handleFleetAck(ctx, ack, session);
       send(pkt, port, address, cb);
     });
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
     const nak = builder.buildFleetNakPacket(session.fleet.stream, [1, 3]);
-    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak, { secretKey: SECRET }), from);
+    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak, { secretKey: SECRET }), session);
     expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
   });
 
@@ -445,23 +450,22 @@ describe("I7: selective FLEET_ACK", () => {
       queue.add(seq, Buffer.from([seq]));
     }
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    const from = { address: "10.0.0.1", port: 1000 };
     // Cumulative 0; 2 and 3 received.
     const ack = builder.buildFleetAckPacket(session.fleet.stream, 0, {
       received: (1 << 1) | (1 << 2)
     });
-    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), from);
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), session);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
     // A NAK the client sent for 2 and 3 before they arrived.
     const nak = builder.buildFleetNakPacket(session.fleet.stream, [2, 3]);
-    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak, { secretKey: SECRET }), from);
+    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak, { secretKey: SECRET }), session);
     expect(ctx.sent).toEqual([]);
     expect(ctx.metrics.fleet?.rateBackoffs ?? 0).toBe(0);
     expect(session.fleet.rateFactor).toBe(1);
     // Sequence 1 is still missing: a NAK for it is answered and counted.
     const nak1 = builder.buildFleetNakPacket(session.fleet.stream, [1, 2]);
-    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak1, { secretKey: SECRET }), from);
+    await handleFleetNak(ctx, ctx.packetParser.parseHeader(nak1, { secretKey: SECRET }), session);
     expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
     expect(ctx.metrics.fleet.rateBackoffs).toBe(1);
   });
@@ -474,15 +478,14 @@ describe("I7: selective FLEET_ACK", () => {
       queue.add(seq, Buffer.from([seq]));
     }
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    const from = { address: "10.0.0.1", port: 1000 };
     const ackWith = (received) =>
       ctx.packetParser.parseHeader(
         builder.buildFleetAckPacket(session.fleet.stream, 0, { received }),
         { secretKey: SECRET }
       );
     // The newer ACK (2 and 3 received) overtakes the older one (only 2).
-    handleFleetAck(ctx, ackWith((1 << 1) | (1 << 2)), from);
-    handleFleetAck(ctx, ackWith(1 << 1), from);
+    handleFleetAck(ctx, ackWith((1 << 1) | (1 << 2)), session);
+    handleFleetAck(ctx, ackWith(1 << 1), session);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
     await retransmitStale(ctx, session, Date.now() + 5000);
@@ -506,10 +509,7 @@ describe("I7: selective FLEET_ACK", () => {
       0,
       { received: received >>> 0 }
     );
-    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), {
-      address: "10.0.0.1",
-      port: 1000
-    });
+    handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), session);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
     await retransmitStale(ctx, session, Date.now() + 5000);
@@ -528,8 +528,8 @@ describe("I7: selective FLEET_ACK", () => {
         secretKey: SECRET
       });
       const acks = a.toHub
-        .map((pkt) => parser.parseHeader(pkt, { secretKey: SECRET }))
-        .filter((p) => p.type === 0x0b);
+        .filter((pkt) => pkt[3] === 0x0b)
+        .map((pkt) => parser.parseHeader(pkt, { epoch: a.port }));
       expect(acks.length).toBeGreaterThan(0);
       expect(acks[0].payload.length).toBe(12);
     } finally {

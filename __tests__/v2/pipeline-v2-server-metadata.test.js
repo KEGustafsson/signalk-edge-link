@@ -6,6 +6,7 @@ const zlib = require("node:zlib");
 const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
 const { PacketBuilder } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
+const { greet } = require("../helpers/greet");
 
 function makeMetricsApi() {
   const metrics = {
@@ -34,8 +35,14 @@ function makeMetricsApi() {
   };
 }
 
+/** Builds what the client of a test sends. */
+let builder;
+
+beforeEach(() => {
+  builder = new PacketBuilder({ secretKey: SECRET_KEY });
+});
+
 function buildMetaPacket(envelope, key) {
-  const builder = new PacketBuilder({ secretKey: SECRET_KEY });
   const json = Buffer.from(JSON.stringify(envelope));
   const compressed = zlib.brotliCompressSync(json);
   const encrypted = encryptBinary(compressed, key);
@@ -44,6 +51,8 @@ function buildMetaPacket(envelope, key) {
     encrypted: true
   });
 }
+
+const CLIENT = { address: "127.0.0.1", port: 13000 };
 
 describe("pipeline-v2-server METADATA handling", () => {
   const secretKey = "12345678901234567890123456789012";
@@ -55,17 +64,24 @@ describe("pipeline-v2-server METADATA handling", () => {
       handleMessage: jest.fn()
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
       instanceId: "test"
     };
     const metricsApi = makeMetricsApi();
     const pipeline = createPipelineV2Server(app, state, metricsApi);
-    return { app, state, metricsApi, pipeline };
+    /** The packets of a client that has said HELLO. */
+    const receive = async (...packets) => {
+      await greet(pipeline, builder, CLIENT);
+      for (const packet of packets) {
+        await pipeline.receivePacket(packet, secretKey, CLIENT);
+      }
+    };
+    return { app, metricsApi, receive };
   }
 
   test("decrypts and batches entries by context into a single delta per context", async () => {
-    const { app, pipeline, metricsApi } = makeHarness();
+    const { app, receive, metricsApi } = makeHarness();
     const envelope = {
       v: 1,
       kind: "snapshot",
@@ -91,7 +107,7 @@ describe("pipeline-v2-server METADATA handling", () => {
       ]
     };
     const packet = buildMetaPacket(envelope, secretKey);
-    await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 13000 });
+    await receive(packet);
 
     // Two contexts => two handleMessage calls (batched by context), not
     // three (batched per entry).
@@ -110,26 +126,24 @@ describe("pipeline-v2-server METADATA handling", () => {
     ["no entries", []],
     ["no valid entry", [null, { context: "vessels.self" }, { path: "b" }]]
   ])("ignores envelopes with %s", async (_, entries) => {
-    const { app, pipeline } = makeHarness();
+    const { app, receive } = makeHarness();
     const packet = buildMetaPacket(
       { v: 1, kind: "diff", seq: 0, idx: 0, total: 1, entries },
       secretKey
     );
-    await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 13001 });
+    await receive(packet);
     expect(app.handleMessage).not.toHaveBeenCalled();
-    // It does not take the place of a client either.
-    expect(pipeline.getMetrics().totalSessions).toBe(0);
   });
 
   test("ignores non-object envelopes", async () => {
-    const { app, pipeline } = makeHarness();
+    const { app, receive } = makeHarness();
     const packet = buildMetaPacket(["not", "an", "envelope"], secretKey);
-    await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 13002 });
+    await receive(packet);
     expect(app.handleMessage).not.toHaveBeenCalled();
   });
 
   test("skips malformed entries but forwards good ones", async () => {
-    const { app, pipeline } = makeHarness();
+    const { app, receive } = makeHarness();
     const envelope = {
       v: 1,
       kind: "snapshot",
@@ -144,12 +158,12 @@ describe("pipeline-v2-server METADATA handling", () => {
       ]
     };
     const packet = buildMetaPacket(envelope, secretKey);
-    await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 13003 });
+    await receive(packet);
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
   });
 
   test("merges source snapshot envelopes into the Signal K source tree", async () => {
-    const { app, pipeline } = makeHarness();
+    const { app, receive } = makeHarness();
     const root = { sources: { local: { label: "local" } } };
     app.signalk = { retrieve: jest.fn(() => root) };
 
@@ -169,7 +183,7 @@ describe("pipeline-v2-server METADATA handling", () => {
       }
     };
     const packet = buildMetaPacket(envelope, secretKey);
-    await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 13004 });
+    await receive(packet);
 
     expect(app.handleMessage).not.toHaveBeenCalled();
     expect(root.sources["Arabella Compass"]).toEqual(envelope.sources["Arabella Compass"]);
@@ -178,10 +192,9 @@ describe("pipeline-v2-server METADATA handling", () => {
   });
 
   test("source snapshot seq does not make in-flight metadata chunks stale", async () => {
-    const { app, pipeline } = makeHarness();
+    const { app, receive } = makeHarness();
     const root = { sources: {} };
     app.signalk = { retrieve: jest.fn(() => root) };
-    const rinfo = { address: "127.0.0.1", port: 13005 };
 
     const firstMetaChunk = buildMetaPacket(
       {
@@ -217,9 +230,7 @@ describe("pipeline-v2-server METADATA handling", () => {
       secretKey
     );
 
-    await pipeline.receivePacket(firstMetaChunk, secretKey, rinfo);
-    await pipeline.receivePacket(sourceSnapshot, secretKey, rinfo);
-    await pipeline.receivePacket(secondMetaChunk, secretKey, rinfo);
+    await receive(firstMetaChunk, sourceSnapshot, secondMetaChunk);
 
     expect(root.sources.remote).toEqual({ label: "remote" });
     expect(app.handleMessage).toHaveBeenCalledTimes(2);
@@ -242,7 +253,7 @@ describe("pipeline-v2-server META_REQUEST emission", () => {
       handleMessage: jest.fn()
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: {
         send: jest.fn((pkt, port, addr, cb) => {
           sent.push({ pkt, port, addr });
@@ -259,7 +270,6 @@ describe("pipeline-v2-server META_REQUEST emission", () => {
   }
 
   function buildHelloPacket() {
-    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
     return builder.buildHelloPacket({ protocolVersion: 3, clientId: "c1" });
   }
 

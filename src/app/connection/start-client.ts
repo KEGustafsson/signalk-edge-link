@@ -135,8 +135,8 @@ interface ReliableClient {
 
 /**
  * HELLO after the send path moved to another source port (bonding link
- * switch, or bonding coming up late). The resync variant also restarts the
- * value-dedup baseline the server session behind the new port lacks.
+ * switch, or bonding coming up late). The resync variant is for a server
+ * connection that has not had what went over the last link.
  */
 function sendLinkChangeHello(ctx: ConnectionContext, v2: ReliableClient): Promise<void> {
   const { options } = ctx;
@@ -189,11 +189,8 @@ async function initBonding(ctx: ConnectionContext, v2: ReliableClient): Promise<
  * Re-send HELLO after a bonding link change.
  *
  * A failover/failback swaps the active link socket, so packets start leaving
- * from a different source port. The server sends fleet data where the last HELLO
- * came from, and does not answer at a new port of the same IP address before a
- * HELLO from there. A server up to 4.5.0 has a session for each `address:port`, so
- * without a fresh HELLO the peer stays unidentified at the new one, silently
- * dropping client telemetry.
+ * from a different source port. The server takes them only from where the last
+ * HELLO came from, and answers there.
  */
 function registerBondingHandshakeHooks(ctx: ConnectionContext, v2: ReliableClient): void {
   const { app, instanceId, lifecycle } = ctx;
@@ -255,9 +252,8 @@ async function setupReliableClient(ctx: ConnectionContext): Promise<void> {
   // Bonding must be initialized BEFORE the first HELLO. `udpSendAsync` only
   // routes through a bonding link socket once `mut.bondingManager` is set, so a
   // HELLO sent earlier leaves from the plain socket's ephemeral port while all
-  // subsequent DATA leaves from the bonding link's port. The server would answer
-  // at the wrong port, and a server up to 4.5.0 would never see a handshake in
-  // the session that actually carries data.
+  // subsequent DATA leaves from the bonding link's port, where the server would
+  // not know whose it is.
   await initBonding(ctx, v2);
   if (lifecycle.isShuttingDown()) return;
 

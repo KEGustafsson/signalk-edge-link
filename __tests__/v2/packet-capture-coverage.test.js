@@ -84,6 +84,8 @@ describe("client pipeline capture", () => {
         reliability: {},
         congestionControl: {}
       },
+      // The PacketBuilders here have the same, as a server has it from the HELLO.
+      connectionEpoch: 0,
       deltaTimerTime: 1000,
       instanceId: null,
       avgBytesPerDelta: 200,

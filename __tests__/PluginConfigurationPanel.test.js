@@ -49,7 +49,7 @@ jest.mock("@rjsf/validator-ajv8", () => ({
 // default-expansion logic" — but that expansion is exactly what drives the
 // progressive-disclosure decision. With the stub, "hides advanced fields by
 // default" passed while production did the opposite: RJSF materialized
-// `authenticatedHeaders: true` (a schema default) on every loaded connection,
+// a schema default of `true` on every loaded connection,
 // which the advanced-detection then read as operator intent. Using the real
 // implementation keeps that class of bug visible.
 
@@ -1126,7 +1126,7 @@ describe("PluginConfigurationPanel", () => {
     expect(currentRjsfFormData().protocolVersion).toBe(expected);
   });
 
-  test("downgrading to v1 clears fleetSharing.enabled and epochBoundAuth", async () => {
+  test("downgrading to v1 clears fleetSharing.enabled", async () => {
     apiFetch
       .mockResolvedValueOnce(
         makeOk({
@@ -1140,8 +1140,6 @@ describe("PluginConfigurationPanel", () => {
                 udpAddress: "10.0.0.1",
                 secretKey: "a".repeat(32),
                 protocolVersion: 3,
-                authenticatedHeaders: true,
-                epochBoundAuth: true,
                 fleetSharing: { enabled: true }
               }
             ]
@@ -1162,7 +1160,6 @@ describe("PluginConfigurationPanel", () => {
     await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
-    expect(saved.epochBoundAuth).not.toBe(true);
     expect(saved.fleetSharing?.enabled).not.toBe(true);
   });
 });

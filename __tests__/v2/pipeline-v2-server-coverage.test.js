@@ -3,7 +3,7 @@
 /**
  * Additional coverage tests for src/pipeline-v2-server.ts
  *
- * Covers: session eviction, per-IP limits, idle expiration, UDP rate limiting,
+ * Covers: session eviction, idle expiration, UDP rate limiting,
  * payload size limits, msgpack fallback, null/invalid deltas, HEARTBEAT/HELLO
  * handling, error categorization, and periodic ACK sending.
  */
@@ -12,6 +12,7 @@ const { createPipeline } = require("../../lib/pipeline-factory");
 const createMetrics = require("../../lib/metrics");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
+const { greet } = require("../helpers/greet");
 const zlib = require("zlib");
 const { promisify } = require("util");
 
@@ -40,9 +41,6 @@ function makeState(overrides = {}) {
       secretKey: SECRET_KEY,
       udpPort: 12345,
       protocolVersion: 3,
-      // This suite exercises sequencing/coverage with legacy (unauthenticated)
-      // packets; header auth defaults ON in v3, so opt out explicitly here.
-      authenticatedHeaders: false,
       useMsgpack: false,
       usePathDictionary: false,
       reliability: {}
@@ -81,6 +79,12 @@ async function makeEncryptedPacket(payload, builder, flagOverrides = {}) {
   });
 }
 
+/** Receive a packet of a client that has said HELLO. */
+async function receiveFrom(pipeline, builder, packet, rinfo) {
+  await greet(pipeline, builder, rinfo, { oldest: packet.readUInt32BE(5) });
+  await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
+}
+
 // ── 1. Session eviction at capacity ──────────────────────────────────────────
 
 describe("Session eviction at capacity (MAX_CLIENT_SESSIONS = 100)", () => {
@@ -89,12 +93,12 @@ describe("Session eviction at capacity (MAX_CLIENT_SESSIONS = 100)", () => {
 
     // Create 100 sessions from distinct addresses
     for (let i = 0; i < 100; i++) {
-      const b = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
+      const b = new PacketBuilder({ secretKey: SECRET_KEY, connectionEpoch: i });
       const pkt = await makeEncryptedPacket(
         [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: i }] }] }],
         b
       );
-      await pipeline.receivePacket(pkt, SECRET_KEY, {
+      await receiveFrom(pipeline, b, pkt, {
         address: `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`,
         port: 5000
       });
@@ -103,12 +107,12 @@ describe("Session eviction at capacity (MAX_CLIENT_SESSIONS = 100)", () => {
     expect(pipeline.getMetrics().totalSessions).toBe(100);
 
     // 101st session from a brand-new address
-    const b101 = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
+    const b101 = new PacketBuilder({ secretKey: SECRET_KEY, connectionEpoch: 101 });
     const pkt101 = await makeEncryptedPacket(
       [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: 999 }] }] }],
       b101
     );
-    await pipeline.receivePacket(pkt101, SECRET_KEY, {
+    await receiveFrom(pipeline, b101, pkt101, {
       address: "192.168.99.1",
       port: 6000
     });
@@ -122,43 +126,16 @@ describe("Session eviction at capacity (MAX_CLIENT_SESSIONS = 100)", () => {
   });
 });
 
-// ── 2. Per-IP session limit ──────────────────────────────────────────────────
+// ── 2. Clients behind one router ─────────────────────────────────────────────
 
-describe("Per-IP session limit (MAX_SESSIONS_PER_IP = 5)", () => {
-  test("6th session from same IP evicts that IP's LRU session and is served", async () => {
-    const { pipeline, app } = makeServer();
-    const sameIP = "172.16.0.1";
-
-    // Create 5 sessions from the same IP on different ports
-    for (let port = 5000; port < 5005; port++) {
-      const b = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
-      const pkt = await makeEncryptedPacket(
-        [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: port }] }] }],
-        b
-      );
-      await pipeline.receivePacket(pkt, SECRET_KEY, { address: sameIP, port });
+describe("Clients behind one router", () => {
+  test("do not limit each other: each has its session", async () => {
+    const { pipeline } = makeServer();
+    for (let i = 0; i < 20; i++) {
+      const b = new PacketBuilder({ secretKey: SECRET_KEY, connectionEpoch: i });
+      await greet(pipeline, b, { address: "172.16.0.1", port: 5000 + i });
     }
-    expect(pipeline.getMetrics().totalSessions).toBe(5);
-
-    // 6th session from same IP
-    const b6 = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
-    const pkt6 = await makeEncryptedPacket(
-      [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: 6 }] }] }],
-      b6
-    );
-    await pipeline.receivePacket(pkt6, SECRET_KEY, { address: sameIP, port: 5005 });
-
-    // The cap still holds — the address never exceeds MAX_SESSIONS_PER_IP —
-    // but the new port is admitted rather than locked out. A legitimate client
-    // that rotates source ports (socket recovery, CGNAT rebind) must be able to
-    // handshake again immediately instead of waiting out SESSION_IDLE_TTL_MS.
-    expect(pipeline.getMetrics().totalSessions).toBe(5);
-    expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("evicted session"));
-
-    // The newest port is the one that survived; the oldest was evicted.
-    const sessionKeys = pipeline.getMetrics().sessions.map((s) => s.address);
-    expect(sessionKeys).toContain(`${sameIP}:5005`);
-    expect(sessionKeys).not.toContain(`${sameIP}:5000`);
+    expect(pipeline.getMetrics().totalSessions).toBe(20);
   });
 });
 
@@ -177,7 +154,7 @@ describe("Session idle expiration (SESSION_IDLE_TTL_MS = 300000)", () => {
       [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: 1 }] }] }],
       builder
     );
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.1", port: 4000 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.1", port: 4000 });
     expect(pipeline.getMetrics().totalSessions).toBe(1);
 
     // Start ACK timer (which also runs _expireIdleSessions)
@@ -216,7 +193,9 @@ describe("Duplicate DATA immediate ACK", () => {
       builder
     );
 
-    await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
+    await receiveFrom(pipeline, builder, packet, rinfo);
+    // The last ACK is a while ago: it can have got lost.
+    jest.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
     const sendsAfterFirst = state.socketUdp.send.mock.calls.length;
     await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
 
@@ -228,6 +207,13 @@ describe("Duplicate DATA immediate ACK", () => {
     const ack = parser.parseHeader(lastCall[0]);
     expect(ack.type).toBe(PacketType.ACK);
     expect(parser.parseACKPayload(ack.payload)).toBe(0);
+
+    // However many copies somebody sends, the client gets no more ACKs than for new data.
+    for (let i = 0; i < 10; i++) {
+      await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
+    }
+    expect(state.socketUdp.send).toHaveBeenCalledTimes(sendsAfterFirst + 1);
+    jest.restoreAllMocks();
   });
 });
 
@@ -236,6 +222,7 @@ describe("UDP rate limiting (UDP_RATE_LIMIT_MAX_PACKETS = 200)", () => {
     jest.useFakeTimers();
     const { pipeline, metricsApi, app } = makeServer();
     const rinfo = { address: "10.0.0.5", port: 7000 };
+    await greet(pipeline, new PacketBuilder({ secretKey: SECRET_KEY }), rinfo);
 
     try {
       // Send 201 packets from same client without advancing Date.now().
@@ -284,7 +271,7 @@ describe("Payload size limit (MAX_PARSE_PAYLOAD_SIZE = 512KB)", () => {
       pathDictionary: false
     });
 
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.6", port: 8000 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.6", port: 8000 });
 
     expect(app.error).toHaveBeenCalledWith(
       expect.stringContaining("decompressed payload too large to parse")
@@ -313,7 +300,7 @@ describe("MessagePack fallback on decode failure", () => {
       pathDictionary: false
     });
 
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.7", port: 8100 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.7", port: 8100 });
 
     // Should log msgpack decode failure and fall back to JSON
     expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("MessagePack decode failed"));
@@ -336,7 +323,7 @@ describe("Null and invalid delta handling", () => {
       null
     ];
     const pkt = await makeEncryptedPacket(payload, builder);
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.8", port: 8200 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.8", port: 8200 });
 
     expect(app.debug).toHaveBeenCalledWith(
       expect.stringContaining("skipping null delta at index 0")
@@ -351,7 +338,7 @@ describe("Null and invalid delta handling", () => {
 
     const payload = [{ context: "vessels.self", updates: [] }];
     const pkt = await makeEncryptedPacket(payload, builder);
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.9", port: 8300 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.9", port: 8300 });
 
     // Empty updates array means handleMessage should not be called
     expect(app.handleMessage).not.toHaveBeenCalled();
@@ -368,7 +355,7 @@ describe("Null and invalid delta handling", () => {
       }
     ];
     const pkt = await makeEncryptedPacket(payload, builder);
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.9", port: 8301 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.9", port: 8301 });
 
     expect(app.handleMessage).not.toHaveBeenCalled();
     expect(app.debug).toHaveBeenCalledWith(
@@ -395,7 +382,7 @@ describe("Null and invalid delta handling", () => {
       }
     ];
     const pkt = await makeEncryptedPacket(payload, builder);
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.9", port: 8302 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.9", port: 8302 });
 
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
     expect(app.handleMessage.mock.calls[0][1].updates[0].values).toEqual([
@@ -417,7 +404,7 @@ describe("Null and invalid delta handling", () => {
       messagepack: false,
       pathDictionary: false
     });
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.10", port: 8400 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.10", port: 8400 });
 
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("non-object payload"));
   });
@@ -431,7 +418,7 @@ describe("HEARTBEAT and HELLO packet handling", () => {
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
 
     const hbPacket = builder.buildHeartbeatPacket();
-    await pipeline.receivePacket(hbPacket, SECRET_KEY, { address: "10.0.0.11", port: 8500 });
+    await receiveFrom(pipeline, builder, hbPacket, { address: "10.0.0.11", port: 8500 });
 
     expect(app.debug).toHaveBeenCalledWith("v2 heartbeat received");
     expect(app.error).not.toHaveBeenCalled();
@@ -451,13 +438,7 @@ describe("HEARTBEAT and HELLO packet handling", () => {
     expect(app.error).not.toHaveBeenCalled();
   });
 
-  test("client telemetry is admitted only after a HELLO has identified the session", async () => {
-    // Regression for v2.8.0: the security hardening in commit 47224ee added a
-    // `peerIdentified` gate to _ingestRemoteTelemetry. Without a preceding
-    // HELLO that populates session.clientId, all telemetry deltas are silently
-    // dropped and remoteNetworkQuality.lastUpdate stays at 0 — leaving the
-    // server's Network Quality dashboard stuck at 0/0/0. This test locks in
-    // the gate's behavior on both sides: dropped without HELLO, admitted with.
+  test("client telemetry reaches remoteNetworkQuality once the client has said HELLO", async () => {
     const { pipeline, metricsApi } = makeServer();
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
     const rinfo = { address: "10.0.0.30", port: 9100 };
@@ -480,25 +461,12 @@ describe("HEARTBEAT and HELLO packet handling", () => {
     ];
     const telemetryPacket = await makeEncryptedPacket(telemetryDelta, builder);
 
-    // Before HELLO: telemetry must NOT update remoteNetworkQuality.
+    // Before, the server does not know whose telemetry it is.
     await pipeline.receivePacket(telemetryPacket, SECRET_KEY, rinfo);
     expect(metricsApi.metrics.remoteNetworkQuality.lastUpdate).toBe(0);
 
-    // HELLO identifies the session.
-    const helloPacket = builder.buildHelloPacket({
-      clientId: "test-client",
-      instanceId: "edge-link-1"
-    });
-    await pipeline.receivePacket(helloPacket, SECRET_KEY, rinfo);
-
-    // After HELLO: telemetry values must reach remoteNetworkQuality.
-    const builder2 = new PacketBuilder({
-      protocolVersion: 3,
-      secretKey: SECRET_KEY,
-      initialSequence: 100
-    });
-    const telemetryPacket2 = await makeEncryptedPacket(telemetryDelta, builder2);
-    await pipeline.receivePacket(telemetryPacket2, SECRET_KEY, rinfo);
+    // The client sends it again after its HELLO.
+    await receiveFrom(pipeline, builder, telemetryPacket, rinfo);
     expect(metricsApi.metrics.remoteNetworkQuality.lastUpdate).toBeGreaterThan(0);
     expect(metricsApi.metrics.remoteNetworkQuality.rtt).toBe(42);
     expect(metricsApi.metrics.remoteNetworkQuality.jitter).toBe(3);
@@ -552,13 +520,8 @@ describe("HEARTBEAT and HELLO packet handling", () => {
         ]
       }
     ];
-    const builder2 = new PacketBuilder({
-      protocolVersion: 3,
-      secretKey: SECRET_KEY,
-      initialSequence: 200
-    });
     await pipeline.receivePacket(
-      await makeEncryptedPacket(telemetryDelta, builder2),
+      await makeEncryptedPacket(telemetryDelta, builder),
       SECRET_KEY,
       rinfo
     );
@@ -616,21 +579,13 @@ describe("Error categorization in receivePacket", () => {
   test("authentication/tamper errors are categorized as encryption errors", async () => {
     const { pipeline, app } = makeServer();
 
+    // With a wrong key, the tag of the HELLO does not match.
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
-    const delta = { context: "vessels.self", updates: [{ values: [] }] };
-    const json = JSON.stringify([delta]);
-    const compressed = await brotliCompressAsync(Buffer.from(json));
-    const encrypted = encryptBinary(compressed, SECRET_KEY);
-    const pkt = builder.buildDataPacket(encrypted, {
-      compressed: true,
-      encrypted: true,
-      messagepack: false,
-      pathDictionary: false
-    });
-
-    // Use wrong key to trigger auth error
     const wrongKey = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
-    await pipeline.receivePacket(pkt, wrongKey, { address: "10.0.0.15", port: 8900 });
+    await pipeline.receivePacket(builder.buildHelloPacket(), wrongKey, {
+      address: "10.0.0.15",
+      port: 8900
+    });
 
     expect(app.error).toHaveBeenCalledWith(expect.stringMatching(/auth|tampered|wrong key/i));
   });
@@ -641,7 +596,7 @@ describe("Error categorization in receivePacket", () => {
     // Build an ACK packet (not DATA) - server logs "unhandled packet type" for ACK
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
     const ackPacket = builder.buildACKPacket(0);
-    await pipeline.receivePacket(ackPacket, SECRET_KEY, { address: "10.0.0.16", port: 9000 });
+    await receiveFrom(pipeline, builder, ackPacket, { address: "10.0.0.16", port: 9000 });
 
     // ACK type is not DATA, HEARTBEAT, or HELLO, so "unhandled" is logged
     expect(app.debug).toHaveBeenCalledWith(expect.stringContaining("unhandled packet type"));
@@ -663,7 +618,7 @@ describe("Periodic ACK sending", () => {
       [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: 1 }] }] }],
       builder
     );
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.20", port: 9100 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.20", port: 9100 });
 
     // Start ACK timer
     pipeline.startACKTimer();
@@ -712,7 +667,7 @@ describe("Periodic ACK sending", () => {
       [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: 1 }] }] }],
       builder
     );
-    await pipeline.receivePacket(pkt, SECRET_KEY, { address: "10.0.0.21", port: 9200 });
+    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.21", port: 9200 });
 
     pipeline.startACKTimer();
 

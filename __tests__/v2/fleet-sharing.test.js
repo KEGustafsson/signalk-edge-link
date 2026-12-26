@@ -395,14 +395,9 @@ describe("fleet sharing end-to-end", () => {
       });
     }
     await wait(250);
-    const parser = new PacketParser({ secretKey });
-    const fleetPackets = hub.toClients.filter((x) => {
-      try {
-        return x.port === a.port && parser.parseHeader(x.pkt).type === PacketType.FLEET_DATA;
-      } catch {
-        return false;
-      }
-    });
+    const fleetPackets = hub.toClients.filter(
+      (x) => x.port === a.port && x.pkt[3] === PacketType.FLEET_DATA
+    );
     expect(fleetPackets.length).toBeGreaterThan(0);
     const tampered = Buffer.from(fleetPackets[0].pkt);
     tampered[25] ^= 0xff;
@@ -451,38 +446,21 @@ describe("fleet sharing end-to-end", () => {
     expect(delivered).toBeLessThan(200);
   });
 
-  /** The hub gets the HELLO of a client that restarted, stamped with this time. */
-  async function restartFirstClient(stamp, epoch, hubClock = Date.now) {
-    const { PacketBuilder } = require("../../lib/packet");
-    const { encodeFleetIdentity, newFleetNonce } = require("../../src/codec/fleet-identity");
-    const clock = jest.spyOn(Date, "now").mockReturnValue(stamp);
-    try {
-      const hello = new PacketBuilder({ secretKey }).buildHelloPacket({
-        clientId: "x",
-        epoch,
-        capabilities: ["fleet-v1"],
-        fleet: encodeFleetIdentity({ self: clients[0].self, nonce: newFleetNonce() }, secretKey)
-      });
-      clock.mockImplementation(hubClock);
-      const { port } = clients[0];
-      await hub.server.receivePacket(hello, secretKey, { address: "10.0.0.1", port });
-    } finally {
-      clock.mockRestore();
-    }
-  }
-
-  test("join snapshots stay rate-limited across repeated client restarts", async () => {
+  test("a client that restarts gets the snapshot at once, also with its clock set back", async () => {
     await connectAll();
     const before = hub.metricsApi.metrics.fleet.snapshotsSent;
-    const replayedBefore = hub.metricsApi.metrics.fleet.replayedHellos;
-    const start = Date.now();
-    for (let epoch = 10; epoch < 15; epoch++) {
-      // Each restarted process stamps its HELLO later than the last one, so
-      // every restart is accepted rather than ignored as a replay (§15.7).
-      await restartFirstClient(start + epoch, start + epoch * 1000);
-    }
-    expect(hub.metricsApi.metrics.fleet.replayedHellos).toBe(replayedBefore);
-    expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before);
+    const { PacketBuilder } = require("../../lib/packet");
+    const { encodeFleetIdentity, newFleetNonce } = require("../../src/codec/fleet-identity");
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3_600_000);
+    const hello = new PacketBuilder({ secretKey, connectionEpoch: 50001 }).buildHelloPacket({
+      clientId: "x",
+      capabilities: ["fleet-v1"],
+      fleet: encodeFleetIdentity({ self: clients[0].self, nonce: newFleetNonce() }, secretKey)
+    });
+    clock.mockRestore();
+    await hub.server.receivePacket(hello, secretKey, { address: "10.0.0.1", port: 40001 });
+    expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before + 1);
+    expect(hub.metricsApi.metrics.fleet.members).toBe(3);
   });
 
   function metaReceived(c, context) {
@@ -531,22 +509,13 @@ describe("fleet sharing end-to-end", () => {
     expect(metaReceived(clients[1], b.self)).toEqual([]);
   });
 
+  /** The stream that the hub has told a client. */
   function streamOf(c) {
-    const parser = new PacketParser({ secretKey });
-    for (const call of hub.state.socketUdp.send.mock.calls) {
-      if (call[1] !== c.port) {
-        continue;
-      }
-      try {
-        const parsed = parser.parseHeader(Buffer.from(call[0]));
-        if (parsed.type === PacketType.HELLO_ACK) {
-          return JSON.parse(parsed.payload.toString()).fleet.stream;
-        }
-      } catch {
-        /* not a HELLO_ACK */
-      }
-    }
-    return null;
+    const [packet] = hub.state.socketUdp.send.mock.calls.find(
+      ([pkt, port]) => port === c.port && pkt[3] === PacketType.HELLO_ACK
+    );
+    const { payload } = new PacketParser({ secretKey }).parseHeader(packet, { epoch: c.port });
+    return JSON.parse(payload.toString()).fleet.stream;
   }
 
   test("a replayed FLEET_DATA is counted as a duplicate and not applied again", async () => {
@@ -558,14 +527,9 @@ describe("fleet sharing end-to-end", () => {
       await hub.server.receivePacket(pkt, secretKey, { address: "10.0.0.1", port: b.port });
     }
     await wait(250);
-    const parser = new PacketParser({ secretKey });
-    const toA = hub.toClients.filter((x) => {
-      try {
-        return x.port === a.port && parser.parseHeader(x.pkt).type === PacketType.FLEET_DATA;
-      } catch {
-        return false;
-      }
-    });
+    const toA = hub.toClients.filter(
+      (x) => x.port === a.port && x.pkt[3] === PacketType.FLEET_DATA
+    );
     expect(toA.length).toBeGreaterThan(0);
     await pump(hub, clients);
     const applied = a.bus.received.length;
@@ -582,7 +546,7 @@ describe("fleet sharing end-to-end", () => {
     const a = clients[0];
     const { PacketBuilder } = require("../../lib/packet");
     const { encodeFleetPayload } = require("../../src/codec/fleet-payload");
-    const builder = new PacketBuilder({ secretKey });
+    const builder = new PacketBuilder({ secretKey, connectionEpoch: a.port });
     const stream = streamOf(a);
     const packets = [];
     // Sequences well ahead of anything the hub sent, so none is a duplicate.
@@ -637,23 +601,21 @@ describe("fleet sharing end-to-end", () => {
     lonely.client.stopMetricsPublishing();
   });
 
+  /** The HELLOs that a client has sent. */
+  const hellosOf = (c) =>
+    c.state.socketUdp.send.mock.calls
+      .map(([pkt]) => Buffer.from(pkt))
+      .filter((pkt) => pkt[3] === PacketType.HELLO);
+
   test("a replayed HELLO from another address cannot take over a vessel", async () => {
     await connectAll();
     const a = clients[0];
-    const parser = new PacketParser({ secretKey });
-    const hello = a.state.socketUdp.send.mock.calls
-      .map((call) => Buffer.from(call[0]))
-      .find((pkt) => {
-        try {
-          return parser.parseHeader(pkt).type === PacketType.HELLO;
-        } catch {
-          return false;
-        }
-      });
+    const [hello] = hellosOf(a);
     expect(hello).toBeDefined();
     await hub.server.receivePacket(hello, secretKey, { address: "10.6.6.6", port: 50666 });
-    const fleet = hub.metricsApi.metrics.fleet;
-    expect(fleet.replayedHellos).toBe(1);
+    const { metrics } = hub.metricsApi;
+    const { fleet } = metrics;
+    expect(metrics.replayedPackets).toBe(1);
     expect(fleet.identityConflicts).toBe(0);
     // A still owns its vessel: its own uplink is accepted.
     hub.bus.received.length = 0;
@@ -663,8 +625,7 @@ describe("fleet sharing end-to-end", () => {
     expect(fleet.originDrops).toBe(0);
     // The same HELLO from A's own address: ignored, and A keeps its vessel.
     await hub.server.receivePacket(hello, secretKey, { address: "10.0.0.1", port: a.port });
-    expect(fleet.replayedHellos).toBe(2);
-    expect(hub.metricsApi.metrics.replayedPackets).toBe(2);
+    expect(metrics.replayedPackets).toBe(2);
     expect(fleet.members).toBe(3);
     hub.bus.received.length = 0;
     await a.client.sendDelta([sog(a.self, 9.9)], secretKey, HUB_ADDR, HUB_PORT);
@@ -676,34 +637,22 @@ describe("fleet sharing end-to-end", () => {
   test("an old HELLO replayed after many newer ones cannot take over a vessel", async () => {
     await connectAll();
     const a = clients[0];
-    const parser = new PacketParser({ secretKey });
-    const hellos = () =>
-      a.state.socketUdp.send.mock.calls
-        .map((call) => Buffer.from(call[0]))
-        .filter((pkt) => {
-          try {
-            return parser.parseHeader(pkt).type === PacketType.HELLO;
-          } catch {
-            return false;
-          }
-        });
-    const captured = hellos()[0];
+    const captured = hellosOf(a)[0];
     await wait(2);
     // Many newer HELLOs from the owner must not let the oldest one back in.
     for (let i = 0; i < 40; i++) {
       await a.client.sendHello(HUB_ADDR, HUB_PORT);
     }
     await pump(hub, clients);
-    const fleet = hub.metricsApi.metrics.fleet;
-    const before = fleet.replayedHellos;
+    const { metrics } = hub.metricsApi;
     await hub.server.receivePacket(captured, secretKey, { address: "10.6.6.6", port: 50666 });
     // The newest HELLO, copied exactly, is refused too.
-    await hub.server.receivePacket(hellos().at(-1), secretKey, {
+    await hub.server.receivePacket(hellosOf(a).at(-1), secretKey, {
       address: "10.6.6.7",
       port: 50667
     });
-    expect(fleet.replayedHellos).toBe(before + 2);
-    expect(fleet.identityConflicts).toBe(0);
+    expect(metrics.replayedPackets).toBe(2);
+    expect(metrics.fleet.identityConflicts).toBe(0);
     hub.bus.received.length = 0;
     await a.client.sendDelta([sog(a.self, 9.9)], secretKey, HUB_ADDR, HUB_PORT);
     await pump(hub, clients);
@@ -727,21 +676,14 @@ describe("fleet sharing end-to-end", () => {
       {}
     );
     await hub.server.receivePacket(hello, secretKey, { address: "10.6.6.8", port: 50668 });
-    expect(hub.metricsApi.metrics.fleet.replayedHellos).toBe(1);
-    expect(hub.metricsApi.metrics.fleet.identityConflicts).toBe(0);
+    expect(hub.metricsApi.metrics.epochAuthMismatches).toBe(1);
+    expect(hub.metricsApi.metrics.fleet).toMatchObject({ identityConflicts: 0, members: 3 });
   });
 
   test("an earlier HELLO from the same millisecond cannot take over a vessel", async () => {
     await connectAll();
     const a = clients[0];
     const parser = new PacketParser({ secretKey });
-    const isHello = (pkt) => {
-      try {
-        return parser.parseHeader(pkt).type === PacketType.HELLO;
-      } catch {
-        return false;
-      }
-    };
     a.state.socketUdp.send.mockClear();
     const nowSpy = jest.spyOn(Date, "now").mockReturnValue(Date.now() + 5);
     try {
@@ -750,14 +692,13 @@ describe("fleet sharing end-to-end", () => {
     } finally {
       nowSpy.mockRestore();
     }
-    const sent = a.state.socketUdp.send.mock.calls.map((c) => Buffer.from(c[0])).filter(isHello);
+    const sent = hellosOf(a);
     expect(sent).toHaveLength(2);
     const stamp = (pkt) => JSON.parse(parser.parseHeader(pkt).payload.toString()).timestamp;
     expect(stamp(sent[1])).toBeGreaterThan(stamp(sent[0]));
     await pump(hub, clients);
-    const before = hub.metricsApi.metrics.fleet.replayedHellos;
     await hub.server.receivePacket(sent[0], secretKey, { address: "10.6.6.9", port: 50669 });
-    expect(hub.metricsApi.metrics.fleet.replayedHellos).toBe(before + 1);
+    expect(hub.metricsApi.metrics.replayedPackets).toBe(1);
     expect(hub.metricsApi.metrics.fleet.identityConflicts).toBe(0);
   });
 
@@ -943,36 +884,6 @@ describe("fleet sharing end-to-end", () => {
     for (const v of values) {
       expect(got.get(v.path)).toBe(v.value);
     }
-  });
-
-  test("a join snapshot held back by the rate limit is sent once the limit passes", async () => {
-    await connectAll();
-    const before = hub.metricsApi.metrics.fleet.snapshotsSent;
-    // A client restart (higher epoch) inside the limit: new stream, no snapshot yet.
-    // The restarted process stamps its HELLO later than the old one did; on a
-    // fast runtime a fresh builder could otherwise land in the same
-    // millisecond and be ignored as a replay (§15.7).
-    const replayedBefore = hub.metricsApi.metrics.fleet.replayedHellos;
-    const builtAt = Date.now() + 1000;
-    await restartFirstClient(builtAt, builtAt + 60000);
-    expect(hub.metricsApi.metrics.fleet.replayedHellos).toBe(replayedBefore);
-    expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before);
-    const realNow = Date.now.bind(Date);
-    const nowSpy = jest.spyOn(Date, "now").mockImplementation(() => realNow() + 11000);
-    try {
-      await wait(300);
-    } finally {
-      nowSpy.mockRestore();
-    }
-    expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before + 1);
-  });
-
-  test("a client that restarts after the clock was set back gets its snapshot", async () => {
-    await connectAll();
-    const before = hub.metricsApi.metrics.fleet.snapshotsSent;
-    const now = Date.now();
-    await restartFirstClient(now + 1000, now + 60000, () => now - 3_600_000);
-    expect(hub.metricsApi.metrics.fleet.snapshotsSent).toBe(before + 1);
   });
 
   test("a delta the local server refuses does not drop the rest of the packet", async () => {
@@ -1183,7 +1094,6 @@ describe("fleet session state", () => {
     const { retransmit } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
     const sent = [];
     const ctx = {
-      runs: new Map(),
       fleet: { config: { maxBytesPerSec: 256 } },
       metrics: { bandwidth: { bytesOut: 0, packetsOut: 0 } },
       state: {
@@ -1199,7 +1109,7 @@ describe("fleet session state", () => {
       self: urn("230000001"),
       nonce: "0123456789abcdef"
     });
-    const session = { key: "10.0.0.1:1", address: "10.0.0.1", port: 1, fleet: fleetSession };
+    const session = { run: { address: "10.0.0.1", port: 1 }, fleet: fleetSession };
     for (let seq = 0; seq < 10; seq++) {
       fleetSession.retransmitQueue.add(seq, Buffer.alloc(1000));
     }

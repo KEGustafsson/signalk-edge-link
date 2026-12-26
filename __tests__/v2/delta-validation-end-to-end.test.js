@@ -8,6 +8,7 @@
 
 const { createPipelineV2Client } = require("../../lib/pipeline-v2-client");
 const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
+const { greet } = require("../helpers/greet");
 const { sanitizeDeltaForSignalK } = require("../../lib/delta-sanitizer");
 const { dispatchReceivedDeltas } = require("../../src/transport/pipeline/v1-helpers");
 
@@ -91,6 +92,7 @@ function makeWiredPair(options = {}) {
     },
     makeMetricsApi()
   );
+  void greet(server, client.getPacketBuilder(), rinfo);
   return { wire, client, server, serverApp };
 }
 

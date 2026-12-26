@@ -40,8 +40,8 @@ describe("fleet packet types", () => {
   });
 
   test("FLEET_DATA uses its own sequence and leaves the DATA sequence alone", () => {
-    const builder = new PacketBuilder({ secretKey: KEY, authenticatedHeaders: false });
-    const parser = new PacketParser({ secretKey: KEY, authenticatedHeaders: false });
+    const builder = new PacketBuilder({ secretKey: KEY });
+    const parser = new PacketParser({ secretKey: KEY });
     const before = builder.getCurrentSequence();
     const packet = builder.buildFleetDataPacket(0xdeadbeef, 7, Buffer.from("ciphertext!"), {
       messagepack: true
@@ -58,9 +58,9 @@ describe("fleet packet types", () => {
     expect(encrypted.toString()).toBe("ciphertext!");
   });
 
-  test("FLEET_DATA is HMAC-tagged even with authenticatedHeaders off", () => {
-    const builder = new PacketBuilder({ secretKey: KEY, authenticatedHeaders: false });
-    const parser = new PacketParser({ secretKey: KEY, authenticatedHeaders: false });
+  test("a changed FLEET_DATA is refused by its tag", () => {
+    const builder = new PacketBuilder({ secretKey: KEY });
+    const parser = new PacketParser({ secretKey: KEY });
     const packet = builder.buildFleetDataPacket(1, 0, Buffer.from("abcdef"));
     // Flip one ciphertext byte: the HMAC must catch it before AES-GCM runs.
     packet[15 + 4] ^= 0xff;
@@ -82,26 +82,14 @@ describe("fleet packet types", () => {
     expect(() => parser.parseFleetNakPayload(Buffer.alloc(6))).toThrow();
   });
 
-  test("epoch-bound fleet packets verify only against the bound epoch", () => {
-    const builder = new PacketBuilder({
-      secretKey: KEY,
-      epochBoundAuth: true,
-      connectionEpoch: 77
-    });
-    const parser = new PacketParser({ secretKey: KEY, epochBoundAuth: true });
-    const packet = builder.buildFleetDataPacket(5, 1, Buffer.from("xyz"));
-    expect(parser.parseHeader(packet, { epoch: 77 }).sequence).toBe(1);
-    expect(() => parser.parseHeader(packet, { epoch: 78 })).toThrow();
-  });
-
-  test("HELLO without a fleet field is byte-identical in its JSON keys", () => {
+  test("HELLO has a fleet field only if the client asks for fleet data", () => {
     const builder = new PacketBuilder({ secretKey: KEY });
     const parser = new PacketParser({ secretKey: KEY });
     const plain = JSON.parse(
       parser.parseHeader(builder.buildHelloPacket({ clientId: "c" })).payload.toString()
     );
     expect(Object.keys(plain).sort()).toEqual(
-      ["capabilities", "clientId", "protocolVersion", "timestamp"].sort()
+      ["capabilities", "clientId", "epoch", "oldest", "protocolVersion", "timestamp"].sort()
     );
     const withFleet = JSON.parse(
       parser
@@ -255,7 +243,7 @@ describe("fleet wire layout matches protocol-v3-spec §15", () => {
   const TAG = 16;
 
   test("FLEET_DATA: header, stream id, ciphertext, HMAC tag", () => {
-    const builder = new PacketBuilder({ secretKey: KEY, authenticatedHeaders: false });
+    const builder = new PacketBuilder({ secretKey: KEY });
     const ciphertext = Buffer.from("0123456789abcdef0123456789abcdef", "hex");
     const packet = builder.buildFleetDataPacket(0x01020304, 0x0a0b0c0d, ciphertext, {
       messagepack: true,
@@ -264,8 +252,8 @@ describe("fleet wire layout matches protocol-v3-spec §15", () => {
     expect(packet.subarray(0, 2).toString("ascii")).toBe("SK");
     expect(packet[2]).toBe(0x03);
     expect(packet[3]).toBe(0x0a);
-    // COMPRESSED | ENCRYPTED | MESSAGEPACK | PATH_DICTIONARY, no header-auth flag
-    expect(packet[4]).toBe(0x0f);
+    // COMPRESSED | ENCRYPTED | MESSAGEPACK | PATH_DICTIONARY | EPOCH_BOUND_AUTH
+    expect(packet[4]).toBe(0x2f);
     expect(packet.readUInt32BE(5)).toBe(0x0a0b0c0d);
     expect(packet.readUInt32BE(9)).toBe(4 + ciphertext.length + TAG);
     expect(packet.readUInt32BE(HEADER)).toBe(0x01020304);
@@ -305,20 +293,19 @@ describe("fleet wire layout matches protocol-v3-spec §15", () => {
 describe("fleet test vectors (protocol-v3-spec §15.11)", () => {
   // Computed independently of PacketBuilder; also listed in the spec.
   const VECTOR_KEY = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+  const EPOCH = 3565158400123456;
   const VECTORS = {
-    FLEET_ACK: "534b030b00000000000000001878fd0102030400000010867130d10c17e6d48759ea94d6ec7fe8",
+    FLEET_ACK: "534b030b200000000000000018df0101020304000000105344639aaa6904e2830679404a8cbb91",
     FLEET_NAK:
-      "534b030c00000000000000001c2483010203040000000500000007435cf5158835af1e54650d31c06ee280",
+      "534b030c20000000000000001c837f0102030400000005000000073aced704c1b7b4a696fbf94a043d46ec",
     HELLO_ACK:
-      "534b030900000000000000007c8a557b2276223a312c226163636570746564223a5b22666c6565742d7631225d2c226e6f6e6365223a2230303131323233333434353536363737222c22666c656574223a7b2273747265616d223a31363930393036302c226d61784279746573506572536563223a343039367d7d4c1b5de5f08854fbd3ac02066dafe40e",
+      "534b030920000000000000007c2da97b2276223a312c226163636570746564223a5b22666c6565742d7631225d2c226e6f6e6365223a2230303131323233333434353536363737222c22666c656574223a7b2273747265616d223a31363930393036302c226d61784279746573506572536563223a343039367d7d93c4c0313a4269c3d0b606b104a3742f",
     FLEET_DATA:
-      "534b030a030000000700000024aaf701020304aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaafe8c56f292f29fe0098624eab0c6a5a8",
-    FLEET_ACK_EPOCH:
-      "534b030b200000000000000018df0101020304000000101854b54731d487a6b6afee248e9574dc"
+      "534b030a2300000007000000240d0b01020304aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa21965e8d160bb70005e637c6b6117062"
   };
 
   test("builders produce the specified bytes", () => {
-    const builder = new PacketBuilder({ secretKey: VECTOR_KEY });
+    const builder = new PacketBuilder({ secretKey: VECTOR_KEY, connectionEpoch: EPOCH });
     expect(builder.buildFleetAckPacket(0x01020304, 16).toString("hex")).toBe(VECTORS.FLEET_ACK);
     expect(builder.buildFleetNakPacket(0x01020304, [5, 7]).toString("hex")).toBe(VECTORS.FLEET_NAK);
     expect(
@@ -334,19 +321,12 @@ describe("fleet test vectors (protocol-v3-spec §15.11)", () => {
     expect(
       builder.buildFleetDataPacket(0x01020304, 7, Buffer.alloc(16, 0xaa)).toString("hex")
     ).toBe(VECTORS.FLEET_DATA);
-    const bound = new PacketBuilder({
-      secretKey: VECTOR_KEY,
-      epochBoundAuth: true,
-      connectionEpoch: 1700000000000
-    });
-    expect(bound.buildFleetAckPacket(0x01020304, 16).toString("hex")).toBe(VECTORS.FLEET_ACK_EPOCH);
   });
 
   test("the parser accepts every vector", () => {
-    const parser = new PacketParser({ secretKey: VECTOR_KEY, authenticatedHeaders: false });
-    for (const [name, hex] of Object.entries(VECTORS)) {
-      const options = name === "FLEET_ACK_EPOCH" ? { epoch: 1700000000000 } : {};
-      expect(() => parser.parseHeader(Buffer.from(hex, "hex"), options)).not.toThrow();
+    const parser = new PacketParser({ secretKey: VECTOR_KEY });
+    for (const hex of Object.values(VECTORS)) {
+      expect(() => parser.parseHeader(Buffer.from(hex, "hex"), { epoch: EPOCH })).not.toThrow();
     }
   });
 });

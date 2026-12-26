@@ -3,8 +3,8 @@
 /**
  * Signal K Edge Link - Reliable Server Pipeline: DATA packet handling
  *
- * Decrypt → sequence-track → decompress → decode → dispatch for DATA (0x01)
- * packets, including per-session rate limiting, duplicate-ACK reflection, and
+ * Replay window → rate limit → decrypt → sequence-track → decompress → decode →
+ * dispatch for DATA (0x01) packets, including duplicate-ACK reflection and
  * packet-loss window accounting.
  *
  * @module transport/pipeline/reliable-server/data-handler
@@ -23,14 +23,12 @@ import { isCompactDeltaArray, decodeCompactDeltaArray } from "../../../codec/com
 import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../../codec/source-dispatch";
 import { ParsedPacket } from "../../../codec/packet-codec";
 import {
+  isRateLimited,
   recordDataReceipt,
-  requestStatusIfDue,
   sendAck,
   sendFullStatusRequest,
-  sessionOf,
-  udpPacketRateLimited
+  sessionOf
 } from "./sessions";
-import { admitData } from "./data-gate";
 import { ingestRemoteTelemetry } from "./telemetry";
 import { fleetOriginRejected } from "./fleet";
 import {
@@ -40,7 +38,7 @@ import {
   type DeltaReceiveHooks
 } from "./source-refs";
 import { noteUplink } from "./fleet-relay";
-import type { ClientRun, ClientSession, Place, ServerContext } from "./context";
+import type { ServerContext, ClientRun, ClientSession } from "./context";
 import type { Delta } from "../../../foundation/types";
 
 import { MAX_PARSE_PAYLOAD_SIZE, MAX_DELTAS_PER_PACKET } from "../../../foundation/constants";
@@ -66,10 +64,7 @@ function updateLossWindow(
     ctx.app.debug(`v2 sequence resync at seq=${dataSeq} for ${session.key}`);
   } else {
     session.lossReceivedCount++;
-    const highest = session.lossHighestSeq ?? 0;
-    if (isAhead(dataSeq, highest)) {
-      // Some of those between can have arrived before: the window has gone back.
-      session.lossReceivedCount += session.sequenceTracker.arrivedBetween(highest, dataSeq);
+    if (isAhead(dataSeq, session.lossHighestSeq ?? 0)) {
       session.lossHighestSeq = dataSeq;
     }
   }
@@ -92,13 +87,10 @@ function decodeDeltas(ctx: ServerContext, jsonContent: unknown): Delta[] {
 /** Expand same-as-last sentinels using the per-session cache. */
 function expandDedupSentinels(
   delta: Delta,
-  session: ClientSession | null,
+  session: ClientSession,
   dataSeq: number,
   onMissingBaseline: (() => void) | undefined
 ): Delta {
-  if (!session) {
-    return delta;
-  }
   if (!session.valueDedupState) {
     session.valueDedupState = createValueDedupState();
   }
@@ -146,11 +138,11 @@ function processDelta(
   ctx: ServerContext,
   rawDelta: Delta,
   index: number,
-  session: ClientSession | null,
+  session: ClientSession,
   decompressedLength: number,
   totalDeltas: number,
   dataSeq: number,
-  hooks: DeltaReceiveHooks = {}
+  hooks: DeltaReceiveHooks
 ): void {
   const { app, trackPathStats, metrics } = ctx;
   let deltaMessage: Delta | null | undefined = rawDelta;
@@ -206,44 +198,44 @@ function processDelta(
 }
 
 /**
- * The bookkeeping for a DATA packet that the gate has admitted: sequence, counters,
- * full-status trigger and loss window.
+ * Refuse DATA that has arrived before, or may have. Only what the session knows of is a mere
+ * duplicate: a retransmit that has crossed the ACK, or whose ACK got lost.
  */
-function trackDataSequence(
-  ctx: ServerContext,
-  session: ClientSession | null,
-  parsed: ParsedPacket,
-  secretKey: string
-): void {
-  const { app, state, metrics } = ctx;
+function refuseCopy(ctx: ServerContext, { key }: ClientRun, sequence: number): void {
+  const { app, metrics, ackInterval } = ctx;
+  const session = ctx.clientSessions.get(key);
+  const isDuplicate = !!session?.sequenceTracker.receivedSeqs.has(sequence);
+  app.debug(`v2 ${isDuplicate ? "duplicate" : "replay/too-old"} DATA rejected: seq=${sequence}`);
+  if (!session || !isDuplicate) {
+    metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
+    return;
+  }
+  metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
+  // At once, so that the client stops. But no more often than for new data: copies do not count
+  // for the rate limit, as somebody else could use that up with them.
+  if (Date.now() - session.lastAckSentAt >= ackInterval) {
+    void sendAck(ctx, session);
+  }
+}
 
-  const seqResult = session
-    ? session.sequenceTracker.processSequence(parsed.sequence)
-    : { duplicate: false, resynced: false, recovered: false };
-  if (session) {
-    recordDataReceipt(session, parsed.sequence, Date.now());
-    if (seqResult.resynced || seqResult.duplicate) {
-      // The sender's dedup cache is not aligned with a stream the tracker
-      // just re-baselined on, nor with what somebody else has sent: that is where
-      // another packet with this sequence came from. Expand nothing from the old cache.
-      session.valueDedupState = null;
-    }
-    if (seqResult.recovered) {
-      app.debug(`v2 seq ${parsed.sequence >>> 0} arrived after it was given up; delivering it`);
-    }
+/** The bookkeeping for new DATA: sequence, counters and loss window. */
+function trackDataSequence(ctx: ServerContext, session: ClientSession, sequence: number): void {
+  const { app, metrics } = ctx;
+  const { resynced, recovered } = session.sequenceTracker.processSequence(sequence);
+  recordDataReceipt(session, sequence, Date.now());
+  if (resynced) {
+    // The sender's dedup cache is not aligned with a stream the tracker
+    // just re-baselined on; expand nothing from the old cache.
+    session.valueDedupState = null;
+  }
+  if (recovered) {
+    app.debug(`v2 seq ${sequence} arrived after it was given up; delivering it`);
   }
 
   // Count valid DATA packets for accurate packet loss calculation
   metrics.dataPacketsReceived = (metrics.dataPacketsReceived ?? 0) + 1;
-  metrics.lastHeardAt = performance.now();
-  if (session) {
-    session.hasReceivedData = true;
-    session.heardAt = metrics.lastHeardAt;
-    // Now the client is there, and in a moment another one can be.
-    if (session.isAckKeptBack) void sendAck(ctx, session);
-    requestStatusIfDue(ctx, session, secretKey);
-    updateLossWindow(ctx, session, parsed.sequence >>> 0, seqResult.resynced);
-  }
+  session.hasReceivedData = true;
+  updateLossWindow(ctx, session, sequence, resynced);
 }
 
 /** Log and record a DATA payload refused for exceeding MAX_PARSE_PAYLOAD_SIZE. */
@@ -307,18 +299,14 @@ function parsePayloadContent(
  * value actually changes. A sentinel refused because a packet before it was
  * lost has the same effect. Request a full replay, independent of
  * `requestFullStatusOnRestart` and of the eager request that option sends, at
- * most once per DEDUP_RESYNC_REQUEST_INTERVAL_MS; a reset of the session's
- * baselines re-arms it at once. The client clears its dedup cache on every
- * request and rate-limits the replay itself to one per 10s.
+ * most once per DEDUP_RESYNC_REQUEST_INTERVAL_MS. The client clears its dedup
+ * cache on every request and rate-limits the replay itself to one per 10s.
  */
 function makeMissingBaselineHandler(
   ctx: ServerContext,
-  session: ClientSession | null,
+  session: ClientSession,
   secretKey: string
-): (() => void) | undefined {
-  if (!session) {
-    return undefined;
-  }
+): () => void {
   return () => {
     // Rate-limited rather than once per baseline: a sentinel refused because
     // an earlier packet was lost for good stays unusable until the sender
@@ -345,7 +333,7 @@ function makeMissingBaselineHandler(
 function decodeAndDispatchPayload(
   ctx: ServerContext,
   decompressed: Buffer,
-  session: ClientSession | null,
+  session: ClientSession,
   packet: Buffer,
   parsed: ParsedPacket,
   secretKey: string
@@ -391,17 +379,6 @@ function decodeAndDispatchPayload(
   app.debug(`v2 received: seq=${parsed.sequence}, ${deltaCount} deltas, ${packet.length} bytes`);
 }
 
-/** Get or create the session of a run that DATA came from; a new one starts its rate window. */
-function sessionForData(ctx: ServerContext, run: ClientRun): ClientSession {
-  const isNew = !ctx.clientSessions.has(run.key);
-  const session = sessionOf(ctx, run);
-  if (isNew) {
-    session.rateLimitCount = 1;
-    session.rateLimitWindowStart = Date.now();
-  }
-  return session;
-}
-
 /** Decompress, capped at the parse limit: anything larger is refused. Null then. */
 function decompressOrNull(decrypted: Buffer): Buffer | null {
   try {
@@ -415,42 +392,32 @@ function decompressOrNull(decrypted: Buffer): Buffer | null {
 }
 
 /**
- * Handle a DATA (0x01) packet. Caller has already validated version /
- * authenticatedHeaders. Nothing in here waits, so a HELLO that arrives after the
- * packet cannot change whose data it is.
+ * Handle a DATA (0x01) packet of a client. Nothing in here waits, so a HELLO that arrives after
+ * the packet cannot change anything about it.
  */
 export function handleDataPacket(
   ctx: ServerContext,
   packet: Buffer,
   parsed: ParsedPacket,
   secretKey: string,
-  rinfo?: Place,
-  verified?: ClientRun
+  run: ClientRun
 ): void {
   const { metrics, stretchAsciiKey } = ctx;
-
-  // DATA packet. AES-GCM payload decryption is the first hard authentication
-  // boundary, so rate-limit and decrypt BEFORE allocating a session.
-  if (udpPacketRateLimited(ctx, rinfo, "DATA")) {
+  const { sequence, payload } = parsed;
+  if (!run.data.wouldAccept(sequence)) {
+    refuseCopy(ctx, run, sequence);
     return;
   }
-
-  // Decrypt (authenticates the payload via AES-GCM; throws on bad tag)
-  const decrypted = decryptBinary(parsed.payload, secretKey, { stretchAsciiKey });
-
-  // Replay gate before any session is allocated: allocating first could evict
-  // another session at the per-address cap for a packet about to be refused.
-  const run = rinfo ? admitData(ctx, parsed, rinfo, verified) : null;
-  if (rinfo && !run) {
+  const session = sessionOf(ctx, run);
+  // Sent again, it can still be taken.
+  if (isRateLimited(ctx, session, "DATA")) {
     return;
   }
-
-  // Payload authenticated and fresh: only now allocate the session and touch
-  // sequence/NAK/loss state.
-  const session = run ? sessionForData(ctx, run) : null;
+  const decrypted = decryptBinary(payload, secretKey, { stretchAsciiKey });
 
   // A payload that cannot be read counts as arrived: sent again, it would be the same.
-  trackDataSequence(ctx, session, parsed, secretKey);
+  run.data.accept(sequence);
+  trackDataSequence(ctx, session, sequence);
 
   const decompressed = decompressOrNull(decrypted);
   if (decompressed === null) {

@@ -22,13 +22,12 @@ import {
 import { ensureFleetMetrics } from "../../fleet/common";
 import type { Delta, DeltaUpdate } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
-import { bindBuilderEpochForPeer, isReplaced } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
 import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
-  memberSessions,
+  memberSession,
   onFleetDelta,
   queueJoinSnapshots,
   refreshMemberCount,
@@ -160,7 +159,7 @@ function deferChunk(
  * MAX_SAFE_UDP_PAYLOAD is split in half and each half sent on its own, so a
  * large value travels alone instead of fragmenting its neighbours' packet.
  * Each packet goes out only when the byte budget covers it (budgetCovers).
- * False if the session left, another client has its address, or the budget ran out.
+ * False if the session left or the budget ran out.
  */
 async function sendChunk(
   ctx: ServerContext,
@@ -180,10 +179,7 @@ async function sendChunk(
   if (session.fleet !== fleetSession) {
     return false;
   }
-  // Bind and build synchronously so no other destination's epoch can
-  // interleave (see bindBuilderEpochForPeer).
-  bindBuilderEpochForPeer(ctx, session.key);
-  const packet = ctx.packetBuilder.buildFleetDataPacket(
+  const packet = session.run.packetBuilder.buildFleetDataPacket(
     fleetSession.stream,
     fleetSession.nextSeq,
     encrypted,
@@ -212,8 +208,7 @@ async function sendChunk(
       `[fleet] ${values[0].context} ${values[0].path} needs ${packet.length} bytes; sent alone`
     );
   }
-  // While these were encoded, another client can have got the address.
-  if (isReplaced(ctx, session) || (!fleetSession.confirmed && unconfirmedHeld(fleetSession))) {
+  if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
     // Until the client proves it receives here: one FLEET_DATA in flight,
     // and a new one at most once per keepalive interval, so a lost first
     // packet cannot stall the stream and a spoofed address gets a trickle.
@@ -339,9 +334,7 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
       }
       await flushSession(ctx, session);
       const fleetSession = session.fleet;
-      const isDue = fleetSession && now - fleetSession.lastSentAt >= FLEET_KEEPALIVE_MS;
-      // Another client can have got the address while something was sent.
-      if (isDue && !isReplaced(ctx, session)) {
+      if (fleetSession && now - fleetSession.lastSentAt >= FLEET_KEEPALIVE_MS) {
         await sendHelloAck(ctx, session, true, fleetSession.nonce);
         ensureFleetMetrics(ctx.metrics).keepalivesSent++;
       }
@@ -350,6 +343,9 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
         `[fleet] tick for ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
       );
     }
+  }
+  for (const context of [...ctx.fleet.members.keys()]) {
+    memberSession(ctx, context);
   }
   refreshMemberCount(ctx);
   const factors = acceptedSessions(ctx).map((s) => s.fleet!.rateFactor);
@@ -369,7 +365,7 @@ export function startFleet(ctx: ServerContext): void {
   fleet.snapshotCache = null;
   // Sessions that kept their stream across a stop (socket recovery) missed
   // every live delta while unsubscribed; resend current values.
-  for (const session of memberSessions(ctx)) {
+  for (const session of acceptedSessions(ctx)) {
     session.fleet!.snapshotDue = true;
   }
   const manager = ctx.app.subscriptionmanager;

@@ -4,6 +4,7 @@ const {
   PacketBuilder,
   PacketParser,
   PacketType,
+  UnboundPacketError,
   PacketFlags,
   HEADER_SIZE,
   PROTOCOL_VERSION,
@@ -13,9 +14,11 @@ const {
   getTypeName
 } = require("../../lib/packet");
 const { CONTROL_AUTH_TAG_LENGTH } = require("../../lib/crypto");
+const { DecryptError } = require("../../lib/foundation/result");
 const SECRET_KEY = "12345678901234567890123456789012";
 
 describe("PacketBuilder", () => {
+  const parser = new PacketParser({ secretKey: SECRET_KEY });
   let builder;
 
   beforeEach(() => {
@@ -34,10 +37,10 @@ describe("PacketBuilder", () => {
   });
 
   describe("buildDataPacket", () => {
-    test("builds packet with correct header size", () => {
+    test("builds packet with correct header and tag size", () => {
       const payload = Buffer.from("hello");
       const packet = builder.buildDataPacket(payload);
-      expect(packet.length).toBe(HEADER_SIZE + payload.length);
+      expect(packet.length).toBe(HEADER_SIZE + payload.length + CONTROL_AUTH_TAG_LENGTH);
     });
 
     test("sets magic bytes correctly", () => {
@@ -56,9 +59,9 @@ describe("PacketBuilder", () => {
       expect(packet[3]).toBe(PacketType.DATA);
     });
 
-    test("sets no flags when none specified", () => {
+    test("sets only the flags of its tag when none specified", () => {
       const packet = builder.buildDataPacket(Buffer.from("test"));
-      expect(packet[4]).toBe(0x00);
+      expect(packet[4]).toBe(PacketFlags.AUTHENTICATED_HEADER | PacketFlags.EPOCH_BOUND_AUTH);
     });
 
     test("sets compressed flag", () => {
@@ -88,7 +91,7 @@ describe("PacketBuilder", () => {
         messagepack: true,
         pathDictionary: true
       });
-      expect(packet[4]).toBe(0x0f); // all 4 lower bits set
+      expect(packet[4]).toBe(0x3f); // all 4 lower bits set, and those of the tag
     });
 
     test("writes sequence number correctly", () => {
@@ -99,7 +102,7 @@ describe("PacketBuilder", () => {
     test("writes payload length correctly", () => {
       const payload = Buffer.from("hello world");
       const packet = builder.buildDataPacket(payload);
-      expect(packet.readUInt32BE(9)).toBe(payload.length);
+      expect(packet.readUInt32BE(9)).toBe(payload.length + CONTROL_AUTH_TAG_LENGTH);
     });
 
     test("includes CRC16 in header", () => {
@@ -108,10 +111,10 @@ describe("PacketBuilder", () => {
       expect(crcVal).toBeGreaterThan(0);
     });
 
-    test("appends payload after header", () => {
+    test("puts the payload between header and tag", () => {
       const payload = Buffer.from("hello world");
       const packet = builder.buildDataPacket(payload);
-      expect(packet.subarray(HEADER_SIZE).toString()).toBe("hello world");
+      expect(packet.subarray(HEADER_SIZE, -CONTROL_AUTH_TAG_LENGTH).toString()).toBe("hello world");
     });
 
     test("increments sequence after each DATA packet", () => {
@@ -125,15 +128,15 @@ describe("PacketBuilder", () => {
 
     test("handles empty payload", () => {
       const packet = builder.buildDataPacket(Buffer.alloc(0));
-      expect(packet.length).toBe(HEADER_SIZE);
-      expect(packet.readUInt32BE(9)).toBe(0);
+      expect(packet.length).toBe(HEADER_SIZE + CONTROL_AUTH_TAG_LENGTH);
+      expect(parser.parseHeader(packet).payload).toHaveLength(0);
     });
 
     test("handles large payload", () => {
       const payload = Buffer.alloc(10000, 0xab);
       const packet = builder.buildDataPacket(payload);
-      expect(packet.length).toBe(HEADER_SIZE + 10000);
-      expect(packet.readUInt32BE(9)).toBe(10000);
+      expect(packet.length).toBe(HEADER_SIZE + 10000 + CONTROL_AUTH_TAG_LENGTH);
+      expect(parser.parseHeader(packet).payload).toEqual(payload);
     });
   });
 
@@ -145,7 +148,6 @@ describe("PacketBuilder", () => {
 
     test("encodes acked sequence in payload", () => {
       const packet = builder.buildACKPacket(42);
-      const parser = new PacketParser({ secretKey: SECRET_KEY });
       const parsed = parser.parseHeader(packet);
       expect(parser.parseACKPayload(parsed.payload)).toBe(42);
     });
@@ -164,7 +166,6 @@ describe("PacketBuilder", () => {
 
     test("encodes missing sequences in payload", () => {
       const packet = builder.buildNAKPacket([5, 10, 15]);
-      const parser = new PacketParser({ secretKey: SECRET_KEY });
       const parsed = parser.parseHeader(packet);
       expect(parser.parseNAKPayload(parsed.payload)).toEqual([5, 10, 15]);
     });
@@ -177,7 +178,6 @@ describe("PacketBuilder", () => {
 
     test("handles single missing sequence", () => {
       const packet = builder.buildNAKPacket([99]);
-      const parser = new PacketParser({ secretKey: SECRET_KEY });
       const parsed = parser.parseHeader(packet);
       expect(parser.parseNAKPayload(parsed.payload)).toEqual([99]);
     });
@@ -195,7 +195,6 @@ describe("PacketBuilder", () => {
       // payload (after the parser strips the tag) is still empty.
       expect(packet.length).toBe(HEADER_SIZE + CONTROL_AUTH_TAG_LENGTH);
       expect(packet.readUInt32BE(9)).toBe(CONTROL_AUTH_TAG_LENGTH);
-      const parser = new PacketParser({ secretKey: SECRET_KEY });
       expect(parser.parseHeader(packet).payload.length).toBe(0);
     });
   });
@@ -208,16 +207,74 @@ describe("PacketBuilder", () => {
 
     test("encodes hello info as JSON payload", () => {
       const packet = builder.buildHelloPacket({ clientId: "test-client" });
-      const parser = new PacketParser({ secretKey: SECRET_KEY });
       const parsed = parser.parseHeader(packet);
       const info = JSON.parse(parsed.payload.toString());
       expect(info.clientId).toBe("test-client");
       expect(info.protocolVersion).toBe(PROTOCOL_VERSION);
       expect(info.timestamp).toBeDefined();
     });
+
+    test("names the epoch that its other packets are bound to, and the oldest DATA", () => {
+      const b = new PacketBuilder({ secretKey: SECRET_KEY, connectionEpoch: 42 });
+      const infoOf = (packet) => JSON.parse(parser.parseHeader(packet).payload.toString());
+      expect(infoOf(b.buildHelloPacket())).toMatchObject({ epoch: 42, oldest: 0 });
+      b.setSequence(7);
+      expect(infoOf(b.buildHelloPacket())).toMatchObject({ epoch: 42, oldest: 7 });
+      expect(infoOf(b.buildHelloPacket({ oldest: 5 }))).toMatchObject({ epoch: 42, oldest: 5 });
+    });
   });
 
-  describe("protocol v3 authenticated control packets", () => {
+  describe("packets of a client", () => {
+    /** One of each type that is bound to the epoch of a client. */
+    const boundPackets = (epoch) => {
+      const b = new PacketBuilder({ secretKey: SECRET_KEY, connectionEpoch: epoch });
+      return [
+        ["DATA", b.buildDataPacket(Buffer.from("data"))],
+        ["METADATA", b.buildMetadataPacket(Buffer.from("data"))],
+        ["HEARTBEAT", b.buildHeartbeatPacket()],
+        ["ACK", b.buildACKPacket(1)],
+        ["NAK", b.buildNAKPacket([1])],
+        ["META_REQUEST", b.buildMetaRequestPacket()],
+        ["FULL_STATUS_REQUEST", b.buildFullStatusRequestPacket()],
+        ["HELLO_ACK", b.buildHelloAckPacket({ v: 1 })],
+        ["FLEET_DATA", b.buildFleetDataPacket(1, 1, Buffer.from("data"))],
+        ["FLEET_ACK", b.buildFleetAckPacket(1, 1)],
+        ["FLEET_NAK", b.buildFleetNakPacket(1, [1])]
+      ];
+    };
+
+    test("there is one of each type but HELLO", () => {
+      const types = boundPackets(1).map(([type]) => type);
+      expect(["HELLO", ...types].sort()).toEqual(Object.keys(PacketType).sort());
+    });
+
+    test.each(boundPackets(5))("%s authenticates only as one of its client", (_type, packet) => {
+      expect(packet[4] & PacketFlags.EPOCH_BOUND_AUTH).toBeTruthy();
+      expect(() => parser.parseHeader(packet, { epoch: 5 })).not.toThrow();
+      expect(() => parser.parseHeader(packet, { epoch: 6 })).toThrow(DecryptError);
+      expect(() => parser.parseHeader(packet)).toThrow(DecryptError);
+    });
+
+    test.each(boundPackets(5))("%s is of an old version without the flag", (_type, packet) => {
+      packet[4] &= ~PacketFlags.EPOCH_BOUND_AUTH;
+      packet.writeUInt16BE(crc16(packet.subarray(0, 13)), 13);
+      expect(() => parser.readHeader(packet)).toThrow(UnboundPacketError);
+    });
+
+    test("clients whose epochs differ by 2^32 do not match", () => {
+      const [[, packet]] = boundPackets(2 ** 32 + 5);
+      expect(() => parser.parseHeader(packet, { epoch: 5 })).toThrow(DecryptError);
+    });
+
+    test("HELLO tells the epoch, so it authenticates without", () => {
+      const b = new PacketBuilder({ secretKey: SECRET_KEY, connectionEpoch: 5 });
+      const packet = b.buildHelloPacket();
+      expect(packet[4]).toBe(0);
+      expect(() => parser.parseHeader(packet)).not.toThrow();
+    });
+  });
+
+  describe("protocol v3 authenticated packets", () => {
     const secretKey = "12345678901234567890123456789012";
 
     test("builds v3 heartbeat with trailing auth tag", () => {
@@ -238,7 +295,7 @@ describe("PacketBuilder", () => {
       const v3Parser = new PacketParser();
 
       expect(() => v3Parser.parseHeader(packet)).toThrow(
-        "Control packet authentication requires secretKey"
+        "Packet authentication requires secretKey"
       );
     });
 
@@ -298,7 +355,7 @@ describe("PacketParser", () => {
       expect(parsed.flags.messagepack).toBe(false);
       expect(parsed.flags.pathDictionary).toBe(false);
       expect(parsed.sequence).toBe(0);
-      expect(parsed.payloadLength).toBe(payload.length);
+      expect(parsed.payloadLength).toBe(payload.length + CONTROL_AUTH_TAG_LENGTH);
       expect(parsed.payload.toString()).toBe("test data");
     });
 
@@ -351,6 +408,13 @@ describe("PacketParser", () => {
       expect(() => parser.parseHeader(truncated)).toThrow("Payload length mismatch");
     });
 
+    test("throws when there is no room for the authentication tag", () => {
+      const packet = Buffer.from(builder.buildHeartbeatPacket().subarray(0, HEADER_SIZE + 15));
+      packet.writeUInt32BE(15, 9);
+      packet.writeUInt16BE(crc16(packet.subarray(0, HEADER_SIZE - 2)), HEADER_SIZE - 2);
+      expect(() => parser.parseHeader(packet)).toThrow("Packet authentication tag missing");
+    });
+
     test("parses all flag combinations", () => {
       const flagCombinations = [
         { compressed: true },
@@ -375,7 +439,7 @@ describe("PacketParser", () => {
 
     test("parses sequence numbers correctly", () => {
       for (const seq of [0, 1, 255, 65535, 16777215, MAX_SEQUENCE]) {
-        const b = new PacketBuilder({ initialSequence: seq });
+        const b = new PacketBuilder({ secretKey: SECRET_KEY, initialSequence: seq });
         const packet = b.buildDataPacket(Buffer.from("test"));
         const parsed = parser.parseHeader(packet);
         expect(parsed.sequence).toBe(seq);
@@ -390,9 +454,10 @@ describe("PacketParser", () => {
     });
 
     test("returns true for valid v3 packet", () => {
-      const packet = new PacketBuilder({ protocolVersion: PROTOCOL_VERSION_V3 }).buildDataPacket(
-        Buffer.from("test")
-      );
+      const packet = new PacketBuilder({
+        protocolVersion: PROTOCOL_VERSION_V3,
+        secretKey: SECRET_KEY
+      }).buildDataPacket(Buffer.from("test"));
       expect(parser.isV2Packet(packet)).toBe(true);
     });
 
@@ -670,7 +735,10 @@ describe("Integration scenarios", () => {
   });
 
   test("handles sequence wraparound correctly", () => {
-    const builder = new PacketBuilder({ initialSequence: MAX_SEQUENCE - 1 });
+    const builder = new PacketBuilder({
+      secretKey: SECRET_KEY,
+      initialSequence: MAX_SEQUENCE - 1
+    });
     const parser = new PacketParser({ secretKey: SECRET_KEY });
 
     const p1 = builder.buildDataPacket(Buffer.from("before wrap"));

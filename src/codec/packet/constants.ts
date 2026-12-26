@@ -51,6 +51,12 @@ export const PacketType = Object.freeze({
 });
 
 /**
+ * Whether the tag of a packet covers the epoch of its client, and so shows whose packet it is.
+ * Only a HELLO is not bound: it tells the epoch.
+ */
+export const isBound = (type: number): boolean => type !== PacketType.HELLO;
+
+/**
  * Packet flag bit positions
  * @enum {number}
  */
@@ -59,17 +65,12 @@ export const PacketFlags = Object.freeze({
   ENCRYPTED: 0x02, // bit 1
   MESSAGEPACK: 0x04, // bit 2
   PATH_DICTIONARY: 0x08, // bit 3
-  // bit 4: DATA/METADATA carry a trailing HMAC tag binding the header
-  // (type/flags/sequence/length) to the AEAD ciphertext. Opt-in; both peers
-  // must enable `authenticatedHeaders`. When clear, the packet uses the legacy
-  // CRC-only header (still AEAD-protected payload).
+  // bit 4: set on DATA/METADATA, which have a trailing HMAC tag like all other packets. It
+  // binds the header (type/flags/sequence/length) to the AEAD ciphertext.
   AUTHENTICATED_HEADER: 0x10, // bit 4
-  // bit 5: the trailing HMAC tag additionally covers the peer's connection
-  // epoch, so a captured packet is only valid inside the epoch it was sent in.
-  // Without this, a receiver that has restarted cannot tell a replay.
-  // Opt-in; both peers must enable `epochBoundAuth`, because a peer that does
-  // not know this bit computes the tag without the epoch and every packet
-  // fails authentication.
+  // bit 5: set on every packet but HELLO. The HMAC tag also covers the epoch of the client that
+  // sends or gets the packet, so it is only valid for that run of the client. Versions before
+  // 5.0.0 set it only if they are told to, so a packet without it is from one of them.
   EPOCH_BOUND_AUTH: 0x20 // bit 5
 });
 

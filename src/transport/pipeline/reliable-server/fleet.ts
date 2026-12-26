@@ -20,7 +20,6 @@
  * @module transport/pipeline/reliable-server/fleet
  */
 
-import { rememberSnapshot, type HelloOrder, type VesselMark } from "./fleet-replay";
 import * as crypto from "node:crypto";
 import { RetransmitQueue } from "../../reliability/retransmit-queue";
 import type { FleetIdentity } from "../../../codec/fleet-identity";
@@ -38,8 +37,7 @@ import {
   type ResolvedFleetConfig
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
-import type { ServerContext, ClientRun, ClientSession } from "./context";
-import { bindBuilderEpochForPeer, goesOnFor, isReplaced } from "./context";
+import { isEarlierStart, type ServerContext, type ClientSession } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
 import {
@@ -103,19 +101,14 @@ export interface FleetSessionState {
   rateFactor: number;
   lastBackoffAt: number;
   lastRateIncreaseAt: number;
-  /** Order of the newest fleet HELLO this session was accepted with. */
-  lastHello: HelloOrder;
   /**
    * A FLEET_ACK or FLEET_NAK naming this stream has arrived, so the client
    * receives at its source address. Until then the stream has at most one
    * FLEET_DATA in flight and starts a new one at most once per keepalive
    * interval (§15.1), so a HELLO replayed with a spoofed source cannot make
-   * the server stream fleet data to that address. The same holds again when
-   * another client says hello from there (fleet-recovery.ts).
+   * the server stream fleet data to that address.
    */
   confirmed: boolean;
-  /** One has named the stream before, so another one can be a recorded one. */
-  wasConfirmed: boolean;
   /** When the last new FLEET_DATA went out while unconfirmed (0 = none yet). */
   unconfirmedSentAt: number;
   /** Highest sequence counted as lost on this stream, by NAK or timeout. */
@@ -127,8 +120,6 @@ export interface FleetServerState {
   config: ResolvedFleetConfig;
   /** Declared vessel context → session key of its current owner. */
   members: Map<string, string>;
-  /** Vessel context → order of its newest accepted HELLO (replay guard). */
-  helloMarks: Map<string, VesselMark>;
   /** Context → member vessels that uplink it → when last seen (fleet-relay). */
   relays: Map<string, Map<string, number>>;
   /** Tree snapshot reused by joins within SNAPSHOT_REUSE_MS of each other,
@@ -160,7 +151,6 @@ export function createFleetServerState(ctx: Pick<ServerContext, "state">): Fleet
   return {
     config: resolveFleetConfig(fleetOptions),
     members: new Map(),
-    helloMarks: new Map(),
     relays: new Map(),
     snapshotCache: null,
     unsubscribes: [],
@@ -213,18 +203,15 @@ export function memberSession(ctx: ServerContext, context: string): ClientSessio
   return session;
 }
 
-/** Release the vessels whose member's session has ended, also if the client has another one now. */
-export function releaseVessels(ctx: ServerContext): void {
-  for (const context of ctx.fleet?.members.keys() ?? []) memberSession(ctx, context);
+export function acceptedSessions(ctx: ServerContext): ClientSession[] {
+  const out: ClientSession[] = [];
+  for (const session of ctx.clientSessions.values()) {
+    if (session.fleet) {
+      out.push(session);
+    }
+  }
+  return out;
 }
-
-/** The members. What they are to get is kept for each, also while another client has its address. */
-export const memberSessions = (ctx: ServerContext): ClientSession[] =>
-  [...ctx.clientSessions.values()].filter((session) => session.fleet);
-
-/** The members that data goes to: not those whose address another client has by now. */
-export const acceptedSessions = (ctx: ServerContext): ClientSession[] =>
-  memberSessions(ctx).filter((session) => !isReplaced(ctx, session));
 
 export function refreshMemberCount(ctx: ServerContext): void {
   ensureFleetMetrics(ctx.metrics).members = acceptedSessions(ctx).length;
@@ -386,13 +373,17 @@ export function resumeSnapshot(ctx: ServerContext, session: ClientSession): void
   // resumes from it.
 }
 
-/** Live delta from the server's Signal K tree: fan out to the members. */
+/** Live delta from the server's Signal K tree: fan out to accepted sessions. */
 export function onFleetDelta(ctx: ServerContext, delta: Delta): void {
   if (!ctx.fleet || !delta) {
     return;
   }
   noteLiveDelta(ctx, delta);
-  for (const session of memberSessions(ctx)) enqueueDelta(ctx, session, delta);
+  for (const session of ctx.clientSessions.values()) {
+    if (session.fleet) {
+      enqueueDelta(ctx, session, delta);
+    }
+  }
 }
 
 /** The session's byte-rate ceiling: the lower of the server's and the client's request. */
@@ -443,9 +434,7 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     rateFactor: 1,
     lastBackoffAt: 0,
     lastRateIncreaseAt: Date.now(),
-    lastHello: { epoch: 0, ts: 0 },
     confirmed: false,
-    wasConfirmed: false,
     unconfirmedSentAt: 0,
     highestLost: null
   };
@@ -469,9 +458,9 @@ export async function sendHelloAck(
   if (accepted && session.fleet) {
     body.fleet = { stream: session.fleet.stream, maxBytesPerSec: session.fleet.bytesPerSec };
   }
-  bindBuilderEpochForPeer(ctx, session.key);
-  const packet = ctx.packetBuilder.buildHelloAckPacket(body, { secretKey: secretKeyOf(ctx) });
-  await sendUDP(ctx, packet, { address: session.address, port: session.port });
+  const { run } = session;
+  const packet = run.packetBuilder.buildHelloAckPacket(body, { secretKey: secretKeyOf(ctx) });
+  await sendUDP(ctx, packet, run);
   if (session.fleet) {
     session.fleet.lastSentAt = Date.now();
   }
@@ -497,7 +486,6 @@ export function queueJoinSnapshots(
     return;
   }
   fleetSession.lastSnapshotAt = now;
-  rememberSnapshot(ctx, self, now);
   const snapshot = takeSnapshot(ctx);
   if (!snapshot) {
     // The tree could not be read: keep the snapshot owed and try again after
@@ -513,7 +501,7 @@ export function queueJoinSnapshots(
     ensureFleetMetrics(ctx.metrics).snapshotsSent++;
     return;
   }
-  for (const other of memberSessions(ctx)) {
+  for (const other of acceptedSessions(ctx)) {
     if (other === session) {
       continue;
     }
@@ -528,15 +516,18 @@ export function queueJoinSnapshots(
 
 /** §15.7 origin authority: true when an uplink delta must be dropped. */
 export function fleetOriginRejected(
-  { fleet, runs, metrics }: ServerContext,
-  { context }: Delta,
-  sender: Pick<ClientRun, "key"> | null
+  ctx: ServerContext,
+  delta: Delta,
+  session: ClientSession
 ): boolean {
-  if (!fleet || !sender || typeof context !== "string") return false;
-  // The run, because the session of the owner can just have made room for the sender's.
-  const owner = runs.get(fleet.members.get(context) ?? "");
-  const run = runs.get(sender.key);
-  if (!owner || !run || run === owner || goesOnFor(owner, run, context)) return false;
-  ensureFleetMetrics(metrics).originDrops++;
+  if (!ctx.fleet || typeof delta.context !== "string") {
+    return false;
+  }
+  const owner = memberSession(ctx, delta.context);
+  // A late or recorded HELLO can have made an earlier start of this client the owner.
+  if (!owner || owner === session || isEarlierStart(owner.run, session.run)) {
+    return false;
+  }
+  ensureFleetMetrics(ctx.metrics).originDrops++;
   return true;
 }

@@ -12,7 +12,7 @@
 import type { ParsedPacket } from "../../../codec/packet-codec";
 import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
-import { udpSendAsync } from "./lifecycle";
+import { isAnswerToHello, udpSendAsync } from "./lifecycle";
 import type { RetransmitPacket } from "../../reliability/retransmit-queue";
 
 import { serialAhead } from "../../../foundation/serial";
@@ -210,11 +210,14 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
   try {
     // Skip sequences retransmitted (by a NAK or an earlier tick) within the
     // retransmit spacing, and fresh ones sent within it: neither can have
-    // been acknowledged yet.
+    // been acknowledged yet. A burst sends each one once. If it gets lost
+    // again, the server asks for it. If it has arrived, its ACK can still wait
+    // for an earlier one.
     const spacing = Math.max(reliability.recoveryBurstIntervalMs, retransmitSpacingMs(ctx));
+    const sinceRequest = performance.now() - mut.recoveryRequestedAt;
     const pendingSeqs = retransmitQueue.getOldestSequences(
       reliability.recoveryBurstSize,
-      spacing,
+      Math.max(spacing, sinceRequest + 1),
       spacing
     );
     if (pendingSeqs.length === 0) {
@@ -262,9 +265,9 @@ function recoveryBacklogQueued(ctx: ClientContext): boolean {
   return horizon !== null && ctx.retransmitQueue.hasSequenceAtOrBefore(horizon);
 }
 
-export function startRecoveryBurstIfNeeded(
+function startRecoveryBurstIfNeeded(
   ctx: ClientContext,
-  ackGapMs: number,
+  backlogMs: number,
   rinfo: { address: string; port: number } | null
 ): void {
   const { reliability, retransmitQueue, mut } = ctx;
@@ -273,7 +276,7 @@ export function startRecoveryBurstIfNeeded(
   if (!reliability.recoveryBurstEnabled || !rinfo || mut.pipelineStopped) {
     return;
   }
-  if (ackGapMs < reliability.recoveryAckGapMs) {
+  if (backlogMs < reliability.recoveryAckGapMs) {
     return;
   }
   if (retransmitQueue.getSize() === 0) {
@@ -283,6 +286,7 @@ export function startRecoveryBurstIfNeeded(
   mut.lastAckRinfo = { address: rinfo.address, port: rinfo.port };
   // Everything sent so far belongs to this burst's backlog.
   mut.recoveryHorizonSeq = (ctx.packetBuilder.getCurrentSequence() - 1) >>> 0;
+  mut.recoveryRequestedAt = performance.now();
   if (!mut.recoveryDrainTimer) {
     mut.recoveryDrainTimer = setInterval(() => {
       runRecoveryBurst(ctx);
@@ -291,8 +295,9 @@ export function startRecoveryBurstIfNeeded(
   runRecoveryBurst(ctx);
 }
 
-/** Update RTT + jitter metrics from a fresh (non-retransmitted) ACK sample. */
-function recordRttSample(ctx: ClientContext, rttSample: number): void {
+/** Update RTT + jitter metrics from a fresh (non-retransmitted) ACK sample, if there is one. */
+function recordRttSample(ctx: ClientContext, rttSample: number | null): void {
+  if (rttSample === null) return;
   const { metricsApi, rttSamples } = ctx;
   const { metrics } = metricsApi;
   // Reported to one decimal; the buffer keeps full precision because that is
@@ -389,16 +394,18 @@ export function receiveACK(
 
     const now = performance.now();
     const rttSample = sampleRtt(ctx, ackedSeq, ack.ackDelayMs ?? 0);
-    if (rttSample !== null) {
-      recordRttSample(ctx, rttSample);
-    }
+    recordRttSample(ctx, rttSample);
+
+    // How long DATA has waited for an ACK. What went over the last bonding link is sent again in
+    // any case.
+    const backlogMs = mut.hasSwitchedLink ? Infinity : ackWaitMs(ctx);
+    const isAnswer = isAnswerToHello(ctx, parsed.sequence);
 
     const removed = retransmitQueue.acknowledgeRange(mut.lastAckedSeq, ackedSeq);
     const advanced = mut.lastAckedSeq === null || isSeqAhead(ackedSeq, mut.lastAckedSeq);
     if (advanced) {
       mut.lastAckedSeq = ackedSeq;
     }
-    const ackGapMs = now - mut.lastAckAt;
     recordAck(ctx, now, advanced, ackedSeq === lastSentSeq, fromActiveLink);
     mut.lastAckRinfo = rinfo ? { address: rinfo.address, port: rinfo.port } : mut.lastAckRinfo;
 
@@ -415,7 +422,10 @@ export function receiveACK(
 
     metrics.queueDepth = retransmitQueue.getSize();
     pruneRetransmitQueue(ctx, "ack");
-    startRecoveryBurstIfNeeded(ctx, ackGapMs, rinfo);
+    // Now the server takes DATA from here. Before, it can have refused all of it.
+    if (isAnswer) {
+      startRecoveryBurstIfNeeded(ctx, backlogMs, rinfo);
+    }
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : String(err);
     app.error(`Failed to process ACK: ${errMsg}`);

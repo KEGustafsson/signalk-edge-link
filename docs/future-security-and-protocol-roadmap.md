@@ -4,7 +4,7 @@ Future security, protocol and scaling design options, with their tradeoffs and p
 
 ## Current Baseline
 
-DATA, METADATA and FLEET_DATA payloads use AES-256-GCM with a random per-packet IV; control-packet payloads, including HELLO's JSON apart from its encrypted fleet identity, are plaintext and authenticated, not encrypted. Protocol v3 authenticates every control packet (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_REQUEST and the fleet control packets) with an HMAC-SHA256 tag. v1 has no control packets. v2 was removed in 3.0.0.
+DATA, METADATA and FLEET_DATA payloads use AES-256-GCM with a random per-packet IV; control-packet payloads, including HELLO's JSON apart from its encrypted fields `fleet` and `vessel`, are plaintext and authenticated, not encrypted. Protocol v3 authenticates every packet with an HMAC-SHA256 tag that is bound to one run of one client. v1 has the GCM tag only, and no control packets. v2 was removed in 3.0.0.
 
 `secretKey` must normalize to the same AES key on both peers. A 32-character ASCII key with `stretchAsciiKey` derives a different key than without it, so both peers must set `stretchAsciiKey` the same way.
 
@@ -36,9 +36,9 @@ Any protocol migration must be version-gated, opt-in, disabled by default until 
 
 Before implementation, a design must specify replay protection, peer authentication, mixed-version behavior, failure behavior, operator rollout steps, rollback and observability.
 
-Migration docs must list the peer-matching settings that can break a link: `protocolVersion`, `secretKey`, `stretchAsciiKey`, `useMsgpack` (v1 only; a v3 receiver reads the MessagePack flag in each packet), UDP address and UDP port, plus in v3 `authenticatedHeaders` (a mismatch drops DATA and METADATA) and `epochBoundAuth` (the side that requires it drops the other side's unbound packets, including control packets); see [configuration-reference.md](configuration-reference.md). `usePathDictionary` is not one: the receiver decodes numeric and plain paths alike.
+Migration docs must list the peer-matching settings that can break a link: `protocolVersion`, `secretKey`, `stretchAsciiKey`, `useMsgpack` (v1 only; a v3 receiver reads the MessagePack flag in each packet), UDP address and UDP port; see [configuration-reference.md](configuration-reference.md). `usePathDictionary` is not one: the receiver decodes numeric and plain paths alike.
 
-v3 DATA carries the same encrypted payload as v2 DATA. The v3 header has version byte `0x03`, `authenticatedHeaders` (default on) appends a 16-byte HMAC tag to DATA, and v3 added authenticated control packets. A protocol-v4 handshake must keep a clear boundary between existing v1/v3 behavior and new opt-in behavior.
+v3 DATA carries the same encrypted payload as v2 DATA. The v3 header has version byte `0x03`, and v3 appends a 16-byte HMAC tag to every packet. A protocol-v4 handshake must keep a clear boundary between existing v1/v3 behavior and new opt-in behavior.
 
 ## Scaling Limits and External Controls
 
@@ -48,7 +48,7 @@ These controls are process-local:
 - management auth telemetry
 - in-memory metrics history
 - per-server `MAX_CLIENT_SESSIONS`
-- per-session `UDP_RATE_LIMIT_MAX_PACKETS`, applied per source IP only to DATA and METADATA from a source with no session yet and to bonding probes (not an aggregate per-IP limit on all UDP traffic)
+- per-session `UDP_RATE_LIMIT_MAX_PACKETS`, applied per source IP only to bonding probes (not an aggregate per-IP limit on all UDP traffic)
 
 For global controls or longer retention, use external systems: reverse proxy or API gateway rate limits, Signal K auth/TLS, firewall/VPN allowlists, Prometheus/Grafana and external log aggregation.
 

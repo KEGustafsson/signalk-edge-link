@@ -18,7 +18,19 @@
  */
 
 const { createPipelineV2Client } = require("../../lib/pipeline-v2-client");
-const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
+const pipelineV2Server = require("../../lib/pipeline-v2-server");
+const { greet } = require("../helpers/greet");
+
+const started = [];
+
+/** It is stopped after the test. Else it goes on asking for what it is missing. */
+function createPipelineV2Server(...args) {
+  const server = pipelineV2Server.createPipelineV2Server(...args);
+  started.push(server);
+  return server;
+}
+
+afterEach(() => started.splice(0).forEach((server) => server.stop()));
 
 const secretKey = "12345678901234567890123456789012";
 
@@ -106,6 +118,7 @@ function makeWiredPair(options = {}) {
   };
   const serverMetrics = makeMetricsApi();
   const server = createPipelineV2Server(serverApp, serverState, serverMetrics);
+  void greet(server, client.getPacketBuilder(), rinfo);
 
   return { wire, client, clientState, server, serverApp, serverState, serverMetrics };
 }
@@ -268,9 +281,11 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
         expect(requests()).toBe(0);
 
         // Five NAK rounds backed off from nakTimeout 10 ms (10, 20, 40, 80,
-        // 160 ms apart), then the gap is abandoned.
+        // 160 ms apart), then the gap is abandoned. The client is in contact.
+        const heartbeat = client.getPacketBuilder().buildHeartbeatPacket();
         for (let round = 0; round < 40; round++) {
           jest.advanceTimersByTime(10);
+          await server.receivePacket(heartbeat, secretKey, rinfo);
           await flush();
         }
         return requests();

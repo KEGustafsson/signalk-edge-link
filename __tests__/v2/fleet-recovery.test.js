@@ -56,17 +56,19 @@ function valuesFor(c, context) {
 describe("fleet client recovery", () => {
   let hub;
   let clients;
-  let realNow;
+  let clocks;
   let offset;
 
   beforeEach(() => {
-    realNow = Date.now;
     offset = 0;
-    Date.now = () => realNow() + offset;
+    clocks = [Date, performance].map((clock) => {
+      const now = clock.now.bind(clock);
+      return jest.spyOn(clock, "now").mockImplementation(() => now() + offset);
+    });
   });
 
   afterEach(() => {
-    Date.now = realNow;
+    clocks.forEach((clock) => clock.mockRestore());
     hub?.server.stop();
     for (const c of clients || []) {
       c.client.stopMetricsPublishing();

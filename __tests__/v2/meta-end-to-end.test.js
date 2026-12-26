@@ -17,6 +17,7 @@
 const crypto = require("node:crypto");
 const { createPipelineV2Client } = require("../../lib/pipeline-v2-client");
 const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
+const { greet } = require("../helpers/greet");
 const { MAX_SAFE_UDP_PAYLOAD } = require("../../lib/constants");
 
 function makeMetricsApi() {
@@ -63,6 +64,8 @@ function makeMetricsApi() {
     updateBandwidthRates: jest.fn()
   };
 }
+
+const RINFO = { address: "10.0.0.5", port: 33000 };
 
 describe("v2 metadata end-to-end (client → server)", () => {
   const secretKey = "12345678901234567890123456789012";
@@ -117,11 +120,12 @@ describe("v2 metadata end-to-end (client → server)", () => {
     };
     const serverMetrics = makeMetricsApi();
     const server = createPipelineV2Server(serverApp, serverState, serverMetrics);
+    void greet(server, client.getPacketBuilder(), RINFO);
 
     return { wire, client, clientApp, clientMetrics, server, serverApp, serverMetrics };
   }
 
-  async function deliverWire(server, wire, rinfo = { address: "10.0.0.5", port: 33000 }) {
+  async function deliverWire(server, wire, rinfo = RINFO) {
     for (const packet of wire) {
       await server.receivePacket(packet, secretKey, rinfo);
     }
@@ -187,7 +191,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
 
     await client.sendSourceSnapshot(sources, secretKey, "127.0.0.1", 9100);
     expect(wire).toHaveLength(1);
-    await server.receivePacket(wire[0], secretKey, { address: "127.0.0.1", port: 9200 });
+    await deliverWire(server, wire);
 
     expect(serverApp.handleMessage).not.toHaveBeenCalled();
     expect(root.sources["Arabella GNSS"]).toEqual(sources["Arabella GNSS"]);
@@ -399,9 +403,8 @@ describe("v2 metadata end-to-end (client → server)", () => {
   test("server accepts sender restart seq=0 from a restarted client (not stale META)", async () => {
     // Simulate the lifecycle: client A sends a snapshot, then dies; a new
     // client process B starts at the same address:port and sends its first
-    // (envSeq=0) snapshot. The server's session struct still has a high
-    // last seq from A. Without restart-detection, B's first snapshot
-    // would be rejected as stale and B's metadata would never be received.
+    // (envSeq=0) snapshot. It says HELLO first, so the server does not take
+    // that for a stale one of A.
 
     // Two independent client pipelines that emit through their own wires —
     // each one has its own _metaSequence counter, so each starts at 0.
@@ -433,6 +436,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
         stopped: false
       };
       const client = createPipelineV2Client(app, state, makeMetricsApi());
+      wire.push(client.getPacketBuilder().buildHelloPacket({ clientId: label }));
       return { wire, client };
     }
 
@@ -460,10 +464,8 @@ describe("v2 metadata end-to-end (client → server)", () => {
 
     const rinfo = { address: "10.0.0.5", port: 33000 };
 
-    // Client A sends enough snapshots to push its envSeq past the
-    // restart-detection threshold (8). The threshold guards against
-    // mistaking first-packet replays for restarts; a real restart will
-    // typically happen after the sender has shipped many envelopes.
+    // Client A sends enough snapshots for the first envelopes of B to be
+    // older than all that the server remembers of A.
     for (let i = 0; i < 12; i++) {
       await clientA.sendMetadata(
         [

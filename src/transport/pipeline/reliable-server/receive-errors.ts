@@ -6,10 +6,10 @@
  * @module transport/pipeline/reliable-server/receive-errors
  */
 
+import { UnboundPacketError } from "../../../codec/packet-codec";
 import { DecryptError } from "../../../foundation/result";
 import { noteLinkEvent } from "../../../foundation/link-events";
-import { noteOptionMismatch } from "../peer-mode";
-import type { ServerContext } from "./context";
+import { peerKeyOf, type Place, type ServerContext } from "./context";
 
 export const keyOptions = (
   ctx: ServerContext,
@@ -19,73 +19,44 @@ export const keyOptions = (
   address: from?.address
 });
 
+/** At most one line in the log per this interval, since every packet of such a client counts. */
+const OLD_VERSION_WARN_INTERVAL_MS = 60_000;
+
+/** A client runs a version before 5.0.0. Its packets do not say whose they are. */
+function reportOldVersion(ctx: ServerContext, rinfo: Place): void {
+  const { app, metrics, mut } = ctx;
+  metrics.epochAuthMismatches = (metrics.epochAuthMismatches || 0) + 1;
+  const now = performance.now();
+  if (now - mut.lastOldVersionWarnAt < OLD_VERSION_WARN_INTERVAL_MS) {
+    return;
+  }
+  mut.lastOldVersionWarnAt = now;
+  app.error(
+    `v2 packets refused from ${peerKeyOf(rinfo)}: the client runs a version before 5.0.0. ` +
+      "Client and server need the same version of Signal K Edge Link."
+  );
+}
+
 /**
- * Report the two ways epoch-bound authentication refuses a packet, which have
- * the same symptom and completely different remedies.
- *
- * Reporting them with one message was worse than reporting neither: it told
- * operators "the sender is not using it" while the sender was using it, which
- * points at the wrong machine and at a setting that is already correct.
- *
- * @returns true when the error was one of these, so the caller stops.
+ * Nothing tells whose packet this is: the server has restarted, or the client has another address
+ * by now. The client gets no ACK, says HELLO and sends it again. So this is no fault.
  */
-function reportEpochAuthError(
-  ctx: ServerContext,
-  msg: string,
-  packet: Buffer,
-  secretKey: string,
-  rinfo?: { address: string }
-): boolean {
-  const { app, metrics, recordError } = ctx;
-
-  if (msg.includes("EPOCH_BOUND_AUTH flag not set")) {
-    // The sender genuinely is not binding: a configuration mismatch, NOT an
-    // attack and NOT a key problem. The generic auth branch reported it as
-    // "packet tampered or wrong key", sending operators after a key mismatch
-    // that does not exist.
-    metrics.epochAuthMismatches = (metrics.epochAuthMismatches || 0) + 1;
-    noteOptionMismatch(metrics, "refused-epoch", packet, secretKey, keyOptions(ctx, rinfo));
-    app.error(
-      "v2 epoch-bound authentication mismatch: this receiver requires " +
-        "epochBoundAuth and the sender is not using it. Set the same " +
-        "epochBoundAuth value on both ends of this hop."
-    );
-    recordError("encryption", "v2 epoch-bound authentication mismatch (peer configuration)");
-    return true;
-  }
-
-  if (msg.includes("requires an established peer epoch")) {
-    // The sender IS binding, but no HELLO has established its epoch yet, so
-    // there is nothing to verify against. That is the ordinary startup window:
-    // a client whose first DATA overtakes its own HELLO produces a short burst
-    // and then works. Reported as transient, at debug, because an error-level
-    // line here reads as a fault on a link that is about to come up.
-    metrics.epochAuthPending = (metrics.epochAuthPending || 0) + 1;
-    app.debug(
-      "v2 epoch-bound authentication: no established epoch for this peer yet; " +
-        "packet refused until its HELLO completes. A brief burst at startup is " +
-        "expected. Persisting means the HELLO is not arriving — check that this " +
-        "peer's DATA and HELLO leave from the same address and port."
-    );
-    return true;
-  }
-
-  return false;
+export function reportUnknownSender({ app, metrics }: ServerContext, rinfo: Place): void {
+  metrics.epochAuthPending = (metrics.epochAuthPending || 0) + 1;
+  app.debug(
+    `v2 packet refused from ${peerKeyOf(rinfo)}: no HELLO of its sender has come from there yet. ` +
+      "If this persists, HELLO packets do not arrive."
+  );
 }
 
 /** Map a caught receivePacket error to the right log + recordError category. */
-export function reportReceiveError(
-  ctx: ServerContext,
-  error: unknown,
-  packet: Buffer,
-  secretKey: string,
-  rinfo?: { address: string }
-): void {
+export function reportReceiveError(ctx: ServerContext, error: unknown, rinfo: Place): void {
   const { app, metrics, recordError } = ctx;
-  const msg = error instanceof Error ? error.message : String(error);
-  if (reportEpochAuthError(ctx, msg, packet, secretKey, rinfo)) {
+  if (error instanceof UnboundPacketError) {
+    reportOldVersion(ctx, rinfo);
     return;
   }
+  const msg = error instanceof Error ? error.message : String(error);
   if (error instanceof DecryptError) {
     const hint = error.keyMismatchHint
       ? " (possible stretchAsciiKey or key-format mismatch between peers)"
@@ -107,9 +78,6 @@ export function reportReceiveError(
     app.error(`v2 packet error: ${msg}`);
     recordError("general", `v2 packet error: ${msg}`);
   } else {
-    if (msg.includes("AUTHENTICATED_HEADER flag not set")) {
-      noteOptionMismatch(metrics, "refused-headers", packet, secretKey, keyOptions(ctx, rinfo));
-    }
     app.error(`v2 receivePacket error: ${msg}`);
     recordError("general", `v2 receivePacket error: ${msg}`);
   }

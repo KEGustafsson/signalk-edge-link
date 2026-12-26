@@ -46,6 +46,8 @@ function makeClient({ congestionControl = {} } = {}) {
   };
   const state = {
     instanceId: "client-link-status",
+    // The PacketBuilders here have the same, as a server has it from the HELLO.
+    connectionEpoch: 0,
     deltaTimerTime: 1000,
     avgBytesPerDelta: 200,
     maxDeltasPerBatch: 50,

@@ -312,6 +312,8 @@ describe("source elision in the send pipelines", () => {
         congestionControl: {},
         pathFilter: { deny: ["navigation.courseOverGroundTrue"] }
       },
+      // The PacketBuilders here have the same, as a server has it from the HELLO.
+      connectionEpoch: 0,
       deltaTimerTime: 1000,
       instanceId: null,
       avgBytesPerDelta: 200,

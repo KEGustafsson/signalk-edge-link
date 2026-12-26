@@ -17,17 +17,9 @@ import {
   FLEET_RETRANSMIT_AFTER_MS
 } from "../../../foundation/constants";
 import { ensureFleetMetrics } from "../../fleet/common";
-import {
-  isReplaced,
-  runsAt,
-  takeAddress,
-  type ClientRun,
-  type ClientSession,
-  type Place,
-  type ServerContext
-} from "./context";
+import type { ServerContext, ClientSession } from "./context";
 import type { FleetSessionState } from "./fleet";
-import { keepSession, sendUDP } from "./sessions";
+import { sendUDP } from "./sessions";
 import { backOff, budgetCovers, refillTokens } from "./fleet-rate";
 import { serialAhead, serialDistance } from "../../../foundation/serial";
 
@@ -37,7 +29,7 @@ export async function sendFleetPacket(
   session: ClientSession,
   packet: Buffer
 ): Promise<void> {
-  await sendUDP(ctx, packet, { address: session.address, port: session.port });
+  await sendUDP(ctx, packet, session.run);
   ctx.metrics.bandwidth.bytesOut += packet.length;
   ctx.metrics.bandwidth.packetsOut++;
 }
@@ -59,10 +51,6 @@ export async function retransmit(
   }
   const metrics = ensureFleetMetrics(ctx.metrics);
   for (const sequence of sequences) {
-    // Also while an earlier one was sent, another client can have got the address.
-    if (isReplaced(ctx, session)) {
-      return;
-    }
     refillTokens(fleetSession, Date.now());
     const entry = fleetSession.retransmitQueue.get(sequence);
     // An ACK handled while an earlier send of this batch was awaited may
@@ -156,81 +144,46 @@ export async function retransmitStale(
 }
 
 /**
- * The session at an address that a fleet stream goes to. A packet of another is counted. One
- * that is bound to an epoch is only for a client with this epoch.
+ * The fleet state of a session, if a packet names its stream. Then the client receives at its
+ * address.
  */
-function sessionOfStream(
+function confirmStream(
   ctx: ServerContext,
-  stream: number,
-  rinfo?: Place,
-  verified?: ClientRun
-): (ClientSession & { fleet: FleetSessionState }) | null {
-  const sessions = (rinfo ? runsAt(ctx, rinfo) : [])
-    .filter(({ epoch }) => !verified || epoch === verified.epoch)
-    .map(({ key }) => ctx.clientSessions.get(key));
-  const session = sessions.find((other) => other?.fleet?.stream === stream);
-  if (!session) {
-    if (sessions.some((other) => other?.fleet)) {
-      ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
-    }
+  { fleet }: ClientSession,
+  stream: number
+): FleetSessionState | null {
+  if (!fleet) {
     return null;
   }
-  keepSession(ctx, session);
-  return session as ClientSession & { fleet: FleetSessionState };
-}
-
-/**
- * A client has got the number of its stream at its address. That is random, so nobody can have
- * recorded it the first time: the client is there, and those that came earlier have left.
- */
-function confirm(
-  ctx: ServerContext,
-  { key, fleet }: ClientSession & { fleet: FleetSessionState }
-): void {
-  const run = ctx.runs.get(key);
-  if (run && !fleet.wasConfirmed && run.replacedAt === Infinity) {
-    takeAddress(ctx, run, ({ cameAt }) => cameAt < run.cameAt);
+  if (stream !== fleet.stream) {
+    ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
+    return null;
   }
-  Object.assign(fleet, { confirmed: true, wasConfirmed: true });
-}
-
-/** A client has said hello. The streams of others at its address have to be confirmed again. */
-export function doubtStreamsAt(ctx: ServerContext, client: ClientRun): void {
-  for (const run of runsAt(ctx, client)) {
-    const fleet = run === client ? null : ctx.clientSessions.get(run.key)?.fleet;
-    if (fleet?.confirmed) Object.assign(fleet, { confirmed: false, unconfirmedSentAt: 0 });
-  }
-}
-
-/** Something new has come from a client at its address, so it is still there. */
-export function trustStreamAgain(ctx: ServerContext, { key }: ClientRun): void {
-  const fleet = ctx.clientSessions.get(key)?.fleet;
-  if (fleet?.wasConfirmed) fleet.confirmed = true;
+  fleet.confirmed = true;
+  return fleet;
 }
 
 /** FLEET_ACK from a client: release acknowledged packets. */
 export function handleFleetAck(
   ctx: ServerContext,
   parsed: ParsedPacket,
-  rinfo?: Place,
-  verified?: ClientRun
+  session: ClientSession
 ): void {
   const { stream, sequence } = ctx.packetParser.parseFleetAckPayload(parsed.payload);
-  const session = sessionOfStream(ctx, stream, rinfo, verified);
-  if (!session) {
+  const fleetSession = confirmStream(ctx, session, stream);
+  if (!fleetSession) {
     return;
   }
-  confirm(ctx, session);
-  session.fleet.retransmitQueue.acknowledge(sequence);
+  fleetSession.retransmitQueue.acknowledge(sequence);
   // Optional bytes 8..11 (§15.5): bitmap of sequences received after the
   // cumulative one. A reordered older ACK does not replace a newer bitmap.
   // Two ACKs with the same cumulative sequence are merged: the client reports
   // only sequences it received, so whichever arrives last, both sets hold.
   if (parsed.payload.length >= 12) {
-    const sack = session.fleet.sack;
+    const { sack } = fleetSession;
     const bits = parsed.payload.readUInt32BE(8);
     if (!sack || serialAhead(sequence, sack.base)) {
-      session.fleet.sack = { base: sequence >>> 0, bits };
+      fleetSession.sack = { base: sequence >>> 0, bits };
     } else if (sack.base === sequence >>> 0) {
       sack.bits = (sack.bits | bits) >>> 0;
     }
@@ -241,16 +194,13 @@ export function handleFleetAck(
 export async function handleFleetNak(
   ctx: ServerContext,
   parsed: ParsedPacket,
-  rinfo?: Place,
-  verified?: ClientRun
+  session: ClientSession
 ): Promise<void> {
   const { stream, missing } = ctx.packetParser.parseFleetNakPayload(parsed.payload);
-  const session = sessionOfStream(ctx, stream, rinfo, verified);
-  if (!session) {
+  const fleetSession = confirmStream(ctx, session, stream);
+  if (!fleetSession) {
     return;
   }
-  confirm(ctx, session);
-  const fleetSession = session.fleet;
   const queue = fleetSession.retransmitQueue;
   const now = Date.now();
   // A NAK sent before a packet arrived can reach the server after an ACK

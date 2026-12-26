@@ -14,6 +14,8 @@ function makeApp() {
 function makeState(overrides = {}) {
   return {
     instanceId: "client-auth-test",
+    // The PacketBuilders here have the same, as a server has it from the HELLO.
+    connectionEpoch: 0,
     deltaTimerTime: 100,
     options: {
       protocolVersion: 3,

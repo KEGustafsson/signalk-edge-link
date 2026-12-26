@@ -4,8 +4,8 @@
  * Signal K Edge Link - Reliable Server Pipeline: fleet HELLO handling
  *
  * Decrypt the client's `fleet` identity, accept or decline, answer with
- * HELLO_ACK and resolve duplicate vessel claims (newest wins), refusing
- * replayed HELLOs (protocol-v3-spec §15.3, §15.7).
+ * HELLO_ACK and resolve duplicate vessel claims: the client that started last
+ * wins (protocol-v3-spec §15.3, §15.7).
  *
  * @module transport/pipeline/reliable-server/fleet-hello
  */
@@ -13,7 +13,7 @@
 import { decodeFleetIdentity, type FleetIdentity } from "../../../codec/fleet-identity";
 import { FLEET_CAPABILITY } from "../../../foundation/constants";
 import { ensureFleetMetrics } from "../../fleet/common";
-import { goesOnFor, isSamePlace, type ServerContext, type ClientSession } from "./context";
+import type { ServerContext, ClientSession } from "./context";
 import {
   createSessionState,
   leaveFleet,
@@ -25,27 +25,12 @@ import {
   serverSelf,
   sessionRateCeiling
 } from "./fleet";
-import { helloNewer, helloOrder, helloReplayed, type HelloOrder } from "./fleet-replay";
 
 function helloRequestsFleet(info: Record<string, unknown>): boolean {
   return Array.isArray(info.capabilities) && info.capabilities.includes(FLEET_CAPABILITY);
 }
 
-/**
- * Take a client out of the fleet, and with it its last start (§15.7). Its vessel would stay
- * shared until that session ends.
- */
-function leaveWithLastStart(ctx: ServerContext, session: ClientSession): void {
-  leaveFleet(ctx, session);
-  const run = ctx.runs.get(session.key);
-  for (const context of ctx.fleet?.members.keys() ?? []) {
-    const member = memberSession(ctx, context);
-    const owner = member && ctx.runs.get(member.key);
-    if (run && owner && goesOnFor(owner, run, context)) leaveFleet(ctx, member);
-  }
-}
-
-/** Decrypt the HELLO identity; null (and the client leaves) when unusable. */
+/** Decrypt the HELLO identity; null (and session leaves) when unusable. */
 function readHelloIdentity(
   ctx: ServerContext,
   session: ClientSession,
@@ -53,7 +38,7 @@ function readHelloIdentity(
 ): FleetIdentity | null {
   if (!helloRequestsFleet(info)) {
     // The client no longer asks for fleet data (option turned off).
-    leaveWithLastStart(ctx, session);
+    leaveFleet(ctx, session);
     return null;
   }
   const identity = decodeFleetIdentity(info.fleet, secretKeyOf(ctx), {
@@ -62,49 +47,39 @@ function readHelloIdentity(
   if (!identity) {
     ensureFleetMetrics(ctx.metrics).identityRejected++;
     ctx.app.debug(`[fleet] ${session.key} requested fleet sharing with an unreadable identity`);
-    leaveWithLastStart(ctx, session);
+    leaveFleet(ctx, session);
   }
   return identity;
 }
 
 /**
  * Make `session` the member for `identity.self`. Returns true when the
- * session starts a new stream (new member or client restart).
+ * session starts a new stream.
  */
 function claimMembership(
   ctx: ServerContext,
   session: ClientSession,
-  identity: FleetIdentity,
-  order: HelloOrder
+  identity: FleetIdentity
 ): boolean {
-  // Newest HELLO wins a duplicate vessel claim.
   const owner = memberSession(ctx, identity.self);
   if (owner && owner !== session) {
-    // Not when the client has restarted at its address.
-    if (!isSamePlace(owner, session)) ensureFleetMetrics(ctx.metrics).identityConflicts++;
+    ensureFleetMetrics(ctx.metrics).identityConflicts++;
     ctx.app.debug(`[fleet] ${identity.self} moved from ${owner.key} to ${session.key}`);
     leaveFleet(ctx, owner);
   }
   const existing = session.fleet;
-  const keepStream = !!existing && existing.self === identity.self;
-  if (keepStream) {
-    existing!.nonce = identity.nonce;
-    existing!.pathFilter = identity.pathFilter ?? null;
+  const keepStream = existing?.self === identity.self;
+  if (existing && keepStream) {
+    existing.nonce = identity.nonce;
+    existing.pathFilter = identity.pathFilter ?? null;
     // A newer HELLO may ask for a different rate; the bucket refill caps
     // any tokens above the new depth.
-    existing!.bytesPerSec = sessionRateCeiling(ctx, identity);
+    existing.bytesPerSec = sessionRateCeiling(ctx, identity);
   } else {
-    // Carry the snapshot time over: a client that keeps restarting must not get a
-    // fresh snapshot allowance each time.
-    const { snapshotAt = 0 } = ctx.fleet!.helloMarks.get(identity.self) ?? {};
     leaveFleet(ctx, session);
     session.fleet = createSessionState(ctx, identity);
-    // The clock can have been set back since.
-    session.fleet.lastSnapshotAt = snapshotAt <= Date.now() ? snapshotAt : 0;
   }
-  session.fleet!.lastHello = order;
   ctx.fleet!.members.set(identity.self, session.key);
-  Object.assign(ctx.runs.get(session.key) ?? {}, { vessel: identity.self });
   refreshMemberCount(ctx);
   return !keepStream;
 }
@@ -141,24 +116,12 @@ function deferHello(ctx: ServerContext, session: ClientSession): void {
   ctx.app.debug(`[fleet] own vessel ID not resolved yet; fleet HELLO from ${session.key} deferred`);
 }
 
-/** Handle the fleet part of an authenticated HELLO. */
+/** Handle the fleet part of a HELLO that is newer than the last one of its client. */
 export function handleFleetHello(
   ctx: ServerContext,
   session: ClientSession,
   info: Record<string, unknown>
 ): void {
-  const order = helloOrder(info);
-  // A client's HELLOs are strictly ordered (fleet-replay HelloOrder), so a
-  // HELLO not newer than the one this fleet session was accepted with is a
-  // replay.
-  // Checked before anything else: a replayed HELLO without a fleet request,
-  // or with a broken identity, would otherwise take the session out of the
-  // fleet and let an older HELLO claim the vessel from another address.
-  if (session.fleet && !helloNewer(order, session.fleet.lastHello)) {
-    ensureFleetMetrics(ctx.metrics).replayedHellos++;
-    ctx.app.debug(`[fleet] stale HELLO on fleet session ${session.key} ignored`);
-    return;
-  }
   const identity = readHelloIdentity(ctx, session, info);
   if (!identity) {
     return;
@@ -186,16 +149,19 @@ export function handleFleetHello(
     ctx.app.debug(`[fleet] ${session.key} declared the server's own vessel; refused`);
     leaveFleet(ctx, session);
     // Answer, so the client reports `declined` instead of waiting it out as
-    // `not-offered` and blaming the server version.
+    // `not-offered`.
     void answer(false);
     return;
   }
-  if (helloReplayed(ctx, session, identity, memberSession(ctx, identity.self), order)) {
+  const owner = memberSession(ctx, identity.self);
+  if (owner && owner.run.epoch > session.run.epoch) {
+    // Of an earlier start of this client, or of another one on the vessel: somebody can have
+    // recorded it. The origin check would then drop what the vessel itself sends.
     ensureFleetMetrics(ctx.metrics).replayedHellos++;
-    ctx.app.debug(`[fleet] replayed fleet HELLO for ${identity.self} from ${session.key} ignored`);
+    ctx.app.debug(`[fleet] older fleet HELLO for ${identity.self} from ${session.key} ignored`);
     return;
   }
-  const newStream = claimMembership(ctx, session, identity, order);
+  const newStream = claimMembership(ctx, session, identity);
   void answer(true);
   if (newStream) {
     queueJoinSnapshots(ctx, session, identity.self);

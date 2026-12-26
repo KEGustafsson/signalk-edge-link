@@ -14,8 +14,6 @@ import { BondingManager } from "../../bonding";
 import {
   HELLO_REFRESH_INTERVAL_MS,
   HELLO_AFTER_SILENCE_MS,
-  HELLO_REPEAT_MS,
-  HELLO_REHANDSHAKE_ACK_IDLE_MS,
   HELLO_RETRY_BASE_MS,
   HELLO_RETRY_MAX_MS
 } from "../../../foundation/constants";
@@ -26,35 +24,16 @@ import { encodeSenderIdentity } from "../../../codec/sender-identity";
 import type { ClientContext } from "./context";
 import { handleControlPacket } from "./control-packets";
 import { fleetHelloFields } from "./fleet";
-import { ackWaitMs, startRecoveryBurstIfNeeded } from "./reliability";
+import { ackWaitMs } from "./reliability";
+import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
 import { resetSourceElision } from "../../../codec/source-elision";
-import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
+import { serialDistance } from "../../../foundation/serial";
 
 /** First retry of a failed bonding initialisation; doubles up to the max. */
 const BONDING_INIT_RETRY_BASE_MS = 5000;
 const BONDING_INIT_RETRY_MAX_MS = 60000;
-
-/**
- * HELLO `resync` field while a link-switch resync is unconfirmed. The server
- * then drops its expected sequence and value-dedup cache for this peer; an
- * older server ignores the field.
- */
-function resyncHelloField(ctx: ClientContext): { resync?: boolean } {
-  return ctx.mut.pendingResync ? { resync: true } : {};
-}
-
-/**
- * Reset the sender-side baselines a resync HELLO asks the server to drop, so
- * the deltas that follow carry absolute values for every path and a full
- * source object for every source, as at every other baseline reset.
- */
-function resetSendBaselines(ctx: ClientContext): void {
-  resetValueDedupState(ctx.dedupState);
-  resetPathThrottleState(ctx.throttleState);
-  resetSourceElision(ctx.state);
-}
 
 /**
  * Send a message via UDP with retry logic (delegates to shared utility).
@@ -155,51 +134,52 @@ function vesselHelloField({ app, state }: ClientContext): { vessel?: string } {
 }
 
 /**
- * Send a HELLO packet to identify this client to the server. Callers MUST
- * invoke this once after socket creation and again after every socket
- * recovery, otherwise the server drops every client-published telemetry delta.
+ * The HELLO as of now. It names this run of the client, which all of its other packets are bound
+ * to, and the oldest DATA that the client still has.
+ */
+function buildHello(ctx: ClientContext): Buffer {
+  const { state, packetBuilder, retransmitQueue } = ctx;
+  return packetBuilder.buildHelloPacket({
+    clientId: state.instanceId || "",
+    instanceId: state.instanceId || "",
+    oldest: retransmitQueue.oldestSequence() ?? undefined,
+    resync: ctx.mut.hasSwitchedLink,
+    ...pathDictionaryHelloField(ctx),
+    ...vesselHelloField(ctx),
+    ...fleetHelloFields(ctx)
+  });
+}
+
+/**
+ * Send a HELLO packet. The server takes other packets of this client only from the address and
+ * port that its last HELLO came from, and answers there. So callers MUST invoke this once after
+ * socket creation and again after every socket recovery.
  */
 export async function sendHello(
   ctx: ClientContext,
   udpAddress: string,
-  udpPort: number,
-  options: { resync?: boolean } = {}
+  udpPort: number
 ): Promise<void> {
-  const { app, state, packetBuilder, protocolVersion, connectionEpoch, mut } = ctx;
+  const { app, state, mut, packetBuilder } = ctx;
 
   // A new handshake attempt supersedes any in-flight retry schedule.
   stopHelloRetry(ctx);
   mut.helloAcknowledged = false;
   mut.helloRetryDelay = HELLO_RETRY_BASE_MS;
-  mut.lastHelloSentAt = Date.now();
-  if (options.resync) {
-    mut.pendingResync = true;
-  }
-  if (mut.pendingResync) {
-    resetSendBaselines(ctx);
-  }
+  mut.lastHelloSentAt = performance.now();
 
   try {
-    const helloPacket = packetBuilder.buildHelloPacket({
-      protocolVersion,
-      clientId: state.instanceId || "",
-      instanceId: state.instanceId || "",
-      epoch: connectionEpoch,
-      ...pathDictionaryHelloField(ctx),
-      ...vesselHelloField(ctx),
-      ...fleetHelloFields(ctx),
-      ...resyncHelloField(ctx)
-    });
-    await udpSendAsync(ctx, helloPacket, udpAddress, udpPort);
+    const hello = buildHello(ctx);
+    mut.helloSince = packetBuilder.getLastHelloTimestamp();
+    await udpSendAsync(ctx, hello, udpAddress, udpPort);
     state.lastPacketTime = Date.now();
     app.debug("v3 HELLO sent");
   } catch (err: unknown) {
     app.debug(`v3 HELLO send failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // HELLO is unacknowledged at the packet level, so a single lost datagram
-  // would otherwise leave this peer unidentified for the life of the session,
-  // and its telemetry dropped. Keep retrying until a control packet proves otherwise.
+  // A single lost datagram would otherwise leave the server without anything from this client.
+  // Keep retrying until the server answers.
   scheduleHelloRetry(ctx, udpAddress, udpPort);
 }
 
@@ -213,36 +193,37 @@ export function stopHelloRetry(ctx: ClientContext): void {
 }
 
 /**
- * Mark the HELLO handshake confirmed. Any control packet from the server proves
- * it has a session bound to this source port, which is exactly what HELLO
- * establishes.
+ * Whether an ACK is the first answer to the last HELLO: then the server knows where this client
+ * is now. `answered` names the HELLO that the server has had last, by the low 32 bits of its
+ * timestamp. If that is an earlier one, the ACK can be a recorded one, or a repeated one that has
+ * come the way which the client used before.
  */
-export function confirmHelloAcknowledged(ctx: ClientContext): void {
-  const { mut } = ctx;
-  mut.serverConfirmed = true;
-  if (mut.helloAcknowledged) return;
+export function isAnswerToHello(ctx: ClientContext, answered: number): boolean {
+  const { mut, packetBuilder } = ctx;
+  if (mut.helloAcknowledged) return false;
+  const latest = packetBuilder.getLastHelloTimestamp();
+  if (serialDistance(mut.helloSince, answered) > latest - mut.helloSince) return false;
   mut.helloAcknowledged = true;
-  mut.pendingResync = false;
+  mut.hasSwitchedLink = false;
   stopHelloRetry(ctx);
   ctx.app.debug("v3 HELLO handshake confirmed");
+  return true;
 }
 
 /**
- * Re-run the handshake when a previously confirmed session has gone silent.
+ * Say HELLO again when the server does not acknowledge DATA any more.
  *
- * `confirmHelloAcknowledged` latches, which is right for the initial handshake
- * but leaves no way back if the *peer* loses the session afterwards — a server
- * restart drops the epoch that bound packets need, and a NAT rebind moves us to
- * a source port where it does not answer. Either way no ACK tells us that
- * something is wrong, so silence is the only signal available.
+ * It can have restarted, and does not know this client then. Or a router has given the client
+ * another address or port, and the server does not know whose packets come from there. It takes
+ * none of them until a HELLO arrives, and nothing but its silence tells. When it answers, the
+ * client sends again what was not acknowledged (receiveACK).
  *
- * Called from the metrics tick. Sending a redundant HELLO is cheap and
- * idempotent server-side; staying silent is not recoverable.
+ * Called from the metrics tick. In any other case, the HELLO only tells the server not to wait for
+ * what this client no longer has.
  */
 export function maybeRehandshake(ctx: ClientContext): void {
   const { state, mut } = ctx;
   if (state.stopped || !mut.helloAcknowledged) return;
-  if (ctx.protocolVersion < 3) return;
 
   const options = state.options;
   if (!options || !options.udpAddress) return;
@@ -253,51 +234,17 @@ export function maybeRehandshake(ctx: ClientContext): void {
 
   // Waiting time, not time since the last ACK: a quiet period before the
   // first packet after it is not silence from the server.
-  if (ackWaitMs(ctx) < HELLO_REHANDSHAKE_ACK_IDLE_MS) return;
+  if (ackWaitMs(ctx) < HELLO_AFTER_SILENCE_MS) return;
+  // The server can know this client and still wait for a packet that is lost for good.
+  if (performance.now() - mut.lastHelloSentAt < HELLO_AFTER_SILENCE_MS) return;
 
-  ctx.app.debug(
-    `v3 no ACK for ${HELLO_REHANDSHAKE_ACK_IDLE_MS}ms with packets outstanding — re-running HELLO handshake`
-  );
+  ctx.app.debug(`v3 no ACK for ${HELLO_AFTER_SILENCE_MS}ms with packets outstanding — HELLO again`);
   // Resets `helloAcknowledged` and restarts the retry chain.
   void sendHello(ctx, options.udpAddress, options.udpPort);
 }
 
-/**
- * Introduce this client once more when the server answers after a silence.
- *
- * An outage or a change of network can leave the server with a new session that
- * DATA created. It acknowledges that DATA, which ends the HELLO retries, while
- * no HELLO got through: the server would not know who sends, and drop the
- * telemetry, until the next periodic HELLO.
- *
- * @param waitedMs - ackWaitMs before the ACK that just arrived
- */
-export function greetAfterSilence(ctx: ClientContext, waitedMs: number): void {
-  const { state, mut } = ctx;
-  if (state.stopped || mut.pipelineStopped || ctx.protocolVersion < 3) return;
-  if (waitedMs < HELLO_AFTER_SILENCE_MS) return;
-  // An ACK that was not accepted did not end the wait.
-  if (ackWaitMs(ctx) >= waitedMs || !state.options?.udpAddress) return;
-  ctx.app.debug(`v3 server answers after ${Math.round(waitedMs)}ms — sending HELLO again`);
-  void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
-  // The next ACK ends its retries as well, whether it arrived or not.
-  stopHelloRepeat(ctx);
-  mut.helloRepeatTimer = setTimeout(() => {
-    mut.helloRepeatTimer = null;
-    if (state.stopped || mut.pipelineStopped || !state.options?.udpAddress) return;
-    void sendHello(ctx, state.options.udpAddress, state.options.udpPort);
-  }, HELLO_REPEAT_MS);
-  mut.helloRepeatTimer.unref?.();
-}
-
-/** Cancel the repeat of a HELLO sent after a silence. */
-export function stopHelloRepeat({ mut }: ClientContext): void {
-  if (mut.helloRepeatTimer) clearTimeout(mut.helloRepeatTimer);
-  mut.helloRepeatTimer = null;
-}
-
 function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: number): void {
-  const { app, state, packetBuilder, protocolVersion, connectionEpoch, mut } = ctx;
+  const { app, state, mut } = ctx;
   // This pipeline's own flag as well as `state.stopped`: a HELLO still in
   // flight at stop() gets here after a restart has cleared the shared flag,
   // and must not rearm retries on the stopped pipeline.
@@ -310,24 +257,9 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
 
     (async () => {
       try {
-        if (mut.pendingResync) {
-          // The server resets its dedup cache on every resync HELLO it sees,
-          // so the client's baseline has to restart with each one.
-          resetSendBaselines(ctx);
-        }
-        const helloPacket = packetBuilder.buildHelloPacket({
-          protocolVersion,
-          clientId: state.instanceId || "",
-          instanceId: state.instanceId || "",
-          epoch: connectionEpoch,
-          ...pathDictionaryHelloField(ctx),
-          ...vesselHelloField(ctx),
-          ...fleetHelloFields(ctx),
-          ...resyncHelloField(ctx)
-        });
-        await udpSendAsync(ctx, helloPacket, udpAddress, udpPort);
+        await udpSendAsync(ctx, buildHello(ctx), udpAddress, udpPort);
         state.lastPacketTime = Date.now();
-        mut.lastHelloSentAt = Date.now();
+        mut.lastHelloSentAt = performance.now();
         app.debug(`v3 HELLO retried (backoff ${mut.helloRetryDelay}ms)`);
       } catch (err: unknown) {
         app.debug(`v3 HELLO retry failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -344,39 +276,35 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
 }
 
 /**
- * Re-send HELLO on a fixed cadence so a server that lost its session state
- * without going silent regains this client's identity.
- * `maybeRehandshake` only covers the silent case: a server restarted faster
- * than the ACK-idle threshold (or a session idle-expired and re-minted by
- * DATA) resumes ACKing immediately, so the idle triggers never fire and the
- * re-minted session keeps no client identity — telemetry unattributed — for the
- * life of the connection.
+ * Re-send HELLO on a fixed cadence. A server that has restarted learns of an idle client by it,
+ * which has nothing to be acknowledged, and any server the name of the vessel, if that was not
+ * known yet or has changed.
  */
 export function maybeRefreshHello(ctx: ClientContext, udpAddress: string, udpPort: number): void {
   const { state, mut } = ctx;
-  if (state.stopped || ctx.protocolVersion < 3) return;
-  if (Date.now() - mut.lastHelloSentAt < HELLO_REFRESH_INTERVAL_MS) return;
+  if (state.stopped) return;
+  if (performance.now() - mut.lastHelloSentAt < HELLO_REFRESH_INTERVAL_MS) return;
   ctx.app.debug("v3 periodic HELLO refresh");
   void sendHello(ctx, udpAddress, udpPort);
 }
 
 /**
- * Re-handshake after a bonding failover or failback. The session behind the
- * new link may hold an expected sequence and value-dedup cache from before the
- * last switch, so the HELLO asks the server to resync, the client restarts its
- * own dedup/throttle baselines, and a recovery burst resends what the old link
- * left unacknowledged.
+ * Go on over the other link after a bonding failover or failback. When the server has answered
+ * there, the client sends again what the old link left unacknowledged (receiveACK).
+ *
+ * The other link usually ends at another server connection. That does not know the last values
+ * and sources, so they are sent in full again.
  */
 export async function resyncAfterLinkSwitch(
   ctx: ClientContext,
   udpAddress: string,
   udpPort: number
 ): Promise<void> {
-  await sendHello(ctx, udpAddress, udpPort, { resync: true });
-  // The pipeline's own flag too: a restart of the connection while the HELLO
-  // was in flight clears the shared state.stopped.
-  if (ctx.state.stopped || ctx.mut.pipelineStopped) return;
-  startRecoveryBurstIfNeeded(ctx, Infinity, { address: udpAddress, port: udpPort });
+  ctx.mut.hasSwitchedLink = true;
+  resetValueDedupState(ctx.dedupState);
+  resetPathThrottleState(ctx.throttleState);
+  resetSourceElision(ctx.state);
+  await sendHello(ctx, udpAddress, udpPort);
 }
 
 export function startHeartbeat(

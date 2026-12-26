@@ -699,6 +699,20 @@ describe("sanitizeConnectionConfig", () => {
   });
 });
 
+// Also values that were refused then.
+test.each([
+  [{ authenticatedHeaders: true, epochBoundAuth: true }],
+  [{ authenticatedHeaders: false, epochBoundAuth: true }],
+  [{ authenticatedHeaders: "no", epochBoundAuth: 1, protocolVersion: 1 }]
+])("options of versions before 5.0.0 are dropped: %j", (old) => {
+  for (const connection of [makeValidClient(old), makeValidServer(old)]) {
+    expect(validateConnectionConfig(connection)).toBeNull();
+    const kept = Object.keys(sanitizeConnectionConfig(connection));
+    expect(kept).toContain("secretKey");
+    expect(kept.filter((key) => key in old && key !== "protocolVersion")).toEqual([]);
+  }
+});
+
 describe("skipOwnData validation", () => {
   test("accepts skipOwnData on a client connection", () => {
     expect(validateConnectionConfig(makeValidClient({ skipOwnData: true }))).toBeNull();

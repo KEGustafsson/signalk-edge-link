@@ -23,7 +23,7 @@ scope: full repo
 - Encrypted UDP peer - Client/server data transfer between Signal K instances.
   - Integration method: UDP sockets from Node `dgram`.
   - Wire protocols: v1 encrypted payloads in `src/transport/pipeline/v1.ts`; v2/v3 packetized reliable transport in `src/transport/pipeline/reliable-client.ts`, `src/transport/pipeline/reliable-server.ts`, and `src/codec/packet-codec.ts`.
-  - Auth/confidentiality: shared `secretKey` with AES-256-GCM; v3 adds HMAC-authenticated control packets.
+  - Auth/confidentiality: shared `secretKey` with AES-256-GCM; v3 adds an HMAC tag on every packet.
   - Operational requirement: both ends must match `protocolVersion`, `secretKey`, `useMsgpack`, `usePathDictionary`, and `stretchAsciiKey`.
 
 **Signal K Admin / Web UI Host:**
@@ -60,7 +60,7 @@ scope: full repo
 
 - Instance registry - `src/index.ts` owns a `Map` of active instances.
 - Per-instance mutable state - `src/app/connection.ts` owns sockets, timers, watchers, metrics, and subscriptions.
-- Client sessions - `src/transport/pipeline/reliable-server.ts` tracks remote clients by run (the `epoch` in their HELLO), wherever their packets come from.
+- Client sessions - `src/transport/pipeline/reliable-server.ts` tracks remote clients by run (the `epoch` in their HELLO), at the address and port of their last HELLO.
 - Source registry - `src/source-replication.ts` tracks source identities observed from incoming deltas.
 
 ## Authentication & Identity
