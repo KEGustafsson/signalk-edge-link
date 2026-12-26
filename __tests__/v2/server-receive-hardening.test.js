@@ -392,11 +392,15 @@ describe("sessions", () => {
     jest.advanceTimersByTime(1);
     await receive(clients[0].heartbeat(), { ...HERE, port: 1 });
     await receive(startClient(1000).hello(), { ...HERE, port: 1000 });
-    const epochs = [...ctx.clientSessions.values()].map(({ run }) => run.epoch);
-    expect(epochs).toEqual([1, ...range(3, MAX_CLIENT_SESSIONS - 2), 1000]);
-    // That one only has to go on.
+    const epochs = () => [...ctx.clientSessions.values()].map(({ run }) => run.epoch);
+    const others = range(3, MAX_CLIENT_SESSIONS - 2);
+    expect(epochs()).toEqual([1, ...others, 1000]);
+    // That one only has to go on. A heartbeat can be a late one, so it takes no place from others.
+    jest.advanceTimersByTime(1);
     await receive(clients[1].heartbeat(), { ...HERE, port: 2 });
-    expect(ctx.clientSessions.has(`${HERE.address}:2`)).toBe(true);
+    expect(epochs()).toEqual([1, ...others, 1000]);
+    await receive(clients[1].data(1), { ...HERE, port: 2 });
+    expect(epochs()).toEqual([1, ...others.slice(1), 1000, 2]);
   });
 
   test("clients at one address cannot take more than half of the places from others", async () => {

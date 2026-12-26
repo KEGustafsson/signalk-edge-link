@@ -13,6 +13,7 @@
  */
 
 import { randomInt } from "node:crypto";
+import { join } from "node:path";
 import { loadConfigFileSafe, saveConfigFile } from "../../foundation/config-io";
 
 /** Minimal logger shape accepted by the config-io helpers. */
@@ -39,25 +40,36 @@ export function nextEpoch(last = 0): number {
   return seconds * RANDOM_PART + randomInt(RANDOM_PART);
 }
 
+/** The epoch that a file holds, or 0. */
+async function epochIn(filePath: string, logger?: Logger): Promise<number> {
+  const kept = await loadConfigFileSafe(filePath, logger);
+  const epoch = kept.status === "ok" ? (kept.data as { epoch?: unknown } | null)?.epoch : 0;
+  return Number.isSafeInteger(epoch) ? (epoch as number) : 0;
+}
+
 /**
- * The epoch for a run that starts now, above the one that is kept in the file, which it
- * replaces. If the file cannot be read or written, the client goes on: then the epoch goes up
- * as long as the clock does.
+ * The epoch for a run that starts now, above the last one, which it replaces in its file. If the
+ * file cannot be read or written, the client goes on: then the epoch goes up as long as the clock
+ * does.
  *
- * @param epochFilePath - null to keep none
+ * Versions before 5.0.0 keep theirs in a file of their own, in milliseconds. It counts here, too,
+ * but stays as it is: they go on from it after a way back.
+ *
+ * @param directory - that of the runtime files of the connection, or null to keep no epoch
  */
 export async function resolveMonotonicEpoch(
-  epochFilePath: string | null,
+  directory: string | null,
   logger?: Logger
 ): Promise<number> {
-  if (!epochFilePath) {
+  if (!directory) {
     return nextEpoch();
   }
-  const kept = await loadConfigFileSafe(epochFilePath, logger);
-  const last = kept.status === "ok" ? (kept.data as { epoch?: unknown } | null)?.epoch : 0;
-  const epoch = nextEpoch(Number.isSafeInteger(last) ? (last as number) : 0);
+  const file = join(directory, "connection_epoch.json");
+  const earlier = await epochIn(join(directory, "replay_epoch.json"), logger);
+  const last = Math.max(await epochIn(file, logger), Math.floor(earlier / 1000) * RANDOM_PART);
+  const epoch = nextEpoch(last);
   try {
-    await saveConfigFile(epochFilePath, { epoch }, logger);
+    await saveConfigFile(file, { epoch }, logger);
   } catch {
     /* best-effort persistence */
   }

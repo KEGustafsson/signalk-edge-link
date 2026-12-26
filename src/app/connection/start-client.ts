@@ -13,7 +13,7 @@
  */
 
 import dgram from "dgram";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import Monitor from "ping-monitor";
 import {
   PacketLossTracker,
@@ -31,16 +31,6 @@ import { loadConfigFileSafe } from "../../foundation/config-io";
 import { resolveMonotonicEpoch } from "../../transport/reliability/connection-epoch";
 import { createWatcherWithRecovery, initializePersistentStorage } from "../config/watcher";
 import type { ConnectionContext } from "./context";
-
-/**
- * The file for the epoch of a connection, beside its other runtime files. Versions before 5.0.0
- * have theirs in `replay_epoch.json`. It is smaller, and they go on from it after a way back.
- */
-function epochFilePath(ctx: ConnectionContext): string | null {
-  return ctx.state.deltaTimerFile
-    ? join(dirname(ctx.state.deltaTimerFile), "connection_epoch.json")
-    : null;
-}
 
 /** Load and apply the persisted delta-timer interval, falling back to default. */
 async function loadDeltaTimer(ctx: ConnectionContext): Promise<void> {
@@ -334,7 +324,10 @@ export async function startClient(ctx: ConnectionContext): Promise<void> {
 
   // Resolve the monotonic anti-replay epoch before the pipeline (and its first
   // HELLO) is built in setupReliableClient below.
-  state.connectionEpoch = await resolveMonotonicEpoch(epochFilePath(ctx), app);
+  state.connectionEpoch = await resolveMonotonicEpoch(
+    state.deltaTimerFile ? dirname(state.deltaTimerFile) : null,
+    app
+  );
 
   // Every allocation below (keepalive interval, UDP socket, metrics and
   // congestion intervals, heartbeat interval, source-snapshot interval, bonding

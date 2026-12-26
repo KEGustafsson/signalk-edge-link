@@ -80,7 +80,7 @@ In a relay chain (boat client → proxy server → proxy client → cloud server
 
 ### Replayed packets
 
-Somebody who can listen to a connection can record packets and send them again later. A copy is authentic, so the tag alone does not stop it. Therefore the server remembers for each run of a client what has arrived ([§6](protocol-v3-spec.md#replay-window)), and takes packets only from where the client's last HELLO came from ([§3](protocol-v3-spec.md#hello-packet)). So a packet that has arrived does not count again: not from another address, not after the session has ended, and not after a restart of the client.
+Somebody who can listen to a connection can record packets and send them again later. A copy is authentic, so the tag alone does not stop it. Therefore the server remembers for each run of a client what has arrived ([§6](protocol-v3-spec.md#replay-window)), and takes packets only from where the client's last HELLO came from ([§3](protocol-v3-spec.md#hello-packet)). So a packet that has arrived does not count again: not from another address, not after the session has ended, and not after a restart of the client. One that arrives for the first time counts, however late it is.
 
 This remains possible:
 

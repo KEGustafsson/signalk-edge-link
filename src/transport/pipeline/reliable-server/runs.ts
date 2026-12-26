@@ -127,7 +127,7 @@ export function runOfHello(
  * had the address before is gone: their sessions end now, and not only when they expire.
  *
  * But not that of a client that started later, because this HELLO can be late, or a recorded one.
- * If one of the others is still there, it goes on in a new session with its next packet.
+ * If one of the others is still there, its next DATA or HELLO starts a new session.
  */
 export function endPredecessors(ctx: ServerContext, run: ClientRun): void {
   for (const { key, run: other } of [...ctx.clientSessions.values()]) {

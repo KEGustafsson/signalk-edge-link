@@ -83,7 +83,7 @@ export interface ClientRun extends Place {
   readonly key: string;
   /** The timestamp of its last HELLO. That of the next one is higher. */
   greetedAt: number;
-  /** The performance.now() of its last packet that was no copy. */
+  /** The performance.now() of its last packet that was no copy, and had or started a session. */
   heardAt: number;
   clientId: string | null;
   /** The name of its connection, made unique, for the source registry. */

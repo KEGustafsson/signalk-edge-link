@@ -171,7 +171,7 @@ Retransmission limits:
 
 ### HEARTBEAT Packet
 
-Payload: a 16-byte HMAC-SHA256 authentication tag only. The client sends HEARTBEAT every `heartbeatInterval` (default 25,000 ms, range 5,000-120,000 ms) to keep NAT mappings on the path open. The server does not reply to it; RTT is measured from ACKs of DATA packets that were not retransmitted. It shows the server that the client is still there: a session ends when nothing has come from its client for 5 minutes.
+Payload: a 16-byte HMAC-SHA256 authentication tag only. The client sends HEARTBEAT every `heartbeatInterval` (default 25,000 ms, range 5,000-120,000 ms) to keep NAT mappings on the path open. The server does not reply to it; RTT is measured from ACKs of DATA packets that were not retransmitted. It keeps the session of the client, which ends when nothing has come from it for 5 minutes. But it does not start one, since a late packet can be from a client that is gone. Only HELLO and DATA do.
 
 ### HELLO Packet
 
@@ -210,7 +210,7 @@ The server refuses a HELLO without one of these: it is of a version before 5.0.0
 2. The client is now at the address and port that the HELLO came from. The server takes its other packets only from there, and sends everything for it there. Other clients can have said HELLO from the same address and port: the epoch that a packet is bound to tells whose it is. The server tries at most 8 of them: the last one to say HELLO, and those that started last.
 3. DATA before `oldest` is refused from now on and not asked for: it has arrived, or the client no longer has it. From `oldest` on, the server asks for what is missing, also for the first packet.
 4. It answers at once with an ACK, and with the requests that are due (META_REQUEST, FULL_STATUS_REQUEST). By an ACK that names this HELLO, the client knows that the server takes its packets from now on. It then sends again what has waited for an ACK for long, or what has gone over the last bonding link. An older ACK does not count: it can be repeated to an address that the client had before, or be a recorded one.
-5. If the client has just started, or was elsewhere before, the server ends the sessions of its earlier runs anywhere: they have the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. It also ends those of other clients at this address and port, if their `epoch` is lower. Should one of all these still be there, it goes on in a new session with its next packet. A session with a higher `epoch` does not end by this, because the HELLO can be late, or a recorded one.
+5. If the client has just started, or was elsewhere before, the server ends the sessions of its earlier runs anywhere: they have the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. It also ends those of other clients at this address and port, if their `epoch` is lower. Should one of all these still be there, its next DATA or HELLO starts a new session. A session with a higher `epoch` does not end by this, because the HELLO can be late, or a recorded one.
 
 A packet that belongs to no client at the address and port that it comes from is refused without an answer (`epochAuthPending`). This happens after a restart of the server, and when a router gives the client another address or port. The client notices the silence and says HELLO.
 

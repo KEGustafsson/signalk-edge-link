@@ -48,26 +48,46 @@ describe("H3 anti-replay", () => {
     expect(ctx.clientSessions.size).toBe(0);
   });
 
-  test("so does each one that carries no data", async () => {
-    const { receive, metrics, endSessions, ctx } = startServer();
-    const { hello, heartbeat, metadata, builder } = startClient(1000);
-    await receive(hello());
-    const packets = [
-      heartbeat(),
-      metadata(1, []),
-      builder.buildFleetAckPacket(7, 1),
-      builder.buildFleetNakPacket(7, [2]),
-      heartbeat()
-    ];
+  /** What a client sends besides HELLO and DATA. */
+  const others = ({ heartbeat, metadata, builder }) => [
+    heartbeat(),
+    metadata(1, []),
+    builder.buildFleetAckPacket(7, 1),
+    builder.buildFleetNakPacket(7, [2])
+  ];
+
+  test("so does each one that carries no data: it shows that the client is there, a copy does not", async () => {
+    const { receive, metrics, ctx } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    const [run] = ctx.runs.values();
+    const packets = [...others(boat), ...others(boat)];
     for (const packet of packets) {
-      endSessions();
-      await receive(packet);
-      expect(ctx.clientSessions.size).toBe(1);
-      endSessions();
-      await receive(packet);
-      expect(ctx.clientSessions.size).toBe(0);
+      for (const isNew of [true, false]) {
+        run.heardAt = 0;
+        await receive(packet);
+        expect(run.heardAt > 0).toBe(isNew);
+      }
     }
     expect(metrics.replayedPackets).toBe(packets.length);
+  });
+
+  test("only HELLO and DATA start a session: the rest can be late, from a client that is gone", async () => {
+    const { receive, endSessions, ctx } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    endSessions();
+    const [run] = ctx.runs.values();
+    run.heardAt = 0;
+    for (const packet of others(boat)) {
+      await receive(packet);
+    }
+    expect([ctx.clientSessions.size, run.heardAt]).toEqual([0, 0]);
+    await receive(boat.data(1));
+    expect(ctx.clientSessions.size).toBe(1);
+    endSessions();
+    await receive(boat.hello());
+    expect(ctx.clientSessions.size).toBe(1);
   });
 
   test("the server does not take its own packets for those of the client, if it gets them back", async () => {
@@ -91,8 +111,11 @@ describe("H3 anti-replay", () => {
     }
     expect(ctx.clientSessions.size).toBe(0);
     // Their numbers are far ahead of its own.
+    await receive(boat.data(3, { sequence: 503 }));
+    const [run] = ctx.runs.values();
+    run.heardAt = 0;
     await receive(boat.heartbeat());
-    expect(ctx.clientSessions.size).toBe(1);
+    expect(run.heardAt).toBeGreaterThan(0);
   });
 
   test.each([
@@ -256,6 +279,8 @@ describe("METADATA anti-replay", () => {
     expect(paths(app)).toEqual(["a"]);
     expect(metrics.replayedPackets).toBe(1);
     expect(ctx.clientSessions.size).toBe(0);
+    await receive(boat.hello());
+    await receive(packet);
     await receive(boat.metadata(1, [entry("b")]));
     expect(paths(app)).toEqual(["a", "b"]);
   });
@@ -269,6 +294,7 @@ describe("METADATA anti-replay", () => {
     const late = boat.metadata(1, [entry("late")]);
     await receive(boat.metadata(2, [entry("b")]));
     endSessions();
+    await receive(boat.hello());
     await receive(late);
     expect(paths(app)).toEqual(["a", "b"]);
     expect(metrics.duplicatePackets).toBe(1);

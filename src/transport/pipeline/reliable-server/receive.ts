@@ -256,6 +256,11 @@ async function dispatchByType(
     metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
     return;
   }
+  // A late one can be from a client that is gone. So it keeps a session, but does not start one.
+  if (!ctx.clientSessions.has(run.key)) {
+    app.debug(`v2 ${parsed.typeName} ignored: ${run.key} has no session`);
+    return;
+  }
   const session = sessionOf(ctx, run);
   switch (parsed.type) {
     case PacketType.METADATA:

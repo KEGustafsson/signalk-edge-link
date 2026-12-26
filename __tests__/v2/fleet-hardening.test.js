@@ -106,6 +106,12 @@ function fleetDataSent(sent) {
   return { distinct: new Set(data.map(({ sequence }) => sequence)).size, sends: data.length };
 }
 
+async function receiveAll(receive, packets) {
+  for (const packet of packets) {
+    await receive(packet);
+  }
+}
+
 /** What the server has answered to the HELLOs. */
 const helloAcks = ({ answers }, epoch = EPOCH) =>
   answers(PacketType.HELLO_ACK, epoch).map(({ to, payload }) => ({
@@ -276,20 +282,21 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.clientSessions.get(session.key)).toBe(session);
   });
 
-  test("recorded packets keep neither the session nor the vessel of a client that is gone", async () => {
-    const { ctx, receive, client, session } = await makeServer({});
+  // Recorded ones have arrived before. Late ones have not, and another client has the address now.
+  test.each([
+    ["recorded", async ({ receive }, packets) => receiveAll(receive, packets())],
+    ["late", async ({ receive }) => receive(startClient(EPOCH + 1, { name: "other" }).hello())]
+  ])("%s packets do not keep the vessel of a client that is gone", async (kind, before) => {
+    const server = await makeServer({});
+    const { ctx, receive, client, session } = server;
     const { stream } = session.fleet;
-    const recorded = [
+    const make = () => [
       client.heartbeat(),
       client.builder.buildFleetAckPacket(stream, NOTHING_YET),
       client.builder.buildFleetNakPacket(stream, [0])
     ];
-    const arrive = async () => {
-      for (const packet of recorded) {
-        await receive(packet);
-      }
-    };
-    await arrive();
+    const recorded = make();
+    await before(server, () => recorded);
     const [date, time] = [now, performance.now()];
     const clock = jest.spyOn(performance, "now");
     for (const [ms, count] of [
@@ -298,11 +305,12 @@ describe("fleet HELLO hardening", () => {
     ]) {
       now = date + ms;
       clock.mockReturnValue(time + ms);
-      await arrive();
+      await receiveAll(receive, kind === "late" ? make() : recorded);
       expireIdleSessions(ctx);
       await fleetTick(ctx);
-      expect([ctx.clientSessions.size, ctx.fleet.members.size]).toEqual([count, count]);
+      expect(ctx.fleet.members.size).toBe(count);
     }
+    expect(ctx.clientSessions.has(session.key)).toBe(false);
   });
 
   test.each([
