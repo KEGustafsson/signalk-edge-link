@@ -37,9 +37,9 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 **Replay protection is kept in memory:**
 
-- Risk: After a server restart, a captured DATA, METADATA or HELLO packet is accepted once more. So is, at any time, one that never reached the server.
-- Current mitigation: What has arrived is refused from any address, for each run of a client (`reliable-server/runs.ts`, `received-sequences.ts`, `recent-packets.ts`).
-- Residual: `epochBoundAuth` (4.0.0) still leaves METADATA, a part of the DATA from before the restart (`docs/protocol-v3-spec.md` §3, Header sequence), and runs of which a HELLO was captured as well. It is **opt-in and off by default** — both peers must enable it and both must run 4.0.0+.
+- Risk: After a server restart, packets captured together with a HELLO of a client are accepted once more. A HELLO that never reached the server can divert a client's answers to another address until then.
+- Current mitigation: Every packet is bound to one run of one client, and what has arrived is refused, also after the session has ended and after a restart of the client (`reliable-server/runs.ts`, `reliability/replay-window.ts`).
+- Residual: `docs/security.md` (Replayed packets) lists what remains possible. Closing it needs state that survives a restart, or a challenge from the server.
 
 **Management API can remain open by default for backward compatibility:**
 
@@ -107,9 +107,9 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 **In-memory client session tracking:**
 
-- Current capacity: Server pipeline limits client sessions globally (`MAX_CLIENT_SESSIONS`, enforced in `src/transport/pipeline/reliable-server/sessions.ts`) and, for clients without an epoch, per source IP (`MAX_SESSIONS_PER_IP` in `src/transport/pipeline/reliable-server/context.ts`).
+- Current capacity: Server pipeline limits client sessions globally (`MAX_CLIENT_SESSIONS`, enforced in `src/transport/pipeline/reliable-server/sessions.ts`) and remembers a limited number of client runs (`MAX_CLIENT_RUNS`, `reliable-server/runs.ts`).
 - Limit: Both caps guard resource growth but also define maximum simultaneous remote session behavior.
-- Symptoms at limit: Session eviction, rejected new sessions, and debug/error logs.
+- Symptoms at limit: Session eviction, and debug/error logs.
 - Scaling path: Adjust constants carefully with DoS and memory tests if higher fan-in is needed.
 
 **API rate limiting is process-local:**

@@ -42,7 +42,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - The advanced section opens on load for a connection whose advanced fields differ from their defaults.
 - Collapsing it does not discard hidden values; they are saved unchanged.
-- Version-gated fields are removed automatically so the config passes validation: the v1 ping fields (`testAddress`, `testPort`, `pingIntervalTime`) when a client moves to v3, and `useValueDedup` / `useCompactDeltas` when a connection moves to v1. Moving to v1 also sets `epochBoundAuth` and `fleetSharing.enabled` to `false`, because the v1 form does not show them and the server rejects them on v1.
+- Version-gated fields are removed automatically so the config passes validation: the v1 ping fields (`testAddress`, `testPort`, `pingIntervalTime`) when a client moves to v3, and `useValueDedup` / `useCompactDeltas` when a connection moves to v1. Moving to v1 also sets `fleetSharing.enabled` to `false`, because the v1 form does not show it and the server rejects it on v1.
 - Values the server accepts as aliases are shown in their canonical form: `serverType` `true` / `false` as Server / Client, `protocolVersion` `"basic"` as v1 and `"advanced"` or `2` as v3. The next save writes the canonical value.
 
 ### Saving
@@ -78,7 +78,7 @@ Three checks show how far a connection gets: it runs on this server, the other e
 - A Basic (v1) client cannot check contact, because its server never answers. It reads "Sending data, delivery not confirmed".
 - Data means vessel data. The plugin's own telemetry keeps flowing when the instruments are off and does not count.
 - A status that needs action rests on what happens now. Counters that only grow, such as dropped updates, appear as folded notes.
-- When one of these differs between the two ends, the server names it: the mode, the key, `authenticatedHeaders`, or `epochBoundAuth` if it is on at the server only. If that is on at the client only, the client reports replies that cannot be verified. A differing `stretchAsciiKey` looks like a differing key. An Advanced client without answers can only list what to check.
+- When the mode or the key differs between the two ends, the server names it. If one end of an Advanced link runs a version before 5.0.0, the other end does. A differing `stretchAsciiKey` looks like a differing key. An Advanced client without answers can only list what to check.
 - Packets that are not Edge Link's, or that come from an Edge Link with another key in the other mode, are noted and change no status: anything on the internet can send them. A packet that looks like one of this connection but does not open with its key is reported as a key that differs. Its sender is unknown too, so this needs attention only while no sender is in contact, and is noted otherwise. Basic packets have no recognisable form, so a Basic server reports most unknown packets this way.
 - A server with several senders works while any of them is in contact. An Advanced server lists them by their vessel's name, or by their connection ID when the client did not send one. A vessel that went quiet is noted and stays in the list, up to 100 of them until the connection restarts.
 
@@ -111,7 +111,7 @@ Each setting on **What to send** loads its file separately. If that fails, it sh
 
 ### Fleet sharing
 
-While fleet sharing runs, Details shows its state and counters. On a client the state is one of `active`, `offered`, `declined`, `not-offered` or `disabled`, with an explanation; `declined` and `not-offered` also appear in the status. On a server, a vessel whose client restarts with a new port counts as an identity conflict, so that counter alone is not a fault. Field definitions: [metrics.md — Fleet Sharing Metrics](metrics.md#fleet-sharing-metrics).
+While fleet sharing runs, Details shows its state and counters. On a client the state is one of `active`, `offered`, `declined`, `not-offered` or `disabled`, with an explanation; `declined` and `not-offered` also appear in the status. Field definitions: [metrics.md — Fleet Sharing Metrics](metrics.md#fleet-sharing-metrics).
 
 ### Reading `N/A` under Network Quality
 
@@ -119,7 +119,7 @@ While fleet sharing runs, Details shows its state and counters. On a client the 
 
 - **Client:** RTT and Jitter read `N/A` until the first ACK has been timed, and Link Quality says "No round trip measured yet". `N/A` with a climbing Queue Depth means traffic leaves and nothing comes back; check Rejected Control Packets next.
 - **Server:** a server measures no latency itself; all network-quality figures come from client telemetry. They read `N/A` until the first report arrives, and Link Quality says "Awaiting client telemetry".
-- Each field is reported separately, so one field can be `N/A` while others have values, for example with a peer on an older version or a field the ingest validator rejected.
+- Each field is reported separately, so one field can be `N/A` while others have values, for example when the client has not measured it yet, or the ingest validator rejected it.
 - **Link Quality** is shown only when RTT, jitter, packet loss and retransmit rate are all present.
 
 The Congestion Control and Connection Bonding cards use `N/A` the same way. Congestion Control shows Avg RTT and Avg Packet Loss as `N/A` while both are still 0 (no ACK has reached the controller yet). Connection Bonding shows a link's RTT as `N/A` until a heartbeat has been answered and its Packet Loss as `N/A` until a heartbeat has been sent; a link in the `UNKNOWN` state (before its first health check) has a grey badge, `ACTIVE` and `STANDBY` green, `DOWN` red. While a **Force Failover** request is in flight the button reads "Failing over…" and is disabled.
@@ -136,8 +136,7 @@ A relay runs two connections in one Signal K instance: a server that receives ho
 
 - **Server connection:** the vessel's link. RTT, jitter and Link Quality come from the vessel's client telemetry and read `N/A` until that client reports.
 - **Client connection:** the relay's own link to shore, measured from its own ACKs like any client.
-- The hops are independent: separate keys, handshakes and epochs, reliability settings and `epochBoundAuth` values. Each hop's two ends must agree; the two hops need not.
-- Both ends of a hop must run 4.0.0 or later for that hop to report RTT and jitter, because a receiver reports what its peer sends.
+- The hops are independent: separate keys, handshakes and reliability settings. Each hop's two ends must agree; the two hops need not.
 - With fleet sharing, each connection has its own Fleet Sharing section: the server's shows the fleet of vessels connected to the relay, the client's shows the relay's membership in the upstream fleet. Which vessels cross the relay: [Relays](configuration-reference.md#fleet-sharing-advancedv3-only).
 
 A healthy relay shows both connections as working. If the client is in contact and the server waits for its first data, hop 2 works and hop 1 has not delivered yet; check the vessel upstream. The client reads as working even then if the relay has data of its own.
