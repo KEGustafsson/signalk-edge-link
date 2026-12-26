@@ -75,6 +75,8 @@ export interface ClientMutableState {
    * of the wait that ackWaitMs measures; expiry does not move it.
    */
   unansweredSince: number | null;
+  /** Whether an ACK has ever acknowledged DATA, on any link. */
+  hasDelivered: boolean;
   lastAckRinfo: { address: string; port: number } | null;
   recoveryDrainTimer: ReturnType<typeof setInterval> | null;
   /**
@@ -210,6 +212,7 @@ export function createMutableState(): ClientMutableState {
     lastAckedSeq: null,
     lastAckAt: performance.now(),
     unansweredSince: null,
+    hasDelivered: false,
     lastAckRinfo: null,
     recoveryDrainTimer: null,
     recoveryHorizonSeq: null,

@@ -113,7 +113,11 @@ async function send(pair, sog) {
 /** Acknowledge everything up to `seq` to the client, as the server would. */
 async function ackClient(pair, seq) {
   const { _connectionEpoch: connectionEpoch } = pair.client.getPacketBuilder();
-  const ack = new PacketBuilder({ secretKey, connectionEpoch }).buildACKPacket(seq);
+  const ack = new PacketBuilder({
+    secretKey,
+    connectionEpoch,
+    initialSequence: 1
+  }).buildACKPacket(seq);
   await pair.client.handleControlPacket(ack, { ...SERVER, family: "IPv4", size: ack.length });
 }
 

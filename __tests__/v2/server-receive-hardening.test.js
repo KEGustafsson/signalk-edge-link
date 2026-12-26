@@ -269,6 +269,41 @@ describe("F5: a value that is the same as the last one", () => {
     expect(values()).toEqual(["A", "A"]);
     expect(answers(PacketType.FULL_STATUS_REQUEST, 2000)).toMatchObject([{ to: "10.0.0.6:7000" }]);
   });
+
+  // The session can have ended because the server is full.
+  test("is not taken for an older one after another session, while a packet is missing", async () => {
+    const { client, receive, endSessions, values, answers } = await connect();
+    const send = (value, path) => client.data(value, path && { path });
+    const [first, , late, newest] = [send(1), send("lost", "other"), send(2), send(3)];
+    await receive(first);
+    await receive(newest);
+    endSessions();
+    // The new session does not know the 3, and gets the 2 after it.
+    for (const packet of [late, send(SAME), send(SAME)]) {
+      await receive(packet);
+    }
+    expect(values()).toEqual([1, 3, 2]);
+    expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(1);
+  });
+
+  // The first packets arrive in one session, the late ones in the next. "lost" never does.
+  test.each([
+    ["means a value that the new session does not know", [1, "lost", 2, 3, SAME, 4], [1, 3, 4, 2]],
+    ["follows one that it knows", [1, "lost", 3, 2, SAME, 4], [1, 3, 4, 2, 2]]
+  ])("when it is late itself, and %s", async (_, sent, expected) => {
+    const { client, receive, endSessions, values } = await connect();
+    const packets = sent.map((v) => client.data(v, v === "lost" ? { path: "other" } : {}));
+    const late = sent.flatMap((v, i) => (v === 2 || v === SAME ? [packets[i]] : []));
+    const first = packets.filter((packet, i) => sent[i] !== "lost" && !late.includes(packet));
+    for (const packet of first) {
+      await receive(packet);
+    }
+    endSessions();
+    for (const packet of late) {
+      await receive(packet);
+    }
+    expect(values()).toEqual(expected);
+  });
 });
 
 describe("the share of lost packets", () => {
@@ -541,6 +576,15 @@ describe("ACKs", () => {
     expect(payload.readUInt32BE(4)).toBe(1024);
     expect(payload.readUInt16BE(8)).toBe(80);
   });
+});
+
+test("a server whose socket is down does not fill the log, although a packet is missing", async () => {
+  const { client, receive, ctx, app } = await connect();
+  await receive(client.data(1));
+  await receive(client.data(3, { sequence: 12 }));
+  ctx.state.socketUdp = null;
+  await jest.advanceTimersByTimeAsync(3_600_000);
+  expect(app.error).not.toHaveBeenCalled();
 });
 
 describe("I2: path dictionary identifier", () => {

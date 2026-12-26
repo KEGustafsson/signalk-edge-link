@@ -730,12 +730,12 @@ Fleet sharing is an additive extension of protocol v3: the version byte stays `0
 
 ### 15.1 Negotiation
 
-1. A client with `fleetSharing.enabled` adds `"fleet-v1"` to the HELLO `capabilities` array and a `fleet` field (§15.2).
+1. A client with `fleetSharing.enabled` adds `"fleet-v1"` to the HELLO `capabilities` array and a `fleet` field (§15.2). If that makes the HELLO longer than 1200 bytes, the client leaves `fleet` out when it repeats this HELLO: a network that drops longer packets would else keep out its data, too. Without `fleet`, a server leaves the membership of the client as it is.
 2. A server that receives such a HELLO answers with HELLO_ACK (§15.3). `accepted` contains `"fleet-v1"` only when the server's own `fleetSharing.enabled` is true.
 3. The server sends FLEET_DATA only to sessions it has accepted. The client sends FLEET_ACK and FLEET_NAK only after it has received a HELLO_ACK accepting `fleet-v1`.
 4. On adopting a stream the client sends FLEET_ACK with that stream and cumulative sequence `0xFFFFFFFF` (nothing received yet). It also answers every later HELLO_ACK for that stream, keepalives included, with a FLEET_ACK, so a lost confirmation is repeated at the next keepalive. Until a FLEET_ACK or FLEET_NAK naming the stream arrives, the server has at most one FLEET_DATA in flight to the session and starts a new one at most once every 20 s (the keepalive interval), counting from the previous one even after it is abandoned. This proves the client receives at the address the HELLO came from, so a HELLO with a spoofed source draws one FLEET_DATA, with its retransmits, per 20 s.
 
-The client reports `not-offered` after three HELLOs without a HELLO_ACK and keeps the uplink working. The server was unreachable for those three HELLOs then, for example at vessel start-up or during a downlink outage, or it does not know its own vessel ID yet (§15.6), or the vessel is in the fleet with another client that started later (§15.7). While `not-offered`, the client sends a HELLO every 60 s once the server answers its uplink; the first HELLO_ACK accepting `fleet-v1`, or FLEET_DATA on the current stream, makes it `active` again.
+The client reports `not-offered` after three HELLOs without a HELLO_ACK and keeps the uplink working. The server was unreachable for those three HELLOs then, for example at vessel start-up or during a downlink outage, or it does not know its own vessel ID yet (§15.6), or the vessel is in the fleet with another client that started later (§15.7), or the network drops a HELLO that is long because of its `pathFilter`. While `not-offered`, the client sends a HELLO every 60 s once the server answers its uplink; the first HELLO_ACK accepting `fleet-v1`, or FLEET_DATA on the current stream, makes it `active` again.
 
 ### 15.2 HELLO `fleet` field
 

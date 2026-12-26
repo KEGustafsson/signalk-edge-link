@@ -10,7 +10,7 @@
  */
 
 import { isIP } from "net";
-import { PacketType, UnboundPacketError } from "../../../codec/packet-codec";
+import { PacketType, UnboundPacketError, type ParsedPacket } from "../../../codec/packet-codec";
 import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
 import { receiveACK, receiveNAK } from "./reliability";
@@ -193,6 +193,16 @@ function configuredPeer(
   };
 }
 
+/** A packet of the server for this client: bound to its epoch, which its HELLO has told. */
+function readAnswer({ packetParser, connectionEpoch }: ClientContext, msg: Buffer): ParsedPacket {
+  const parsed = packetParser.parseHeader(msg, { epoch: connectionEpoch });
+  // Version 4.5.0 can bind its packets, too (`epochBoundAuth`), but it numbers them all 0.
+  if (parsed.sequence === 0 && parsed.type !== PacketType.FLEET_DATA) {
+    throw new UnboundPacketError();
+  }
+  return parsed;
+}
+
 /**
  * `linkName` names the bonding link the packet arrived on; undefined for the
  * plain client socket.
@@ -218,8 +228,7 @@ export async function handleControlPacket(
     }
     mut.monitoringHooks?.packetCapture?.capture(msg, "recv", rinfo);
 
-    // What is for this client is bound to its epoch, which its HELLO has told the server.
-    const parsed = packetParser.parseHeader(msg, { epoch: ctx.connectionEpoch });
+    const parsed = readAnswer(ctx, msg);
 
     const onActiveLink = arrivedOnActiveLink(ctx, linkName);
     if (onActiveLink) {

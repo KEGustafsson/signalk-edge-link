@@ -153,11 +153,12 @@ See [bonding.md](bonding.md).
 | `not-offered` | Three HELLOs got no answer                                                                                   | See below. The uplink keeps working either way                                                                                                                                                                                                         |
 | `active`      | The server accepted fleet sharing and the client uses its fleet stream                                       | Other vessels appear once they are members and uplink data; see the symptoms below                                                                                                                                                                     |
 
-`not-offered` has three causes:
+`not-offered` has four causes:
 
 - Uplink also shows no traffic: nothing reaches the server. Check the server address and port, firewalls on the path, and that the server is running. The client keeps sending a HELLO every few seconds, so a server unreachable at start-up is picked up once it answers.
 - The hub cannot yet resolve its own vessel ID (no `mmsi` or `uuid`) and `includeServerVessel` is off: it leaves fleet requests unanswered until it can. Its `fleet.helloDeferred` rises and it logs a warning naming the cause.
 - Another client that started later has the same vessel ID, so the vessel is in the fleet with that one. The server's `fleet.replayedHellos` rises.
+- The client's `fleetSharing.pathFilter` is so long that its HELLO does not get through the network, because it needs more than one IP packet. Shorten it, for example with `navigation.*` in place of single paths.
 
 | Symptom                                                             | Check                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

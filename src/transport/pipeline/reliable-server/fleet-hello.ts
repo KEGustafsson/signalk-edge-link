@@ -41,6 +41,10 @@ function readHelloIdentity(
     leaveFleet(ctx, session);
     return null;
   }
+  if (info.fleet === undefined) {
+    // It would make this HELLO too long. It comes again with a later one.
+    return null;
+  }
   const identity = decodeFleetIdentity(info.fleet, secretKeyOf(ctx), {
     stretchAsciiKey: ctx.stretchAsciiKey
   });

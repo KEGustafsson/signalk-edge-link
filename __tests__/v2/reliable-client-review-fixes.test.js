@@ -98,7 +98,7 @@ async function sendDeltas(pipeline, count) {
   }
 }
 
-const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET, initialSequence: 1 });
 
 function ack(seq) {
   return server.buildACKPacket(seq);
@@ -226,15 +226,15 @@ describe("F28: retransmit spacing", () => {
   });
 
   test("the recovery burst counts the packets it abandons", async () => {
-    const { pipeline, metrics } = makeClient({ reliability: { maxRetransmits: 1 } });
+    const { pipeline, metrics, sent } = makeClient({ reliability: { maxRetransmits: 1 } });
+    await pipeline.sendHello(PEER.address, PEER.port);
     await sendDeltas(pipeline, 2);
     await deliver(pipeline, nak([FIRST_SEQ]));
     expect(metrics.packetsAbandoned ?? 0).toBe(0);
 
-    // An ACK after a long gap that does not cover FIRST_SEQ starts the burst.
+    // An answer after a long gap that does not cover FIRST_SEQ starts the burst.
     mono += 5000;
-    await deliver(pipeline, ack(FIRST_SEQ - 1));
-    await flush();
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
 
     expect(metrics.packetsAbandoned).toBe(1);
     expect(pipeline.getRetransmitQueue().get(FIRST_SEQ)).toBeUndefined();
@@ -738,12 +738,12 @@ describe("a retransmit batch whose later packet leaves the queue mid-batch", () 
 describe("recovery burst with packets still too recent to retransmit", () => {
   test("keeps its timer and retransmits the packet once it is old enough", async () => {
     const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port);
     await sendDeltas(pipeline, 1);
     await deliver(pipeline, nak([FIRST_SEQ])); // so its ACK does not tell the RTT
     mono += 5000; // ACK silence long enough to start a burst
     await sendDeltas(pipeline, 1); // ...but this packet is brand new
-    await deliver(pipeline, ack(FIRST_SEQ));
-    await flush();
+    await answerHello(pipeline, sent, FIRST_SEQ);
     expect(dataSequences(sent).slice(2)).toEqual([FIRST_SEQ + 1]);
 
     mono += 250; // past the 200 ms retransmit spacing
@@ -772,9 +772,10 @@ describe("recovery burst with packets still too recent to retransmit", () => {
 
   test("sends each packet once: the ACK for it can wait for an earlier one", async () => {
     const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port);
     await sendDeltas(pipeline, 2);
     mono += 5000;
-    await deliver(pipeline, ack(FIRST_SEQ - 1));
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
     for (let i = 0; i < 10; i++) {
       mono += 250;
       jest.advanceTimersByTime(200);
@@ -994,7 +995,8 @@ describe("bonding retry across a stop and restart", () => {
 describe("ACK silence is measured from the oldest packet waiting, not a quiet period", () => {
   test("the first packet after a long quiet period does not trigger a re-handshake", async () => {
     const { pipeline, sent } = makeClient();
-    await deliver(pipeline, ack(FIRST_SEQ - 1)); // handshake confirmed
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await answerHello(pipeline, sent, FIRST_SEQ - 1); // handshake confirmed
     mono += 60000; // nothing to send for a minute
     await sendDeltas(pipeline, 1);
     const hellosBefore = helloPayloads(sent).length;

@@ -340,21 +340,27 @@ function sampleRtt(ctx: ClientContext, ackedSeq: number, ackDelayMs: number): nu
  * ACK bookkeeping for the wait and liveness. An ACK covering everything sent
  * ends the wait on any link: nothing is left to wait for, so idle time after
  * it is not silence. Liveness (`lastAckAt`) needs an ACK on the active link
- * that moves the cumulative point or covers everything sent: the server
- * re-sends its last ACK on a timer, and the session behind a standby link
- * keeps ACKing after a failover; neither shows the active link delivering.
+ * that acknowledges DATA, or covers everything sent after one that did: the
+ * server re-sends its last ACK on a timer, and the session behind a standby
+ * link keeps ACKing after a failover; neither shows the active link
+ * delivering. Nor does the answer to a HELLO, which also covers what the
+ * client does not have any more, whether it has arrived or not.
  */
 function recordAck(
   ctx: ClientContext,
   now: number,
-  advanced: boolean,
+  acknowledged: number,
   coversAllSent: boolean,
   fromActiveLink: boolean
 ): void {
   if (coversAllSent) {
     ctx.mut.unansweredSince = null;
   }
-  if (fromActiveLink && (advanced || coversAllSent)) {
+  if (acknowledged > 0) {
+    ctx.mut.hasDelivered = true;
+  }
+  const isUpToDate = coversAllSent && ctx.mut.hasDelivered;
+  if (fromActiveLink && (acknowledged > 0 || isUpToDate)) {
     ctx.metricsApi.metrics.lastAckedAt = now;
     ctx.mut.lastAckAt = now;
   }
@@ -402,11 +408,10 @@ export function receiveACK(
     const isAnswer = isAnswerToHello(ctx, parsed.sequence);
 
     const removed = retransmitQueue.acknowledgeRange(mut.lastAckedSeq, ackedSeq);
-    const advanced = mut.lastAckedSeq === null || isSeqAhead(ackedSeq, mut.lastAckedSeq);
-    if (advanced) {
+    if (mut.lastAckedSeq === null || isSeqAhead(ackedSeq, mut.lastAckedSeq)) {
       mut.lastAckedSeq = ackedSeq;
     }
-    recordAck(ctx, now, advanced, ackedSeq === lastSentSeq, fromActiveLink);
+    recordAck(ctx, now, removed, ackedSeq === lastSentSeq, fromActiveLink);
     mut.lastAckRinfo = rinfo ? { address: rinfo.address, port: rinfo.port } : mut.lastAckRinfo;
 
     // Update congestion control. Only feed RTT when we have a fresh sample;

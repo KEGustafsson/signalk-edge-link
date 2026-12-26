@@ -193,6 +193,8 @@ export const SNAPSHOT_REPLAY_CHUNK_SIZE = 50; // Yield to event loop every N del
 
 // HELLO payload bound (UDP MTU is already a soft cap; reject anything larger)
 export const HELLO_PAYLOAD_MAX_BYTES = 4096;
+/** A HELLO up to this size fits into the smallest packet that every IPv6 network takes, 1280. */
+export const HELLO_SAFE_BYTES = 1200;
 
 /** A HELLO is repeated after this long, and then at growing intervals, until the server answers. */
 export const HELLO_RETRY_BASE_MS = 1000;

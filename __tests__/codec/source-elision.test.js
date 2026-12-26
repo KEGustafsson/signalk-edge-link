@@ -422,7 +422,8 @@ describe("source elision in the send pipelines", () => {
     const { PacketBuilder } = require("../../lib/packet");
     const request = new PacketBuilder({
       protocolVersion: 3,
-      secretKey: SECRET
+      secretKey: SECRET,
+      initialSequence: 1
     }).buildFullStatusRequestPacket({ secretKey: SECRET });
 
     await send(withPath("navigation.speedOverGround"));

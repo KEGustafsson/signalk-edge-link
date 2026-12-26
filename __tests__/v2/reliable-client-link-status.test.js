@@ -86,7 +86,7 @@ async function sendDeltas(pipeline, count) {
   }
 }
 
-const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET, initialSequence: 1 });
 
 async function deliverAck(pipeline, seq) {
   const packet = server.buildACKPacket(seq);

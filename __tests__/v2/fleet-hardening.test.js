@@ -248,6 +248,18 @@ describe("fleet HELLO hardening", () => {
     expect(metrics.fleet.replayedHellos).toBe(1);
   });
 
+  // The client leaves it out of a HELLO that would be too long with it.
+  test("a HELLO that asks for the fleet without saying which vessel it is changes nothing", async () => {
+    const { ctx, receive, metrics, client, session } = await makeServer({});
+    const { stream } = session.fleet;
+    const { fleet, ...rest } = asks();
+    expect(fleet).toBeDefined();
+    await receive(client.hello(rest));
+    expect(session.fleet).toMatchObject({ stream, confirmed: true });
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
+    expect(metrics.fleet.identityRejected).toBe(0);
+  });
+
   // The connection can have got another name since.
   test.each(["c", "old name"])(
     "a late HELLO of its last start as %s, from the same address, does not disturb a member",

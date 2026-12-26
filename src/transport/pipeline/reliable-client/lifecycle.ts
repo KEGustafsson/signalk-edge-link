@@ -14,6 +14,7 @@ import { BondingManager } from "../../bonding";
 import {
   HELLO_REFRESH_INTERVAL_MS,
   HELLO_AFTER_SILENCE_MS,
+  HELLO_SAFE_BYTES,
   HELLO_RETRY_BASE_MS,
   HELLO_RETRY_MAX_MS
 } from "../../../foundation/constants";
@@ -23,7 +24,7 @@ import { resolveSelfContext } from "../../../codec/metadata/collect";
 import { encodeSenderIdentity } from "../../../codec/sender-identity";
 import type { ClientContext } from "./context";
 import { handleControlPacket } from "./control-packets";
-import { fleetHelloFields } from "./fleet";
+import { fleetHelloFields, SHORT_FLEET_FIELDS } from "./fleet";
 import { ackWaitMs } from "./reliability";
 import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
 import { resetValueDedupState } from "../../../codec/value-dedup";
@@ -136,8 +137,11 @@ function vesselHelloField({ app, state }: ClientContext): { vessel?: string } {
 /**
  * The HELLO as of now. It names this run of the client, which all of its other packets are bound
  * to, and the oldest DATA that the client still has.
+ *
+ * `isShort`: without what is only for fleet data. A long filter for it can make a HELLO longer
+ * than what some networks let through, and without a HELLO, the server takes nothing.
  */
-function buildHello(ctx: ClientContext): Buffer {
+function buildHello(ctx: ClientContext, isShort: boolean): Buffer {
   const { state, packetBuilder, retransmitQueue } = ctx;
   return packetBuilder.buildHelloPacket({
     clientId: state.instanceId || "",
@@ -146,7 +150,7 @@ function buildHello(ctx: ClientContext): Buffer {
     resync: ctx.mut.hasSwitchedLink,
     ...pathDictionaryHelloField(ctx),
     ...vesselHelloField(ctx),
-    ...fleetHelloFields(ctx)
+    ...(isShort ? SHORT_FLEET_FIELDS : fleetHelloFields(ctx))
   });
 }
 
@@ -168,8 +172,10 @@ export async function sendHello(
   mut.helloRetryDelay = HELLO_RETRY_BASE_MS;
   mut.lastHelloSentAt = performance.now();
 
+  let isLong = false;
   try {
-    const hello = buildHello(ctx);
+    const hello = buildHello(ctx, false);
+    isLong = hello.length > HELLO_SAFE_BYTES;
     mut.helloSince = packetBuilder.getLastHelloTimestamp();
     await udpSendAsync(ctx, hello, udpAddress, udpPort);
     state.lastPacketTime = Date.now();
@@ -180,7 +186,7 @@ export async function sendHello(
 
   // A single lost datagram would otherwise leave the server without anything from this client.
   // Keep retrying until the server answers.
-  scheduleHelloRetry(ctx, udpAddress, udpPort);
+  scheduleHelloRetry(ctx, udpAddress, udpPort, isLong);
 }
 
 /** Cancel any pending HELLO retry. */
@@ -228,12 +234,9 @@ export function maybeRehandshake(ctx: ClientContext): void {
   const options = state.options;
   if (!options || !options.udpAddress) return;
 
-  // Only meaningful once we have actually sent something the peer owed an ACK
-  // for. An idle client with an empty queue has nothing to diagnose.
-  if (ctx.retransmitQueue.getSize() === 0) return;
-
   // Waiting time, not time since the last ACK: a quiet period before the
-  // first packet after it is not silence from the server.
+  // first packet after it is not silence from the server. Nor does it end when
+  // the queue is empty: what was in it can have expired without an ACK.
   if (ackWaitMs(ctx) < HELLO_AFTER_SILENCE_MS) return;
   // The server can know this client and still wait for a packet that is lost for good.
   if (performance.now() - mut.lastHelloSentAt < HELLO_AFTER_SILENCE_MS) return;
@@ -243,7 +246,12 @@ export function maybeRehandshake(ctx: ClientContext): void {
   void sendHello(ctx, options.udpAddress, options.udpPort);
 }
 
-function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: number): void {
+function scheduleHelloRetry(
+  ctx: ClientContext,
+  udpAddress: string,
+  udpPort: number,
+  isShort: boolean
+): void {
   const { app, state, mut } = ctx;
   // This pipeline's own flag as well as `state.stopped`: a HELLO still in
   // flight at stop() gets here after a restart has cleared the shared flag,
@@ -257,7 +265,7 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
 
     (async () => {
       try {
-        await udpSendAsync(ctx, buildHello(ctx), udpAddress, udpPort);
+        await udpSendAsync(ctx, buildHello(ctx, isShort), udpAddress, udpPort);
         state.lastPacketTime = Date.now();
         mut.lastHelloSentAt = performance.now();
         app.debug(`v3 HELLO retried (backoff ${mut.helloRetryDelay}ms)`);
@@ -265,7 +273,7 @@ function scheduleHelloRetry(ctx: ClientContext, udpAddress: string, udpPort: num
         app.debug(`v3 HELLO retry failed: ${err instanceof Error ? err.message : String(err)}`);
       }
       mut.helloRetryDelay = Math.min(mut.helloRetryDelay * 2, HELLO_RETRY_MAX_MS);
-      scheduleHelloRetry(ctx, udpAddress, udpPort);
+      scheduleHelloRetry(ctx, udpAddress, udpPort, isShort);
     })();
   }, mut.helloRetryDelay);
 

@@ -190,6 +190,8 @@ export async function sendNAK(
   run: ClientRun
 ): Promise<void> {
   const { app, metrics } = ctx;
+  // The socket is down. Its error has been reported, and the packet is asked for again.
+  if (!ctx.state.socketUdp) return;
 
   // Split large (coalesced) loss batches into MTU-safe NAK datagrams so a big
   // burst loss does not build one oversized, fragmenting packet. Each chunk is

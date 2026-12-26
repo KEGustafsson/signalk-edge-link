@@ -7,6 +7,7 @@
 
 const { recentLinkEvent } = require("../../lib/foundation/link-events");
 const createMetrics = require("../../lib/metrics");
+const { PacketBuilder } = require("../../lib/packet");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { buildLinkHealth } = require("../../lib/routes/link-health");
 
@@ -128,6 +129,21 @@ describe("a client and an old server", () => {
       expect(metrics.malformedPackets).toBe(1);
     }
   );
+
+  // With `epochBoundAuth` on, its packets are bound to the client, too. It numbers them all 0.
+  test("does not follow them either if they are bound", async () => {
+    const { noted } = start("client");
+    const onRequest = jest.fn();
+    pipeline.setMetaRequestHandler(onRequest);
+    const { _connectionEpoch: connectionEpoch } = pipeline.getPacketBuilder();
+    const bound = new PacketBuilder({ secretKey: KEY, connectionEpoch });
+    await pipeline.handleControlPacket(bound.buildMetaRequestPacket(), HUB);
+    expect(onRequest).not.toHaveBeenCalled();
+    expect(noted("reply-version")).toBe(true);
+    bound.setSequence(1);
+    await pipeline.handleControlPacket(bound.buildMetaRequestPacket(), HUB);
+    expect(onRequest).toHaveBeenCalledTimes(1);
+  });
 
   test("the dashboard says it as well", async () => {
     const { metrics, findings } = start("client");

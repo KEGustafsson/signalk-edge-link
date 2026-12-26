@@ -138,6 +138,12 @@ function setState(ctx: ClientContext, value: FleetClientState): void {
 }
 
 /**
+ * The HELLO fields for fleet sharing without the long one. The server leaves
+ * the membership as it is then.
+ */
+export const SHORT_FLEET_FIELDS = { capabilities: [...BASE_CAPABILITIES, FLEET_CAPABILITY] };
+
+/**
  * Extra HELLO fields for fleet sharing, or `{}` when disabled. Each call mints
  * a new nonce, so it must be called once per HELLO actually sent.
  */
@@ -194,7 +200,7 @@ export function fleetHelloFields(ctx: ClientContext): { capabilities?: string[];
       setState(ctx, "offered");
     }
   }
-  return { capabilities: [...BASE_CAPABILITIES, FLEET_CAPABILITY], fleet: field };
+  return { ...SHORT_FLEET_FIELDS, fleet: field };
 }
 
 function peer(ctx: ClientContext): { address: string; port: number } | null {

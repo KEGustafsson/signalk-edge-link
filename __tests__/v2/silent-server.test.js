@@ -37,6 +37,10 @@ let received;
 let hellos;
 /** How many of the next ones get lost, and of the next DATA packets. */
 let lost;
+/** The network drops what is longer. */
+let longest;
+/** What the boat says about its link. */
+let linkStatus;
 /** The ACKs that the server has sent. */
 let acks;
 let inFlight;
@@ -75,7 +79,32 @@ function pipelineFor(role, options, send) {
     instanceId: role === "client" ? "home" : null,
     socketUdp: { send }
   };
-  return createPipeline(3, role, app, state, createMetrics());
+  const metricsApi = createMetrics();
+  if (role === "client") {
+    linkStatus = () => metricsApi.metrics.linkStatus;
+  }
+  return createPipeline(3, role, app, state, metricsApi);
+}
+
+async function startBoat(options = {}) {
+  client = pipelineFor(
+    "client",
+    { udpAddress: HUB.address, udpPort: HUB.port, congestionControl: {}, ...options },
+    (packet, _port, _address, done) => {
+      const type = packet[3];
+      if (type === PacketType.HELLO) {
+        hellos.push(now());
+      }
+      if (place && lost[type] > 0) {
+        lost[type]--;
+      } else if (place && packet.length <= longest) {
+        inFlight.push(server.receivePacket(Buffer.from(packet), SECRET_KEY, { ...place }));
+      }
+      done?.(null);
+    }
+  );
+  client.startMetricsPublishing();
+  await client.sendHello(HUB.address, HUB.port);
 }
 
 function startServer() {
@@ -125,25 +154,9 @@ beforeEach(async () => {
   acks = [];
   inFlight = [];
   value = 0;
-  client = pipelineFor(
-    "client",
-    { udpAddress: HUB.address, udpPort: HUB.port, congestionControl: {} },
-    (packet, _port, _address, done) => {
-      const type = packet[3];
-      if (type === PacketType.HELLO) {
-        hellos.push(now());
-      }
-      if (place && lost[type] > 0) {
-        lost[type]--;
-      } else if (place) {
-        inFlight.push(server.receivePacket(Buffer.from(packet), SECRET_KEY, { ...place }));
-      }
-      done?.(null);
-    }
-  );
-  client.startMetricsPublishing();
+  longest = Infinity;
   startServer();
-  await client.sendHello(HUB.address, HUB.port);
+  await startBoat();
   await sail(5);
   hellos = [];
 });
@@ -224,6 +237,30 @@ test("nor when a packet gets lost just before an outage", async () => {
   expect(inOrder()).toEqual(all());
 });
 
+test("nor when the HELLO is too long for the network, because of a filter for fleet data", async () => {
+  client.stop();
+  longest = 1232;
+  const allow = Array.from({ length: 24 }, (_, i) => `environment.sensor${i}.pressure`);
+  await startBoat({ fleetSharing: { enabled: true, pathFilter: { allow } } });
+  await sail(8);
+  expect(inOrder()).toEqual(all());
+  // That one got lost, and the next one is shorter.
+  expect(hellos).toHaveLength(2);
+});
+
+test("with a forced drain of the queue after five seconds, the boat says HELLO again as well", async () => {
+  client.stop();
+  await startBoat({ reliability: { forceDrainAfterAckIdle: true, forceDrainAfterMs: 5000 } });
+  await sail(5);
+  server.stop();
+  startServer();
+  await sail(8);
+  // What was in the queue is gone. All that comes after it arrives.
+  received = [];
+  await sail(5);
+  expect(inOrder()).toEqual(all().slice(-5));
+});
+
 // The server remembers a session for five minutes.
 test.each([[60], [420]])(
   "after an outage of %d seconds, the server asks for what has changed meanwhile",
@@ -290,10 +327,24 @@ test("a boat that has stopped says nothing any more", async () => {
   expect(hellos).toEqual([]);
 });
 
-test("a server that gets no DATA, but answers, gets no more HELLOs than a silent one", async () => {
+describe("a server that gets no DATA, but answers", () => {
   // As with a tunnel that only lets small packets through.
-  lost[PacketType.DATA] = Infinity;
-  await sail(60);
-  expect(hellos.length).toBeGreaterThan(8);
-  expect(hellos.length).toBeLessThan(13);
+  beforeEach(() => {
+    lost[PacketType.DATA] = Infinity;
+  });
+
+  test("gets no more HELLOs than a silent one", async () => {
+    await sail(60);
+    expect(hellos.length).toBeGreaterThan(8);
+    expect(hellos.length).toBeLessThan(13);
+  });
+
+  test("does not make the boat believe that its data arrives", async () => {
+    await sail(60);
+    expect(linkStatus().state).toBe("silent");
+    client.stop();
+    await startBoat();
+    await sail(60);
+    expect(linkStatus().state).toBe("unacknowledged");
+  });
 });

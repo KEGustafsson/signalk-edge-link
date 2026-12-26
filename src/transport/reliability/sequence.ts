@@ -71,7 +71,10 @@ export class SequenceTracker {
    * Insertion order is abandonment order.
    */
   private _abandoned: Set<number>;
-  /** Newest abandoned sequence dropped from `_abandoned`; still undelivered. */
+  /**
+   * Up to this sequence, nothing counts as delivered here: it was abandoned and is not listed any
+   * more, or it has arrived at an earlier receiver.
+   */
   private _lostBarrier: number | null;
   nakBackoff: boolean;
   maxNakInterval: number;
@@ -441,16 +444,20 @@ export class SequenceTracker {
 
   /**
    * The newest sequence before `sequence` that was not delivered: still
-   * missing in the forward window, or abandoned. Null when every earlier
-   * sequence the tracker knows of was delivered.
+   * missing in the forward window, abandoned, or not after the barrier. Null
+   * when every earlier sequence the tracker knows of was delivered.
    */
   latestUndeliveredBefore(sequence: number): number | null {
     const seq = sequence >>> 0;
+    const barrier = this._lostBarrier;
+    if (barrier !== null && !serialAhead(seq, barrier)) {
+      return (seq - 1) >>> 0;
+    }
     if (this.expectedSeq !== null && serialAhead(seq, this.expectedSeq)) {
       const span = Math.min(serialDistance(this.expectedSeq, seq), this.maxGapTracking);
       for (let i = 1; i <= span; i++) {
         const candidate = (seq - i) >>> 0;
-        if (!this.isDelivered(candidate)) {
+        if (candidate === barrier || !this.isDelivered(candidate)) {
           return candidate;
         }
       }
@@ -461,12 +468,7 @@ export class SequenceTracker {
         latest = a;
       }
     }
-    const barrier = this._lostBarrier;
-    if (
-      barrier !== null &&
-      serialAhead(seq, barrier) &&
-      (latest === null || serialAhead(barrier, latest))
-    ) {
+    if (barrier !== null && (latest === null || serialAhead(barrier, latest))) {
       latest = barrier;
     }
     return latest;
