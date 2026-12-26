@@ -208,13 +208,16 @@ function noteReadings(session: ClientSession, report: RemoteQuality): void {
   session.readings = { ...session.readings, ...Object.fromEntries(readings) };
 }
 
-/** What a session has reported in the last 15 seconds. */
+/**
+ * What a session has reported in the last 15 seconds. `receivedAt` is when the
+ * oldest of it came, so that none of it is shown for longer.
+ */
 function currentReadings(ctx: ServerContext, { readings = {} }: ClientSession): RemoteQuality {
   const since = performance.now() - ctx.REMOTE_TELEMETRY_TTL_MS;
   const current = Object.entries(readings).filter(([, { at }]) => at >= since);
-  return Object.fromEntries(
-    current.map(([name, { value }]) => [name, value])
-  ) as unknown as RemoteQuality;
+  const values = Object.fromEntries(current.map(([name, { value }]) => [name, value]));
+  const receivedAt = Math.min(...current.map(([, { at }]) => at));
+  return { ...values, receivedAt } as unknown as RemoteQuality;
 }
 
 /**
@@ -289,7 +292,6 @@ export function ingestRemoteTelemetry(
 
   if (changed) {
     remote.lastUpdate = Date.now();
-    remote.receivedAt = performance.now();
     metrics.remoteNetworkQuality = remote;
   }
   if (sessionChanged && session.remoteTelemetry) {

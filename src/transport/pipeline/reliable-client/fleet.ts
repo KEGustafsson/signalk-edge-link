@@ -50,14 +50,6 @@ import { LearnedContexts } from "./fleet-learned";
 const BASE_CAPABILITIES = ["compression", "encryption", "reliability", "authenticated-control"];
 const RECENT_NONCES = 4;
 
-/** The time of the newest value that was applied. */
-export interface AppliedTime {
-  at: number;
-  /** Older ones that came after it: the time of the first one and of the newest one, and the
-   *  performance.now() when the first one came. */
-  older?: { first: number; newest: number; since: number };
-}
-
 /** Client fleet runtime; null on the context when fleet sharing is off. */
 export interface FleetClientRuntime {
   pathFilter: PathFilterConfig | null;
@@ -73,7 +65,7 @@ export interface FleetClientRuntime {
   learnedContexts: LearnedContexts;
   /** Newest applied timestamp per (context, $source, path). A retransmitted
    *  packet can arrive after a newer one; its older values must not win. */
-  appliedTimes: Map<string, AppliedTime>;
+  appliedTimes: Map<string, number>;
   lastFleetPacketAt: number;
   lastAckSentAt: number;
   ackTimer: ReturnType<typeof setTimeout> | null;

@@ -2,7 +2,7 @@
 
 /**
  * The clocks are set back by an hour while clients and a server are connected.
- * Nothing may wait until they have caught up. Real client and server pipelines.
+ * No packet may wait until they have caught up. Real client and server pipelines.
  */
 
 // The time is simulated, so it does not wait for what another thread does.
@@ -136,15 +136,10 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test("the data of each boat still reaches the server, and after a minute the other boat", async () => {
+test("the data of each boat still reaches the server, and each boat takes what that sends", async () => {
   await sail(MANY);
-  for (const [name, other] of [
-    ["aurora", "borealis"],
-    ["borealis", "aurora"]
-  ]) {
+  for (const name of ["aurora", "borealis"]) {
     expect(received(name, server)).toBe(MANY + 2);
-    // For a minute, an older value can be late.
-    expect(received(name, boats[other])).toBeGreaterThan(MANY - 60);
     expect(boats[name].acks).toBeGreaterThan(MANY);
   }
 });

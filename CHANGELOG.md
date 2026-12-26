@@ -84,9 +84,8 @@ All notable changes to signalk-edge-link are documented here.
   probes of bonded links.
   A client dropped the data of other boats, held back paths with a `minIntervalMs` in
   `pathThrottle`, raised and cleared no link alarms, and did not answer when a server
-  asked for all values or metadata. The other boats also refused the data of a boat
-  whose clock was set back. Now they take it again after about a minute. A value that
-  changes rarely can stay old there for longer.
+  asked for all values or metadata. Other boats still refuse the data of a boat whose
+  clock was set back until it has caught up.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

@@ -16,41 +16,13 @@ import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../../codec/
 import { ensureFleetMetrics, fleetPathAllowed } from "../../fleet/common";
 import type { Delta, DeltaUpdate } from "../../../foundation/types";
 import type { ClientContext } from "./context";
-import type { AppliedTime, FleetClientRuntime } from "./fleet";
+import type { FleetClientRuntime } from "./fleet";
 
 /** Bound on remembered (context, $source, path) timestamps. */
 export const MAX_TRACKED_VALUE_TIMES = 20000;
 
-/** For how long the times of older values have to go on like the real time. */
-const SET_BACK_AFTER_MS = 60_000;
-/** By how much they can differ from it: a packet that was sent again comes later. */
-const MAX_DELAY_MS = 30_000;
-
 type FleetMetricsRef = ReturnType<typeof ensureFleetMetrics>;
 type MetaEntry = { path?: unknown; value?: unknown };
-
-/**
- * Whether a value is older than the last one. If the clock of its vessel was set back, all new ones
- * are. But then their times go on like the real time. When three of them have done so, and for a
- * minute, they are not late. Old values do not do that.
- */
-function isLate(applied: AppliedTime, at: number): boolean {
-  if (at >= applied.at) return false;
-  const now = performance.now();
-  const { older } = applied;
-  if (older) {
-    const { first, newest, since } = older;
-    // The same one again, for example from a snapshot of the server, or one that was sent again.
-    if (at >= first && at <= newest) return true;
-    const passed = now - since;
-    if (Math.abs(at - first - passed) <= MAX_DELAY_MS) {
-      older.newest = Math.max(newest, at);
-      return passed < SET_BACK_AFTER_MS || newest === first;
-    }
-  }
-  applied.older = { first: at, newest: at, since: now };
-  return true;
-}
 
 /** Keep values that pass the filter and are not older than what was applied. */
 function filterValues(
@@ -73,18 +45,18 @@ function filterValues(
     }
     const key = `${context}\u0000${update.$source ?? ""}\u0000${v.path}`;
     const previous = fleet.appliedTimes.get(key);
-    if (previous && isLate(previous, at)) {
+    if (previous !== undefined && at < previous) {
       metrics.staleValues++;
       return false;
     }
     // Least recently updated first, so the bound forgets a quiet path rather
     // than dropping every path's protection at once.
-    if (previous) {
+    if (previous !== undefined) {
       fleet.appliedTimes.delete(key);
     } else if (fleet.appliedTimes.size >= MAX_TRACKED_VALUE_TIMES) {
       fleet.appliedTimes.delete(fleet.appliedTimes.keys().next().value as string);
     }
-    fleet.appliedTimes.set(key, { at });
+    fleet.appliedTimes.set(key, at);
     return true;
   });
 }

@@ -14,6 +14,9 @@ const createMetrics = require("../../lib/metrics");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { listLinkPeers } = require("../../lib/routes/link-health");
 const { REMOTE_TELEMETRY_TTL_MS } = require("../../lib/foundation/constants");
+const {
+  isFreshRemoteTelemetry
+} = require("../../lib/transport/pipeline/reliable-server/telemetry");
 
 const SECRET_KEY = "12345678901234567890123456789012";
 const brotliCompressAsync = promisify(zlib.brotliCompress);
@@ -359,16 +362,21 @@ describe("clients and what they have reported", () => {
     const alpha = await startClient("alpha", 1);
     const bravo = await startClient("bravo", 2, { at: THERE });
     const slot = () => [metrics.remoteNetworkQuality, metrics.rtt];
+    const isShown = () => isFreshRemoteTelemetry({ metrics, REMOTE_TELEMETRY_TTL_MS });
     const lastUpdate = expect.any(Number);
     await alpha.report({ rtt: 40 });
     // With value dedup, a reading that has not changed can be missing after a lost packet.
     clock.mockReturnValue(16_000);
     await alpha.report({ packetLoss: 0.1 });
-    expect(slot()).toEqual([{ rtt: 40, packetLoss: 0.1, lastUpdate, receivedAt: 16_000 }, 40]);
+    expect(slot()).toEqual([{ rtt: 40, packetLoss: 0.1, lastUpdate, receivedAt: 1000 }, 40]);
+    expect(isShown()).toBe(true);
+    // The round-trip time is over, also without another report. That brings back the rest.
     clock.mockReturnValue(16_001);
+    expect(isShown()).toBe(false);
     await alpha.report({ packetLoss: 0.1 });
     const ofAlpha = [{ packetLoss: 0.1, lastUpdate, receivedAt: 16_001 }, undefined];
     expect(slot()).toEqual(ofAlpha);
+    expect(isShown()).toBe(true);
     // Alpha reports nothing more. Bravo gets the slot after 15 seconds, and changes nothing before.
     clock.mockReturnValue(17_000);
     await bravo.report({ rtt: 900 });

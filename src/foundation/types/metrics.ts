@@ -86,7 +86,7 @@ export interface RemoteNetworkQuality {
   retransmitRate: number;
   activeLink: string;
   lastUpdate: number;
-  /** The performance.now() of the last report. Its age does not depend on the clock. */
+  /** The performance.now() when the oldest of these came. Its age does not depend on the clock. */
   receivedAt?: number;
 }
 
