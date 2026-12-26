@@ -199,19 +199,25 @@ export async function sendNAK(
   // burst loss does not build one oversized, fragmenting packet. Each chunk is
   // sent independently: a failure on one chunk must not suppress the rest, since
   // the coalesced batch is cleared after this single callback (no retry path).
+  // They leave at once, before a HELLO can change where this run is.
+  const chunks: number[][] = [];
   for (let i = 0; i < missingSeqs.length; i += MAX_NAK_SEQUENCES_PER_PACKET) {
-    const chunk = missingSeqs.slice(i, i + MAX_NAK_SEQUENCES_PER_PACKET);
-    try {
-      await sendUDP(ctx, run.packetBuilder.buildNAKPacket(chunk), run);
-
-      metrics.naksSent = (metrics.naksSent ?? 0) + 1;
-      app.debug(`Sent NAK to ${run.key}: missing=${chunk.join(", ")}`);
-    } catch (err: unknown) {
-      app.error(
-        `Failed to send NAK chunk to ${run.key}: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+    chunks.push(missingSeqs.slice(i, i + MAX_NAK_SEQUENCES_PER_PACKET));
   }
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      try {
+        await sendUDP(ctx, run.packetBuilder.buildNAKPacket(chunk), run);
+
+        metrics.naksSent = (metrics.naksSent ?? 0) + 1;
+        app.debug(`Sent NAK to ${run.key}: missing=${chunk.join(", ")}`);
+      } catch (err: unknown) {
+        app.error(
+          `Failed to send NAK chunk to ${run.key}: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    })
+  );
 }
 
 /** Remember when an accepted DATA sequence arrived, for {@link ackDelayFor}. */

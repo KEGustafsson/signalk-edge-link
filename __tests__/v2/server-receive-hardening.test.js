@@ -465,6 +465,15 @@ describe("sessions", () => {
     expect(requests.map(({ to }) => to)).toEqual([`${HERE.address}:${HERE.port}`]);
   });
 
+  test("a long list of what is missing goes out at once, too, in several packets", async () => {
+    const { send, receive, answers } = await connect();
+    await send([10, 700]);
+    jest.advanceTimersByTime(21);
+    await receive(startClient(EPOCH).hello(), { address: "10.0.0.9", port: 9 });
+    const places = answers(PacketType.NAK, EPOCH).map(({ to }) => to);
+    expect(places).toEqual(Array(3).fill(`${HERE.address}:${HERE.port}`));
+  });
+
   // That one can have got lost. What the operator has switched on goes out all the same.
   test("a request for the full state for another reason does not replace the one after a HELLO", async () => {
     const { client, receive, answers, endSessions } = await connect({

@@ -264,7 +264,7 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
      *  out. Returns the number of FULL_STATUS_REQUESTs the server sent. */
     async function abandonGaps(count, delivered) {
       jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
-      const { wire, client, clientState, server, serverState } = makeWiredPair();
+      const { wire, client, clientState, server, serverState, serverMetrics } = makeWiredPair();
       try {
         for (let value = 1; value <= count; value++) {
           await client.sendDelta([sampleDelta(value)], secretKey, "127.0.0.1", 9200);
@@ -284,6 +284,8 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
         // 160 ms apart), then the gap is abandoned. The client is in contact.
         for (let round = 0; round < 40; round++) {
           jest.advanceTimersByTime(10);
+          // The request goes out at once when the server gives up.
+          expect(requests() > 0).toBe((serverMetrics.metrics.abandonedSequences ?? 0) > 0);
           const heartbeat = client.getPacketBuilder().buildHeartbeatPacket();
           await server.receivePacket(heartbeat, secretKey, rinfo);
           await flush();
