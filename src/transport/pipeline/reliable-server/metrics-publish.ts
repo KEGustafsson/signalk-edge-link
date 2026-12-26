@@ -133,7 +133,7 @@ export function publishServerMetrics(ctx: ServerContext): void {
 
   const packetLoss = aggregatePacketLoss(ctx);
 
-  const hasRemoteTelemetry = isFreshRemoteTelemetry(ctx, now);
+  const hasRemoteTelemetry = isFreshRemoteTelemetry(ctx);
   const effective = resolveEffectiveQuality(
     metrics.remoteNetworkQuality || {},
     hasRemoteTelemetry,

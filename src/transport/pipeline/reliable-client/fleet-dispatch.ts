@@ -4,7 +4,7 @@
  * Signal K Edge Link - reliable client: write fleet deltas into the tree.
  *
  * Drops the client's own vessel, applies the client's requested path filter,
- * refuses values older than one applied in the last minute for the same
+ * refuses values older than one already applied for the same
  * (context, $source, path) — a retransmit can arrive after newer data — and
  * records each context for the uplink loop guard (protocol-v3-spec §15.7).
  *
@@ -16,16 +16,34 @@ import { handleMessageBySource, normalizeDeltaSourceRefs } from "../../../codec/
 import { ensureFleetMetrics, fleetPathAllowed } from "../../fleet/common";
 import type { Delta, DeltaUpdate } from "../../../foundation/types";
 import type { ClientContext } from "./context";
-import type { FleetClientRuntime } from "./fleet";
+import type { AppliedTime, FleetClientRuntime } from "./fleet";
 
 /** Bound on remembered (context, $source, path) timestamps. */
 export const MAX_TRACKED_VALUE_TIMES = 20000;
 
-/** An older value is late for this long. After that, the clock of its vessel was set back. */
-const LATE_VALUE_MS = 60_000;
+/** Late values do not come for that long. */
+const LATE_VALUES_MS = 60_000;
 
 type FleetMetricsRef = ReturnType<typeof ensureFleetMetrics>;
 type MetaEntry = { path?: unknown; value?: unknown };
+
+/**
+ * Whether a value is older than the last one. But if older ones have come for a minute, and this one
+ * is newer than all of them, the clock of its vessel was set back, and it is not late. If it is not
+ * newer, the minute starts anew: snapshots of the server can have the same old value again and again.
+ */
+function isLate(applied: AppliedTime, at: number): boolean {
+  if (at >= applied.at) return false;
+  const { older } = applied;
+  const now = performance.now();
+  if (older && now - older.since < LATE_VALUES_MS) {
+    older.at = Math.max(older.at, at);
+    return true;
+  }
+  if (older && at > older.at) return false;
+  applied.older = { at, since: now };
+  return true;
+}
 
 /** Keep values that pass the filter and are not older than what was applied. */
 function filterValues(
@@ -48,7 +66,7 @@ function filterValues(
     }
     const key = `${context}\u0000${update.$source ?? ""}\u0000${v.path}`;
     const previous = fleet.appliedTimes.get(key);
-    if (previous && at < previous.at && performance.now() - previous.since < LATE_VALUE_MS) {
+    if (previous && isLate(previous, at)) {
       metrics.staleValues++;
       return false;
     }
@@ -59,7 +77,7 @@ function filterValues(
     } else if (fleet.appliedTimes.size >= MAX_TRACKED_VALUE_TIMES) {
       fleet.appliedTimes.delete(fleet.appliedTimes.keys().next().value as string);
     }
-    fleet.appliedTimes.set(key, { at, since: performance.now() });
+    fleet.appliedTimes.set(key, { at });
     return true;
   });
 }

@@ -42,26 +42,57 @@ function valueWithFirstSightMeta(context, $source, extraValues = []) {
 
 afterEach(() => jest.restoreAllMocks());
 
-test("a value older than the last one is late for a minute; then its vessel's clock was set back", () => {
+/** Which values of one path are applied. Each is [when it arrives in s, its time of day]. */
+function applied(values) {
   const ctx = makeCtx();
   const rt = runtime(new LearnedContexts(null));
   const elapsed = jest.spyOn(performance, "now");
-  const applied = [
-    [1000, "12:00:00"],
-    [60_999, "11:00:59"],
-    [61_000, "11:01:00"],
-    [62_000, "11:01:01"],
-    [63_000, "11:01:00"]
-  ].map(([now, time]) => {
-    elapsed.mockReturnValue(now);
+  const taken = values.filter(([seconds, time]) => {
+    elapsed.mockReturnValue(seconds * 1000);
     ctx.app.handleMessage.mockClear();
     const timestamp = `2026-12-09T${time}.000Z`;
     const update = { $source: "gps", timestamp, values: [{ path: SOG, value: 3 }] };
     dispatchFleetDeltas(ctx, rt, [{ context: TARGET, updates: [update] }]);
-    return ctx.app.handleMessage.mock.calls.length;
+    return ctx.app.handleMessage.mock.calls.length > 0;
   });
-  expect(applied).toEqual([1, 0, 1, 1, 0]);
-  expect(ctx.metricsApi.metrics.fleet.staleValues).toBe(2);
+  expect(ctx.metricsApi.metrics.fleet.staleValues).toBe(values.length - taken.length);
+  return taken.map(([, time]) => time);
+}
+
+describe("a value older than the last one", () => {
+  test("is refused, however late it comes, and however often", () => {
+    const values = [
+      [1, "12:00:03"],
+      [2, "12:00:01"],
+      [3, "12:00:02"],
+      // For example from the snapshot after a new start of the stream.
+      [100, "12:00:02"],
+      [200, "12:00:02"],
+      [201, "12:00:01"],
+      [300, "12:00:02"],
+      [301, "12:05:00"],
+      [302, "12:04:59"],
+      [400, "12:06:00"]
+    ];
+    expect(applied(values)).toEqual(["12:00:03", "12:05:00", "12:06:00"]);
+  });
+
+  test("is applied if such ones go on for a minute: the clock of the vessel was set back", () => {
+    const values = [
+      [1, "12:00:00"],
+      // A late one, from before.
+      [2, "11:59:59"],
+      [300, "11:00:00"],
+      [330, "11:00:30"],
+      // One that was sent again.
+      [331, "11:00:29"],
+      [359, "11:00:59"],
+      [360, "11:01:00"],
+      [361, "11:01:01"],
+      [362, "11:01:00"]
+    ];
+    expect(applied(values)).toEqual(["12:00:00", "11:01:00", "11:01:01"]);
+  });
 });
 
 describe("own uplink with first-sight metadata", () => {
@@ -107,8 +138,7 @@ describe("own uplink with first-sight metadata", () => {
     const COG = "navigation.courseOverGroundTrue";
     // A newer COG from ais.hub was already applied; this packet was delayed.
     rt.appliedTimes.set(`${TARGET}\u0000ais.hub\u0000${COG}`, {
-      at: Date.parse("2026-12-09T12:05:00.000Z"),
-      since: performance.now()
+      at: Date.parse("2026-12-09T12:05:00.000Z")
     });
     const stale = {
       $source: "ais.hub",

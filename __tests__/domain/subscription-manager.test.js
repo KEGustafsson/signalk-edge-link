@@ -316,6 +316,12 @@ describe("domain/subscription-manager", () => {
       errorHandler(new Error("err 2"));
       jest.advanceTimersByTime(5000);
       expect(subscribe).toHaveBeenCalledTimes(3);
+
+      // The same if the clock was set back: nobody knows how long it was quiet.
+      jest.setSystemTime(Date.now() - 3600_000);
+      errorHandler(new Error("err 3"));
+      jest.advanceTimersByTime(5000);
+      expect(subscribe).toHaveBeenCalledTimes(4);
     });
 
     test("a stale generation's late error is ignored after resubscribe", () => {

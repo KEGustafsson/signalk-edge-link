@@ -20,6 +20,7 @@
  */
 
 import type { SignalKApp, InstanceState, MetricsApi, Delta, MetaConfig } from "../foundation/types";
+import { hasPassed } from "../foundation/elapsed";
 import { MetaCache } from "../codec/metadata-codec";
 import {
   createDebouncedConfigHandler,
@@ -217,7 +218,7 @@ function createSubscriptionErrorHandler(
     // config change) starts the escalation over.
     if (!state.subscriptionRetryTimer) {
       const now = Date.now();
-      if (now - ctx.lastErrorRetryAt > SUBSCRIPTION_ERROR_ESCALATION_RESET_MS) {
+      if (hasPassed(ctx.lastErrorRetryAt, SUBSCRIPTION_ERROR_ESCALATION_RESET_MS, now)) {
         ctx.errorRetryAttempt = 0;
       }
       ctx.lastErrorRetryAt = now;

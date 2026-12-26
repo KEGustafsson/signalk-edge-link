@@ -288,8 +288,8 @@ export interface FleetMetrics {
   ownUplinkDrops: number;
   /** FLEET_DATA already received, replayed, or older than the replay window. */
   duplicatePackets: number;
-  /** Values older than one applied in the last minute for the same (context,
-   *  $source, path), e.g. from a retransmit overtaken by newer data. */
+  /** Values older than one already applied for the same (context, $source,
+   *  path), e.g. from a retransmit overtaken by newer data. */
   staleValues: number;
   /** FLEET_DATA or HELLO_ACK rejected: wrong stream, stale nonce, over the
    *  inbound packet cap, or undecodable. */
