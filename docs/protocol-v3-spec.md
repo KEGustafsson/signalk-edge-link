@@ -353,8 +353,9 @@ update on each path.
 The client rate-limits FULL_STATUS_REQUEST handling to at most one replay
 per 10 seconds, and ignores a request that comes sooner. Else, each replay
 could cause the next one on a link that it overloads. A value that changed only
-once and got lost can therefore stay old until the next replay, if the request
-or the value in the replay gets lost, too.
+once and got lost can therefore stay old until the next replay: if the request
+for it comes within these 10 seconds, or if the request or the value in the
+replay gets lost, too.
 In multi-hop proxy chains, when a client-mode instance
 receives FULL_STATUS_REQUEST it MAY cascade the request to all clients
 connected to a co-located server-mode instance, so a tree restart at the

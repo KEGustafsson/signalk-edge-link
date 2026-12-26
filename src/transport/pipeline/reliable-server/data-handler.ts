@@ -310,8 +310,6 @@ function makeMissingBaselineHandler(
       return;
     }
     session.dedupResyncRequestedAt = now;
-    // The eager request has nothing left to add once this one is out.
-    session.statusRequested = true;
     ctx.app.debug(
       `[v2-server] value-dedup sentinel with no baseline from ${session.key} — requesting full status replay`
     );

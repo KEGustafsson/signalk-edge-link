@@ -307,13 +307,14 @@ export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
   }
 }
 
-/** Send a request to a client. One that does not leave this host is due again at its next HELLO. */
+/** Send a request to a client. If it does not leave this host, it is due again at the next HELLO. */
 async function sendRequest(
   ctx: ServerContext,
   session: ClientSession,
   packet: Buffer,
   made: "metaRequested" | "statusRequested"
 ): Promise<void> {
+  session[made] = true;
   try {
     await sendUDP(ctx, packet, session.run);
   } catch (err: unknown) {

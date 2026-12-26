@@ -134,11 +134,9 @@ function primeSessionRequests(ctx: ServerContext, session: ClientSession, secret
     });
   };
   if (!session.metaRequested) {
-    session.metaRequested = true;
     send("META_REQUEST", sendMetaRequest(ctx, session, secretKey));
   }
   if (!session.statusRequested && state.options?.requestFullStatusOnRestart) {
-    session.statusRequested = true;
     send("FULL_STATUS_REQUEST", sendFullStatusRequest(ctx, session, secretKey));
   }
 }
