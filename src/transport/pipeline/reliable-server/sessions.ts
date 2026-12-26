@@ -22,24 +22,25 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
-/** Evict the oldest session (by last-packet time) when the table is at capacity. */
-function evictOldestSessionIfFull(ctx: ServerContext): void {
+/**
+ * If there are too many sessions, the most silent one goes. But if one IP address has more than
+ * half of them, it is one of those. So clients at one address cannot push out all the others.
+ *
+ * It goes after a packet has been handled, not before. So a client cannot push out the owner of a
+ * vessel with the very packet that says something about this vessel.
+ */
+export function evictIfTooMany(ctx: ServerContext): void {
   const { app, clientSessions } = ctx;
-  if (clientSessions.size < MAX_CLIENT_SESSIONS) {
-    return;
-  }
-  let oldestKey: string | null = null;
-  let oldestTime = Infinity;
-  for (const [k, s] of clientSessions) {
-    if (s.lastPacketTime < oldestTime) {
-      oldestTime = s.lastPacketTime;
-      oldestKey = k;
-    }
-  }
-  if (oldestKey) {
-    removeSession(ctx, oldestKey);
-    app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${oldestKey}`);
-  }
+  if (clientSessions.size <= MAX_CLIENT_SESSIONS) return;
+  const all = [...clientSessions.values()];
+  const counts = new Map<string, number>();
+  for (const { run } of all) counts.set(run.address, (counts.get(run.address) ?? 0) + 1);
+  const crowd = all.filter(({ run }) => counts.get(run.address)! > MAX_CLIENT_SESSIONS / 2);
+  const { key } = (crowd.length > 0 ? crowd : all).reduce((a, b) =>
+    b.heardAt < a.heardAt ? b : a
+  );
+  removeSession(ctx, key);
+  app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${key}`);
 }
 
 /** A client never goes back in its sequence: that only happens with another run. */
@@ -56,8 +57,6 @@ export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
 function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
   const { app, clientSessions, nakTimeout } = ctx;
   const { key } = run;
-  evictOldestSessionIfFull(ctx);
-
   const session: ClientSession = {
     key,
     run,
@@ -104,11 +103,6 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
-    // Stale-envelope rejection for METADATA packets
-    lastMetaEnvSeq: null,
-    metaChunkWindow: new Map<number, Set<number>>(),
-    lastSourceEnvSeq: null,
-    sourceChunkWindow: new Map<number, Set<number>>(),
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
     lastSourceRefRequestAt: 0,
@@ -308,6 +302,21 @@ export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
   }
 }
 
+/** Send a request to a client. One that does not leave this host is due again at its next HELLO. */
+async function sendRequest(
+  ctx: ServerContext,
+  session: ClientSession,
+  packet: Buffer,
+  made: "metaRequested" | "statusRequested"
+): Promise<void> {
+  try {
+    await sendUDP(ctx, packet, session.run);
+  } catch (err: unknown) {
+    session[made] = false;
+    throw err;
+  }
+}
+
 /**
  * Build and send a FULL_STATUS_REQUEST (0x08) control packet to a client.
  */
@@ -316,8 +325,8 @@ export async function sendFullStatusRequest(
   session: ClientSession,
   secretKey: string
 ): Promise<void> {
-  const { run } = session;
-  await sendUDP(ctx, run.packetBuilder.buildFullStatusRequestPacket({ secretKey }), run);
+  const packet = session.run.packetBuilder.buildFullStatusRequestPacket({ secretKey });
+  await sendRequest(ctx, session, packet, "statusRequested");
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${session.key}`);
 }
 
@@ -364,8 +373,8 @@ export async function sendMetaRequest(
   secretKey: string
 ): Promise<void> {
   // Errors propagate to the caller's .catch() so they are recorded once.
-  const { run } = session;
-  await sendUDP(ctx, run.packetBuilder.buildMetaRequestPacket({ secretKey }), run);
+  const packet = session.run.packetBuilder.buildMetaRequestPacket({ secretKey });
+  await sendRequest(ctx, session, packet, "metaRequested");
   ctx.app.debug(`[v2-server] META_REQUEST sent to ${session.key}`);
 }
 

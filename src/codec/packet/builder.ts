@@ -422,17 +422,10 @@ export class PacketBuilder {
     const finalPayloadLength = payloadBuffer.length + CONTROL_AUTH_TAG_LENGTH;
     const packet = Buffer.allocUnsafe(HEADER_SIZE + finalPayloadLength);
 
-    // Magic bytes
     packet[0] = MAGIC[0];
     packet[1] = MAGIC[1];
-
-    // Version
     packet[2] = protocolVersion;
-
-    // Type
     packet[3] = type;
-
-    // Flags
     packet[4] = buildFlagByte(flags, type);
 
     // Sequence number (uint32 big-endian) — DATA uses this._sequence, METADATA

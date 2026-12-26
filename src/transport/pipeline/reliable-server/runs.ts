@@ -58,6 +58,8 @@ function addRun(ctx: ServerContext, epoch: number, { address, port }: Place): Cl
     sender: { name: null, vessel: null },
     data: new ReplayWindow(DATA_REPLAY_WINDOW_SIZE),
     metadata: new ReplayWindow(),
+    metaOrder: { newest: null, chunks: new Map() },
+    sourceOrder: { newest: null, chunks: new Map() },
     packetBuilder: new PacketBuilder({
       secretKey: state.options?.secretKey ?? undefined,
       stretchAsciiKey,
@@ -120,7 +122,9 @@ export function runOfHello(
  */
 export function endPredecessors(ctx: ServerContext, run: ClientRun): void {
   for (const { key, run: other } of [...ctx.clientSessions.values()]) {
-    if (other !== run && (isSamePlace(other, run) || isEarlierStart(other, run))) {
+    // Unless this HELLO is late, or a recorded one, and the client has started again since.
+    if (other === run || isEarlierStart(run, other)) continue;
+    if (isSamePlace(other, run) || isEarlierStart(other, run)) {
       removeSession(ctx, key);
     }
   }

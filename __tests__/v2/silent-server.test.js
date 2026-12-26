@@ -204,6 +204,15 @@ test("nor when somebody repeats that ACK after the server has restarted", async 
   expect(inOrder()).toEqual(all());
 });
 
+test("nor when a packet arrives before the HELLO, and is the last one for now", async () => {
+  server.stop();
+  startServer();
+  await sail(1);
+  await client.sendHello(HUB.address, HUB.port);
+  await sail(8, { idle: true });
+  expect(inOrder()).toEqual(all());
+});
+
 test("nor when a packet gets lost just before an outage", async () => {
   lost[PacketType.DATA] = 1;
   await sail(2);

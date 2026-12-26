@@ -10,7 +10,7 @@
 
 const { createPipeline } = require("../../lib/pipeline-factory");
 const createMetrics = require("../../lib/metrics");
-const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
+const { HEADER_SIZE, PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
 const { greet } = require("../helpers/greet");
 const zlib = require("zlib");
@@ -608,35 +608,40 @@ describe("Error categorization in receivePacket", () => {
 describe("Periodic ACK sending", () => {
   afterEach(() => jest.useRealTimers());
 
-  test("periodic ACK is sent for sessions with received data", async () => {
+  /** The sequences that the server has acknowledged to a port. */
+  const acked = ({ socketUdp }, port) =>
+    socketUdp.send.mock.calls
+      .filter(([packet, to]) => packet[3] === PacketType.ACK && to === port)
+      .map(([packet]) => packet.readUInt32BE(HEADER_SIZE));
+
+  /** The next tick of the ACK timer, which runs every 100 ms. */
+  const tick = async () => {
+    jest.advanceTimersByTime(100);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  test("data is acknowledged once, and not again before the resend interval", async () => {
     jest.useFakeTimers();
     const { pipeline, state } = makeServer();
-    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
-
-    // Send a packet to create a session with hasReceivedData=true
+    const builder = new PacketBuilder({ secretKey: SECRET_KEY, initialSequence: 70 });
     const pkt = await makeEncryptedPacket(
       [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: 1 }] }] }],
       builder
     );
     await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.20", port: 9100 });
+    // The HELLO before it has had its answers.
+    state.socketUdp.send.mockClear();
 
-    // Start ACK timer
     pipeline.startACKTimer();
-
-    // Advance past the ACK interval (default 100ms)
-    jest.advanceTimersByTime(150);
-
-    // Allow the async _sendPeriodicACKs to resolve
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(state.socketUdp.send).toHaveBeenCalled();
-
-    // Find ACK sends specifically (to the session address)
-    const ackCalls = state.socketUdp.send.mock.calls.filter(
-      (call) => call[1] === 9100 && call[2] === "10.0.0.20"
-    );
-    expect(ackCalls.length).toBeGreaterThanOrEqual(1);
+    await tick();
+    expect(acked(state, 9100)).toEqual([70]);
+    await tick();
+    expect(acked(state, 9100)).toEqual([70]);
+    for (let i = 0; i < 9; i++) {
+      await tick();
+    }
+    expect(acked(state, 9100)).toEqual([70, 70]);
 
     pipeline.stopACKTimer();
   });
@@ -653,44 +658,6 @@ describe("Periodic ACK sending", () => {
 
     // No sessions exist, so no ACKs should be sent
     expect(state.socketUdp.send).not.toHaveBeenCalled();
-
-    pipeline.stopACKTimer();
-  });
-
-  test("duplicate ACK within ackResendInterval is suppressed", async () => {
-    jest.useFakeTimers();
-    const { pipeline, state } = makeServer();
-    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
-
-    // Send one data packet
-    const pkt = await makeEncryptedPacket(
-      [{ context: "vessels.self", updates: [{ values: [{ path: "a", value: 1 }] }] }],
-      builder
-    );
-    await receiveFrom(pipeline, builder, pkt, { address: "10.0.0.21", port: 9200 });
-
-    pipeline.startACKTimer();
-
-    // First tick - should send ACK
-    jest.advanceTimersByTime(150);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const firstCallCount = state.socketUdp.send.mock.calls.filter(
-      (call) => call[1] === 9200
-    ).length;
-
-    // Second tick soon after (no new data) - should suppress duplicate ACK
-    jest.advanceTimersByTime(150);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const secondCallCount = state.socketUdp.send.mock.calls.filter(
-      (call) => call[1] === 9200
-    ).length;
-
-    // The count should not have increased (duplicate suppressed within resend interval)
-    expect(secondCallCount).toBe(firstCallCount);
 
     pipeline.stopACKTimer();
   });

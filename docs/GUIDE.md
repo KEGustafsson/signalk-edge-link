@@ -381,6 +381,8 @@ Upgrade the plugin from the App Store, or with `git pull && npm install && npm r
 
 **5.0.0 needs 5.0.0 at the other end.** From this version on, an Advanced (v3) client and server refuse the packets of earlier versions ([why](security.md#packet-authentication)). So upgrade the vessels, the shore server and every relay between them at the same time: a link with an earlier version at one end does not work, and the [dashboard](web-ui.md#2-dashboard) names that end. Nothing has to be changed in the configuration. The settings `authenticatedHeaders` and `epochBoundAuth` no longer exist, and are ignored if they are still there. Basic (v1) links are not affected.
 
+If one end cannot be upgraded yet, go back to the earlier version at the other end, too. The configuration works with both. When 5.0.0 saves it, the two settings that no longer exist are left out: if you had changed them, set them again.
+
 **Switching a link from Basic to Advanced:**
 
 1. Set `protocolVersion: 3` on both client and server.

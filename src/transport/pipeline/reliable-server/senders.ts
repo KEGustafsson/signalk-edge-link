@@ -26,22 +26,6 @@ export interface ListedSender extends LinkReadings {
 
 const displayName = ({ name, vessel }: SenderId): string | null => vessel?.name ?? name;
 
-/** Keep a vessel as it was last, so the operator can still see it once the session is gone. */
-export function rememberDeparted(
-  { departedVessels }: ServerContext,
-  { run: { sender }, heardAt, readings }: ClientSession
-): void {
-  const context = sender.vessel?.context;
-  if (!context) return;
-  if ((departedVessels.get(context)?.heardAt ?? -Infinity) > heardAt) return;
-  // Set anew, so that the first entry is the one that left longest ago.
-  departedVessels.delete(context);
-  departedVessels.set(context, { name: displayName(sender), heardAt, ...readings });
-  if (departedVessels.size > DEPARTED_VESSELS_MAX) {
-    departedVessels.delete(departedVessels.keys().next().value!);
-  }
-}
-
 const newer = (a?: Reading, b?: Reading): Reading | undefined =>
   a && b ? (a.at > b.at ? a : b) : (a ?? b);
 
@@ -52,6 +36,23 @@ function merge(a: ListedSender, b: ListedSender): ListedSender {
     rtt: newer(a.rtt, b.rtt),
     packetLoss: newer(a.packetLoss, b.packetLoss)
   };
+}
+
+/** Keep a vessel as it was last, so the operator can still see it once the session is gone. */
+export function rememberDeparted(
+  { departedVessels }: ServerContext,
+  { run: { sender }, heardAt, readings }: ClientSession
+): void {
+  const context = sender.vessel?.context;
+  if (!context) return;
+  const entry = { name: displayName(sender), heardAt, ...readings };
+  const before = departedVessels.get(context);
+  // Set anew, so that the first entry is the one that left longest ago.
+  departedVessels.delete(context);
+  departedVessels.set(context, before ? merge(before, entry) : entry);
+  if (departedVessels.size > DEPARTED_VESSELS_MAX) {
+    departedVessels.delete(departedVessels.keys().next().value!);
+  }
 }
 
 /** Everyone in contact, and the vessels that were: each as it was heard last. */

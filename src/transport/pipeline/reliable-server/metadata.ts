@@ -24,7 +24,7 @@ import { isRateLimited, sessionOf } from "./sessions";
 import { fleetOriginRejected } from "./fleet";
 import { noteUplink } from "./fleet-relay";
 import { metaEntryWithinBounds } from "./meta-bounds";
-import type { ServerContext, ClientRun, ClientSession } from "./context";
+import type { ServerContext, ClientRun, ClientSession, EnvelopeOrder } from "./context";
 import type { Delta } from "../../../foundation/types";
 
 import { MAX_PARSE_PAYLOAD_SIZE } from "../../../foundation/constants";
@@ -55,94 +55,64 @@ interface MetaEnvelope {
  */
 const ENVELOPE_SEQ_WINDOW = 4;
 
-/** Per-channel dedup accessor (META vs source-snapshot share one shape). */
-interface EnvChannelState {
-  getLast(): number | null;
-  setLast(value: number | null): void;
-  /** envSeq -> chunk `idx` values already applied for that envelope. */
-  window: Map<number, Set<number>>;
-}
-
 /**
  * Get (creating if needed) the chunk-index set for an envelope seq, evicting
  * the oldest retained envelope once the window is full.
  */
-function chunkSetFor(ch: EnvChannelState, envSeq: number): Set<number> {
-  const existing = ch.window.get(envSeq);
+function chunkSetFor({ chunks }: EnvelopeOrder, envSeq: number): Set<number> {
+  const existing = chunks.get(envSeq);
   if (existing) return existing;
-  if (ch.window.size >= ENVELOPE_SEQ_WINDOW) {
+  if (chunks.size >= ENVELOPE_SEQ_WINDOW) {
     // Map preserves insertion order and entries are inserted in arrival order,
     // so the first key is the least recently introduced envelope.
-    const oldest = ch.window.keys().next();
-    if (!oldest.done) ch.window.delete(oldest.value);
+    const oldest = chunks.keys().next();
+    if (!oldest.done) chunks.delete(oldest.value);
   }
   const created = new Set<number>();
-  ch.window.set(envSeq, created);
+  chunks.set(envSeq, created);
   return created;
-}
-
-/** Bind an `EnvChannelState` over the session's META or source-snapshot fields. */
-function channelState(session: ClientSession, isSource: boolean): EnvChannelState {
-  if (isSource) {
-    return {
-      getLast: () => session.lastSourceEnvSeq,
-      setLast: (value) => {
-        session.lastSourceEnvSeq = value;
-      },
-      window: session.sourceChunkWindow
-    };
-  }
-  return {
-    getLast: () => session.lastMetaEnvSeq,
-    setLast: (value) => {
-      session.lastMetaEnvSeq = value;
-    },
-    window: session.metaChunkWindow
-  };
 }
 
 /**
  * Advance/dedup by envelope seq. Returns true when the chunk is a stale batch or
- * an exact-replay of an already-seen chunk. Advances the channel state in place.
+ * an exact-replay of an already-seen chunk. Advances the order in place.
  */
 function isStaleOrDuplicateChunk(
   ctx: ServerContext,
-  session: ClientSession,
-  ch: EnvChannelState,
+  { key }: ClientRun,
+  order: EnvelopeOrder,
   envSeq: number,
   envIdx: number,
   channel: "META" | "source snapshot"
 ): boolean {
   const { app, metrics } = ctx;
-  const lastEnvSeq = ch.getLast();
+  const lastEnvSeq = order.newest;
   if (lastEnvSeq === null) {
-    ch.setLast(envSeq);
-    ch.window.clear();
-    chunkSetFor(ch, envSeq);
+    order.newest = envSeq;
     return false;
   }
   const distance = (envSeq - lastEnvSeq) >>> 0;
   if (distance !== 0 && distance >= 0x80000000) {
     // Behind the newest envelope. Accept it if it is one we are still
     // retaining — that is a reordered chunk of a recent envelope, not a replay.
-    if (!ch.window.has(envSeq)) {
+    if (!order.chunks.has(envSeq)) {
       metrics.duplicatePackets = (metrics.duplicatePackets || 0) + 1;
       app.debug(
-        `[v2-server] stale ${channel} envelope seq=${envSeq} from ${session.key} (last=${lastEnvSeq}), dropping`
+        `[v2-server] stale ${channel} envelope seq=${envSeq} from ${key} (last=${lastEnvSeq}), dropping`
       );
       return true;
     }
   } else if (distance !== 0) {
     // A newer envelope: advance, but keep recent envelopes' chunk sets so their
     // in-flight chunks can still land.
-    ch.setLast(envSeq);
+    order.newest = envSeq;
   }
 
-  const seen = chunkSetFor(ch, envSeq);
+  const seen = chunkSetFor(order, envSeq);
   if (seen.has(envIdx)) {
     metrics.duplicatePackets = (metrics.duplicatePackets || 0) + 1;
     app.debug(
-      `[v2-server] duplicate ${channel} chunk seq=${envSeq} idx=${envIdx} from ${session.key}, dropping`
+      `[v2-server] duplicate ${channel} chunk seq=${envSeq} idx=${envIdx} from ${key}, dropping`
     );
     return true;
   }
@@ -152,11 +122,11 @@ function isStaleOrDuplicateChunk(
 /**
  * Two-level envelope dedup for META / source-snapshot channels. Returns true
  * when the envelope chunk should be dropped (stale batch, exact-replay chunk,
- * or chunk-index cap reached). Mutates the per-session dedup state in place.
+ * or chunk-index cap reached). Mutates the order that the run keeps in place.
  */
-export function shouldDropEnvelopeBySeq(
+function shouldDropEnvelopeBySeq(
   ctx: ServerContext,
-  session: ClientSession,
+  run: ClientRun,
   env: { seq?: number; idx?: number },
   channel: "META" | "source snapshot"
 ): boolean {
@@ -167,9 +137,9 @@ export function shouldDropEnvelopeBySeq(
 
   const envSeq = env.seq >>> 0;
   const envIdx = typeof env.idx === "number" && Number.isFinite(env.idx) ? env.idx >>> 0 : 0;
-  const ch = channelState(session, channel === "source snapshot");
+  const order = channel === "source snapshot" ? run.sourceOrder : run.metaOrder;
 
-  if (isStaleOrDuplicateChunk(ctx, session, ch, envSeq, envIdx, channel)) {
+  if (isStaleOrDuplicateChunk(ctx, run, order, envSeq, envIdx, channel)) {
     return true;
   }
 
@@ -181,16 +151,16 @@ export function shouldDropEnvelopeBySeq(
   // The cap is on the CHANNEL total, not per envSeq. Retaining ENVELOPE_SEQ_WINDOW
   // envelopes so reordered chunks can still land means a per-seq cap would let an
   // abusive peer hold ENVELOPE_SEQ_WINDOW × MAX_ENVELOPE_CHUNK_INDICES entries per
-  // channel per session. The window is tiny, so summing it is cheaper than the
+  // channel per client. The window is tiny, so summing it is cheaper than the
   // Set lookup it guards.
-  const seenForSeq = chunkSetFor(ch, envSeq);
+  const seenForSeq = chunkSetFor(order, envSeq);
   let totalSeen = 0;
-  for (const set of ch.window.values()) totalSeen += set.size;
+  for (const set of order.chunks.values()) totalSeen += set.size;
   if (totalSeen >= MAX_ENVELOPE_CHUNK_INDICES) {
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
     app.debug(
       `[v2-server] ${channel} chunk-index cap (${MAX_ENVELOPE_CHUNK_INDICES}) reached for ` +
-        `${session.key} at seq=${envSeq}; dropping until seq advances`
+        `${run.key} at seq=${envSeq}; dropping until seq advances`
     );
     return true;
   }
@@ -375,7 +345,7 @@ function processMetaEnvelope(
   }
 
   const channel = hasSourceSnapshot ? "source snapshot" : "META";
-  if (shouldDropEnvelopeBySeq(ctx, session, env, channel)) {
+  if (shouldDropEnvelopeBySeq(ctx, session.run, env, channel)) {
     return;
   }
 
@@ -419,8 +389,6 @@ export function handleMetadataPacket(
   const { app, metrics } = ctx;
   const { sequence } = parsed;
   const { metadata } = run;
-  // The order of the envelopes below ends with the session. This does not, so a recorded one
-  // cannot bring back stale entries or a stale source snapshot then (H3).
   if (!metadata.wouldAccept(sequence)) {
     app.debug(`v2 replay/too-old META rejected: seq=${sequence}`);
     metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;

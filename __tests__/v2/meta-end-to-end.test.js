@@ -322,6 +322,8 @@ describe("v2 metadata end-to-end (client → server)", () => {
     await deliverWire(server, [hello, newer, older]);
     expect(serverApp.handleMessage).toHaveBeenCalledTimes(1);
     expect(serverMetrics.metrics.duplicatePackets).toBeGreaterThan(0);
+    // Its HELLO was never answered.
+    client.stop();
   });
 
   test("client metaSnapshotsSent / metaDiffsSent counters track sends", async () => {

@@ -12,11 +12,13 @@ const {
 } = require("../../src/transport/pipeline/reliable-server/fleet");
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { handleFleetNak } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
+const { removeSession } = require("../../src/transport/pipeline/reliable-server/sessions");
 const { encodeFleetIdentity } = require("../../src/codec/fleet-identity");
 const {
   FLEET_CAPABILITY,
   FLEET_KEEPALIVE_MS,
-  FLEET_MAX_RETRANSMITS
+  FLEET_MAX_RETRANSMITS,
+  MAX_CLIENT_SESSIONS
 } = require("../../src/foundation/constants");
 const { PacketParser, PacketType } = require("../../src/codec/packet-codec");
 const { decodeFleetPayload } = require("../../src/codec/fleet-payload");
@@ -235,6 +237,39 @@ describe("fleet HELLO hardening", () => {
     await receive(server.client.hello(asks()));
     expect(ctx.fleet.members.get("vessels.me")).toBe(restarted);
     expect(metrics.fleet.replayedHellos).toBe(1);
+  });
+
+  test("a late HELLO of its last start, from the same address, does not disturb a member", async () => {
+    const { ctx, receive, metrics, client, session } = await makeServer({});
+    const { stream } = session.fleet;
+    // The server has been restarted, or has not had it: it does not know that start.
+    const last = startClient(EPOCH - 1, { vessel });
+    await receive(last.hello(asks()));
+    expect(metrics.fleet.replayedHellos).toBe(1);
+    expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
+    expect(ctx.clientSessions.get(session.key)).toBe(session);
+    expect(session.fleet).toMatchObject({ stream, confirmed: true });
+    // The address can have got another client. That one takes its place.
+    await receive(startClient(EPOCH + 1, { name: "other" }).hello());
+    expect(ctx.clientSessions.has(session.key)).toBe(false);
+    await receive(client.heartbeat());
+    expect(ctx.clientSessions.has(session.key)).toBe(true);
+  });
+
+  test("a client that pushes a member out cannot speak for its vessel with that packet", async () => {
+    const { app, ctx, receive, metrics, session } = await makeServer({});
+    const other = startClient(2000, { name: "other" });
+    await receive(other.hello(), THERE);
+    removeSession(ctx, `${THERE.address}:${THERE.port}`);
+    // The server is full, and the member is the most silent client.
+    for (let i = 1; i < MAX_CLIENT_SESSIONS; i++) {
+      await receive(startClient(3000 + i).hello(), { address: `10.1.0.${i}`, port: 1 });
+    }
+    await receive(other.data("1", { context: "vessels.me" }), THERE);
+    expect(ctx.clientSessions.has(session.key)).toBe(false);
+    expect(ctx.clientSessions.size).toBe(MAX_CLIENT_SESSIONS);
+    expect(metrics.fleet.originDrops).toBe(1);
+    expect(app.handleMessage).not.toHaveBeenCalled();
   });
 
   test("a client cannot declare the server's own vessel, and is told so", async () => {

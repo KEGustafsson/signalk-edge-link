@@ -274,8 +274,11 @@ with the same flag bits (`COMPRESSED`, `ENCRYPTED`, `MESSAGEPACK`,
   not full-state replacement); `"diff"` for an incremental update derived from
   live `updates[].meta[]` events.
 - `seq` — monotonic per sender, identifies the **batch**. Multi-chunk batches
-  share one `seq`. The receiver drops envelopes whose `seq` is behind the last
-  four in uint32 space (wrap-aware comparison: distance ≥ 0x80000000 ⇒ stale).
+  share one `seq`. For each run of a client, the receiver keeps the newest `seq`
+  and a record of the four batches that came last. Of a batch behind the newest
+  one (wrap-aware comparison: distance ≥ 0x80000000), it takes further chunks
+  while it has a record of it. A batch that is behind before its first chunk
+  arrives is dropped.
 - `idx`, `total` — chunk index / count within a batch. Receivers MAY apply
   chunks individually (current additive semantics) and MUST drop exact
   `(seq, idx)` replays within the same batch.

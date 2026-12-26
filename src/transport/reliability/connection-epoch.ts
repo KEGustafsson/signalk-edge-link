@@ -27,10 +27,15 @@ interface Logger {
  */
 const RANDOM_PART = 2 ** 21;
 
+/** The last second of which an epoch is a safe integer. It is in the year 2106. */
+const LAST_SECOND = 2 ** 32 - 1;
+
 /** An epoch above `last`, for a run that starts now. */
 export function nextEpoch(last = 0): number {
-  const now = Math.floor(Date.now() / 1000);
-  const seconds = Math.max(now, Math.floor(last / RANDOM_PART) + 1);
+  const now = Math.min(Math.floor(Date.now() / 1000), LAST_SECOND);
+  const next = Math.floor(last / RANDOM_PART) + 1;
+  // Once the clock was wrong by that much, nothing is above it. Then only the clock counts.
+  const seconds = next > LAST_SECOND ? now : Math.max(now, next);
   return seconds * RANDOM_PART + randomInt(RANDOM_PART);
 }
 

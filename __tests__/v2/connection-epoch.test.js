@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -20,6 +21,7 @@ describe("resolveMonotonicEpoch", () => {
     file = path.join(dir, "replay_epoch.json");
   });
   afterEach(() => {
+    jest.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -55,19 +57,34 @@ describe("resolveMonotonicEpoch", () => {
     expect(secondsOf(await resolveMonotonicEpoch(file))).toBeGreaterThanOrEqual(before);
   });
 
-  test("two devices that are copies of each other get different ones", async () => {
+  test("two devices that are copies of each other get different ones, by chance", async () => {
     const future = nextEpoch() + 1_000_000 * 2 ** 21;
+    const draw = jest.spyOn(crypto, "randomInt").mockReturnValueOnce(7).mockReturnValueOnce(9);
     const epochs = [];
     for (let i = 0; i < 2; i++) {
       fs.writeFileSync(file, JSON.stringify({ epoch: future }));
       epochs.push(await resolveMonotonicEpoch(file));
     }
-    expect(epochs[0]).not.toBe(epochs[1]);
+    expect(epochs[1] - epochs[0]).toBe(2);
+    expect(draw.mock.calls).toEqual([[2 ** 21], [2 ** 21]]);
   });
 
-  test("is one that a number holds exactly", () => {
-    // The seconds of the year 2100.
-    expect(Number.isSafeInteger(nextEpoch(4_102_444_800 * 2 ** 21))).toBe(true);
+  test("is one that a number holds exactly, whatever the clock says", async () => {
+    // The seconds of the year 2100, and the last ones for which there is one.
+    const last = 2 ** 32 - 1;
+    for (const seconds of [4_102_444_800, last - 1]) {
+      const epoch = nextEpoch(seconds * 2 ** 21);
+      expect(Number.isSafeInteger(epoch)).toBe(true);
+      expect(secondsOf(epoch)).toBe(seconds + 1);
+    }
+    jest.spyOn(Date, "now").mockReturnValueOnce(9e12);
+    expect(Number.isSafeInteger(await resolveMonotonicEpoch(file))).toBe(true);
+    // Nothing is above that one. As soon as the clock is right again, the epochs are, too.
+    const before = now();
+    const epoch = await resolveMonotonicEpoch(file);
+    expect(secondsOf(epoch)).toBeGreaterThanOrEqual(before);
+    expect(secondsOf(epoch)).toBeLessThan(before + 60);
+    expect(await resolveMonotonicEpoch(file)).toBeGreaterThan(epoch);
   });
 
   test("falls back to the time when no persistence path is given", async () => {

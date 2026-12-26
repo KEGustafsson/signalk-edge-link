@@ -309,6 +309,17 @@ describe("clients and what they have reported", () => {
     expect(shown()).toEqual([80, 0.1]);
   });
 
+  test("a boat that restarts twice keeps the newer one of each reading", async () => {
+    const first = await startClient("alpha", 1, { vessel: AURORA });
+    await first.report({ rtt: 42, packetLoss: 0.1 });
+    clock.mockReturnValue(2000);
+    const second = await startClient("alpha", 2, { vessel: AURORA });
+    await second.report({ packetLoss: 0.2 });
+    clock.mockReturnValue(3000);
+    await startClient("alpha", 3, { vessel: AURORA });
+    expect(reported()).toMatchObject([{ name: "Aurora", heardAt: 3000, rtt: 42, packetLoss: 0.2 }]);
+  });
+
   test("a boat with a new address keeps its readings until it reports from there", async () => {
     const alpha = await startClient("alpha", 1, { vessel: AURORA });
     await alpha.report({ packetLoss: 0.4 });

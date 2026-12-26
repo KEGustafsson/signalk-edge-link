@@ -15,7 +15,14 @@ import { keyOptions, reportReceiveError, reportUnknownSender } from "./receive-e
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
 import { PacketType, UnboundPacketError, type ParsedPacket } from "../../../codec/packet-codec";
 import { DecryptError } from "../../../foundation/result";
-import { sendAck, sendFullStatusRequest, sendMetaRequest, sendUDP, sessionOf } from "./sessions";
+import {
+  evictIfTooMany,
+  sendAck,
+  sendFullStatusRequest,
+  sendMetaRequest,
+  sendUDP,
+  sessionOf
+} from "./sessions";
 import { handleMetadataPacket } from "./metadata";
 import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
@@ -281,5 +288,7 @@ export async function receivePacket(
     await dispatchByType(ctx, packet, parsed, secretKey, run);
   } catch (error: unknown) {
     reportReceiveError(ctx, error, rinfo);
+  } finally {
+    evictIfTooMany(ctx);
   }
 }

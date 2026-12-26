@@ -210,6 +210,22 @@ describe("METADATA anti-replay", () => {
     expect(paths(app)).toEqual(["a", "b"]);
   });
 
+  test("a late packet does not bring back older metadata, also after the session has ended", async () => {
+    const { app, receive, metrics, endSessions } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    await receive(boat.metadata(0, [entry("a")]));
+    // It is on its way while the next one arrives.
+    const late = boat.metadata(1, [entry("late")]);
+    await receive(boat.metadata(2, [entry("b")]));
+    endSessions();
+    await receive(late);
+    expect(paths(app)).toEqual(["a", "b"]);
+    expect(metrics.duplicatePackets).toBe(1);
+    await receive(boat.metadata(3, [entry("c")]));
+    expect(paths(app)).toEqual(["a", "b", "c"]);
+  });
+
   test("a restarted client numbers its envelopes from 0 again", async () => {
     const { app, receive } = startServer();
     const before = startClient(1000);

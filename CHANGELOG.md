@@ -62,7 +62,9 @@ All notable changes to signalk-edge-link are documented here.
   changed only once could stay old at an Advanced (v3) server.
 - With more than five boats behind one router, an Advanced (v3) server closed their
   sessions in turn, all the time. They got hardly any fleet data, and were asked for
-  their metadata again and again. There is no limit for one IP address any more.
+  their metadata again and again. Only a server with more than 100 sessions closes
+  one early: the most silent one, or, if one IP address has more than half of them,
+  the most silent one there.
 - When a boat was restarted with fleet sharing switched off, the server refused the
   data about its vessel for 5 minutes.
 - An older value could replace a newer one when a small packet arrived right after

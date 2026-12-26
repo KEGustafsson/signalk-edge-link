@@ -329,6 +329,26 @@ describe("sessions", () => {
     expect(asked()).toEqual(["10.0.0.5:7000", "10.0.0.5:6000"]);
   });
 
+  test("what the server could not ask for goes out with the next HELLO", async () => {
+    const server = startServer({ requestFullStatusOnRestart: true });
+    const { ctx, receive, answers } = server;
+    const client = startClient(EPOCH);
+    const asked = () => [
+      answers(PacketType.META_REQUEST, EPOCH).length,
+      answers(PacketType.FULL_STATUS_REQUEST, EPOCH).length
+    ];
+    const { socketUdp } = ctx.state;
+    ctx.state.socketUdp = { send: (_packet, _port, _address, done) => done(new Error("ENOBUFS")) };
+    await receive(client.hello());
+    await new Promise(setImmediate);
+    ctx.state.socketUdp = socketUdp;
+    for (const requests of [1, 1]) {
+      jest.advanceTimersByTime(1);
+      await receive(client.hello());
+      expect(asked()).toEqual([requests, requests]);
+    }
+  });
+
   test("a restarted client ends the one of its last start, not the other way round", async () => {
     const vessel = ["vessels.me", "Aurora"];
     const { ctx, receive } = startServer();
@@ -362,6 +382,31 @@ describe("sessions", () => {
     // That one only has to go on.
     await receive(clients[1].heartbeat(), { ...HERE, port: 2 });
     expect(ctx.clientSessions.has(`${HERE.address}:2`)).toBe(true);
+  });
+
+  test("clients at one address cannot take more than half of the places from others", async () => {
+    const { ctx, receive } = startServer();
+    const epochs = () => [...ctx.clientSessions.values()].map(({ run }) => run.epoch);
+    const greet = async (clients, addressOf) => {
+      for (const epoch of clients) {
+        jest.advanceTimersByTime(1);
+        await receive(startClient(epoch).hello(), { address: addressOf(epoch), port: epoch });
+      }
+    };
+    const alone = (epoch) => `10.1.0.${epoch}`;
+    const together = () => "10.0.0.7";
+    await greet(range(1, MAX_CLIENT_SESSIONS), alone);
+    await greet(range(301, MAX_CLIENT_SESSIONS), together);
+    expect(epochs()).toEqual([...range(51, 50), ...range(351, 50)]);
+    // They do not have more than that, so the most silent one of all makes room.
+    await greet([101], alone);
+    expect(epochs()).toEqual([...range(52, 49), ...range(351, 50), 101]);
+    // These have more, because they came first. So they make room, although others are more silent.
+    ctx.clientSessions.clear();
+    await greet(range(102, 10), alone);
+    await greet(range(401, 90), together);
+    await greet(range(112, 10), alone);
+    expect(epochs()).toEqual([...range(102, 10), ...range(411, 80), ...range(112, 10)]);
   });
 
   test("recorded HELLOs of many clients from one address do not make its packets costly", async () => {
