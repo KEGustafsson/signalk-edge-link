@@ -54,15 +54,11 @@ export interface KeyNormalizationOptions {
   stretchAsciiKey?: boolean;
 }
 
-/** Options for the v3 packet auth tag: key normalization plus epoch binding. */
+/** Options for the v3 packet auth tag: key normalization, and whose packet it is. */
 export interface PacketAuthTagOptions extends KeyNormalizationOptions {
   /**
-   * The sender's connection epoch, mixed into the HMAC when the packet's
-   * EPOCH_BOUND_AUTH flag is set. Binding it means a captured packet only
-   * authenticates inside the epoch it was sent in, so a replay reaching a
-   * receiver that has no established epoch for the source (the fresh-guard
-   * case that anti-replay cannot otherwise enforce) fails authentication.
-   * Omitted or <= 0 reproduces the legacy, epoch-independent tag.
+   * The epoch of the client that sends or gets the packet, mixed into the HMAC of every packet
+   * but HELLO. So a packet only authenticates as one of that run of the client.
    */
   epoch?: number;
 }
@@ -391,13 +387,13 @@ export function validateSecretKey(key: string): boolean {
 }
 
 /**
- * Creates an authentication tag for a v3 control packet.
- * The tag covers the header bytes 0..12 and the unhashed control payload.
+ * Creates the authentication tag of a v3 packet.
+ * The tag covers the header bytes 0..12, the payload, and the epoch of the client.
  *
  * @param headerData - Header bytes 0..12
- * @param payload - Control payload without trailing auth tag
+ * @param payload - Payload without trailing auth tag
  * @param secretKey - Secret key in any supported format
- * @param options - Key normalization options (e.g. stretchAsciiKey)
+ * @param options - The epoch, and key normalization options (e.g. stretchAsciiKey)
  * @returns Truncated HMAC tag
  */
 export function createControlPacketAuthTag(
@@ -417,34 +413,24 @@ export function createControlPacketAuthTag(
   if (payloadBuffer.length > 0) {
     hmac.update(payloadBuffer);
   }
-  // Epoch is appended AFTER the payload, as a fixed-width big-endian uint64, so
-  // it cannot be confused with payload bytes. Omitting it (epoch <= 0) yields
-  // exactly the legacy tag, which is what keeps 3.x interop byte-compatible.
-  //
-  // 64 bits, not 32: the epoch is millisecond wall-clock scale (~1.7e12), so a
-  // uint32 encoding would silently drop the high bits and make any two epochs
-  // 2^32 ms apart — a little under 50 days — produce an identical tag, handing
-  // back exactly the cross-epoch replay the binding exists to prevent.
-  const epoch = options.epoch;
-  if (typeof epoch === "number" && Number.isFinite(epoch) && epoch > 0) {
-    const epochBytes = Buffer.alloc(8);
-    // A peer-advertised epoch is only bounded by "finite and positive", and
-    // writeBigUInt64BE throws on anything wider than 64 bits — clamping keeps a
-    // nonsense value a failed verification rather than a thrown receive.
-    epochBytes.writeBigUInt64BE(BigInt.asUintN(64, BigInt(Math.floor(epoch))), 0);
-    hmac.update(epochBytes);
+  // After the payload and with a fixed width, so it cannot be confused with payload bytes. It
+  // does not fit into 32 bits.
+  if (options.epoch !== undefined) {
+    const epoch = Buffer.alloc(8);
+    epoch.writeBigUInt64BE(BigInt(options.epoch));
+    hmac.update(epoch);
   }
   return hmac.digest().subarray(0, CONTROL_AUTH_TAG_LENGTH);
 }
 
 /**
- * Verifies the authentication tag for a v3 control packet.
+ * Verifies the authentication tag of a v3 packet.
  *
  * @param headerData - Header bytes 0..12
- * @param payload - Control payload without trailing auth tag
+ * @param payload - Payload without trailing auth tag
  * @param authTag - Trailing auth tag from the packet
  * @param secretKey - Secret key in any supported format
- * @param options - Key normalization options (e.g. stretchAsciiKey); must
+ * @param options - The epoch, and key normalization options (e.g. stretchAsciiKey); must
  *   match what the sender used or verification will fail
  * @returns True when authentication succeeds
  */

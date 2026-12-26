@@ -9,9 +9,10 @@
  */
 
 import { SequenceTracker } from "../../reliability/sequence";
-import type { ServerContext, ClientSession } from "./context";
+import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
+import { endStream } from "./fleet";
 import { rememberDeparted } from "./senders";
-import { bindBuilderEpochForPeer, preAuthRateLimited } from "./context";
+import { releaseSlot } from "./telemetry";
 import { serialAhead } from "../../../foundation/serial";
 
 import {
@@ -22,132 +23,61 @@ import {
 } from "../../../foundation/constants";
 
 /**
- * Get or create a session object for the given rinfo.
+ * If there are too many sessions, the most silent one goes. But if one IP address has more than
+ * half of them, it is one of those. So clients at one address cannot push out all the others.
+ *
+ * If its client is still there, its next DATA or HELLO starts a new one.
+ *
+ * To be called after a packet, which can have started a session.
  */
-/** Evict the oldest session (by last-packet time) when the table is at capacity. */
-function evictOldestSessionIfFull(ctx: ServerContext): void {
+export function evictIfTooMany(ctx: ServerContext): void {
   const { app, clientSessions } = ctx;
-  if (clientSessions.size < MAX_CLIENT_SESSIONS) {
-    return;
-  }
-  let oldestKey: string | null = null;
-  let oldestTime = Infinity;
-  for (const [k, s] of clientSessions) {
-    if (s.lastPacketTime < oldestTime) {
-      oldestTime = s.lastPacketTime;
-      oldestKey = k;
-    }
-  }
-  if (oldestKey) {
-    removeSession(ctx, oldestKey);
-    app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${oldestKey}`);
-  }
+  if (clientSessions.size <= MAX_CLIENT_SESSIONS) return;
+  const all = [...clientSessions.values()];
+  const counts = new Map<string, number>();
+  for (const { run } of all) counts.set(run.address, (counts.get(run.address) ?? 0) + 1);
+  const crowd = all.filter(({ run }) => counts.get(run.address)! > MAX_CLIENT_SESSIONS / 2);
+  const { key } = (crowd.length > 0 ? crowd : all).reduce((a, b) =>
+    b.run.heardAt < a.run.heardAt ? b : a
+  );
+  removeSession(ctx, key);
+  app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${key}`);
 }
 
 /**
- * Make room for a new session from `address` when that address is already at
- * its per-IP cap.
- *
- * The cap stops one spoofing source filling the global session table. Evicting
- * that address's least-recently-used session preserves the cap — the address
- * still holds at most `MAX_SESSIONS_PER_IP` slots — while letting a legitimate
- * client through. Refusing outright punished the ordinary case: one client
- * behind a NAT address that changes source port a few times inside
- * SESSION_IDLE_TTL_MS (socket recovery, a CGNAT rebind) had its new port
- * rejected, HELLO included, so it could not even handshake its way back, and
- * stayed locked out until a dead session aged out minutes later.
- *
- * Counts in place rather than allocating: under a spoofed-port flood this runs
- * on every new-key packet.
- *
- * @returns true when the caller may create the session.
+ * A client never goes back in its sequence: that only happens with another run. With the largest
+ * possible distance, the tracker would forget a packet that was given up before an earlier one.
  */
-function makeRoomForAddress(ctx: ServerContext, address: string): boolean {
-  const { app, metrics, clientSessions, MAX_SESSIONS_PER_IP } = ctx;
+const NEVER = 2 ** 30;
 
-  let ipSessionCount = 0;
-  let staleKey: string | null = null;
-  let staleTime = Infinity;
-  for (const s of clientSessions.values()) {
-    if (s.address !== address) {
-      continue;
-    }
-    ipSessionCount++;
-    if (s.lastPacketTime < staleTime) {
-      staleTime = s.lastPacketTime;
-      staleKey = s.key;
-    }
-  }
-
-  if (ipSessionCount < MAX_SESSIONS_PER_IP) {
-    return true;
-  }
-
-  if (staleKey === null) {
-    // Unreachable in practice (the count only rises when a session for this
-    // address was seen), but never process a packet under an unstored session.
-    metrics.rateLimitedPackets = (metrics.rateLimitedPackets || 0) + 1;
-    return false;
-  }
-
-  removeSession(ctx, staleKey);
-  app.debug(
-    `[v2-server] Per-IP session limit (${MAX_SESSIONS_PER_IP}) reached for ${address}: evicted LRU session ${staleKey}`
-  );
-  return true;
+/** The session of a client that has just sent something. If it has none, a new one. */
+export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
+  const session = ctx.clientSessions.get(run.key) ?? createSession(ctx, run);
+  run.heardAt = ctx.metrics.lastHeardAt = performance.now();
+  session.lastPacketTime = Date.now();
+  return session;
 }
 
-export function getOrCreateSession(
-  ctx: ServerContext,
-  rinfo: { address: string; port: number }
-): ClientSession | null {
-  const { app, metrics, clientSessions, nakTimeout, MAX_SESSIONS_PER_IP } = ctx;
-  const key = `${rinfo.address}:${rinfo.port}`;
-
-  // Fast path: session already exists (most common case).
-  const existing = clientSessions.get(key);
-  if (existing) {
-    existing.lastPacketTime = Date.now();
-    return existing;
-  }
-
-  // Per-IP first, then global. When this address is already at its own cap and
-  // the table happens to be full, the per-IP eviction frees the slot this
-  // session will occupy — so running the global eviction first would throw an
-  // unrelated peer out for nothing.
-  if (!makeRoomForAddress(ctx, rinfo.address)) {
-    return null;
-  }
-
-  // Evict the oldest idle session if we are still at capacity.
-  evictOldestSessionIfFull(ctx);
-
-  // Guard against a re-entrant creation that may have added the session during
-  // either eviction scan above.
-  if (clientSessions.has(key)) {
-    const session = clientSessions.get(key)!;
-    session.lastPacketTime = Date.now();
-    return session;
-  }
-
+function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
+  const { app, clientSessions, nakTimeout } = ctx;
+  const { key } = run;
   const session: ClientSession = {
     key,
-    sourceClientInstanceId: null,
-    clientId: null,
-    address: rinfo.address,
-    port: rinfo.port,
+    run,
     sequenceTracker: new SequenceTracker({
       nakTimeout,
+      behindResyncThreshold: NEVER,
       maxNakRounds: ctx.maxNakRounds,
       // Re-NAK at growing intervals scaled by the client's reported RTT, so a
       // gap is not abandoned while the retransmit is still on its way.
       nakBackoff: true,
+      heardWithin: (ms) => performance.now() - run.heardAt <= ms,
       onLossDetected: (missing: number[]) => {
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
-        sendNAK(ctx, missing, { address: rinfo.address, port: rinfo.port });
+        void sendNAK(ctx, missing, run);
       },
       onGapAbandoned: (sequence: number) => {
-        // The sender never produced this packet within its retransmit budget.
+        // No NAK has brought this packet, or the client says that it is gone.
         // Advancing past it keeps the cumulative ACK moving; record it so the
         // gap is visible rather than looking like a clean stream.
         ctx.metrics.abandonedSequences = (ctx.metrics.abandonedSequences ?? 0) + 1;
@@ -155,18 +85,14 @@ export function getOrCreateSession(
         // gap, which would bury genuine operator-actionable errors under a
         // steady stream of per-packet lines. The `abandonedSequences` counter
         // above is the durable signal and is published in the status metrics.
-        app.debug(
-          `[v2-server] gave up on seq ${sequence} from ${key} after ${ctx.maxNakRounds} NAK rounds; advancing window`
-        );
+        app.debug(`[v2-server] gave up on seq ${sequence} from ${key}; advancing window`);
         requestResyncAfterGap(ctx, session);
       }
     }),
     lastAckSeq: null,
     lastAckSentAt: 0,
     hasReceivedData: false,
-    lastPacketTime: Date.now(),
-    heardAt: null,
-    sender: null,
+    lastPacketTime: 0,
     // per-session loss window counters
     lossBaseSeq: null,
     lossHighestSeq: null,
@@ -180,11 +106,6 @@ export function getOrCreateSession(
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
-    // Stale-envelope rejection for METADATA packets
-    lastMetaEnvSeq: null,
-    metaChunkWindow: new Map<number, Set<number>>(),
-    lastSourceEnvSeq: null,
-    sourceChunkWindow: new Map<number, Set<number>>(),
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
     lastSourceRefRequestAt: 0,
@@ -192,16 +113,20 @@ export function getOrCreateSession(
     // Fleet sharing: set when a fleet HELLO is accepted
     fleet: null
   };
+  // It has to know what the last session was still missing.
+  session.sequenceTracker.begin(run.data);
   clientSessions.set(key, session);
   app.debug(`[v2-server] new client session: ${key}`);
   return session;
 }
 
-/** Remove a session. */
-function removeSession(ctx: ServerContext, key: string): void {
+/** Remove a session. Its client keeps the vessel, as long as fleet.ts, ownerOf() says. */
+export function removeSession(ctx: ServerContext, key: string): void {
   const session = ctx.clientSessions.get(key);
   if (!session) return;
   session.sequenceTracker.reset();
+  endStream(ctx, session);
+  releaseSlot(ctx, session);
   ctx.clientSessions.delete(key);
   rememberDeparted(ctx, session);
 }
@@ -237,14 +162,7 @@ export function getFirstSessionTracker(ctx: ServerContext): SequenceTracker {
 /**
  * Send UDP packet to a destination.
  */
-export function sendUDP(
-  ctx: ServerContext,
-  packet: Buffer,
-  destination: { address: string; port: number }
-): Promise<void> {
-  if (!destination) {
-    throw new Error("No client address known");
-  }
+export function sendUDP(ctx: ServerContext, packet: Buffer, destination: Place): Promise<void> {
   if (!ctx.state.socketUdp) {
     throw new Error("UDP socket not initialized");
   }
@@ -271,15 +189,11 @@ export function sendUDP(
 export async function sendNAK(
   ctx: ServerContext,
   missingSeqs: number[],
-  destination: { address: string; port: number }
+  run: ClientRun
 ): Promise<void> {
-  const { app, metrics, packetBuilder } = ctx;
-  if (missingSeqs.length === 0) {
-    return;
-  }
-  if (!destination) {
-    return;
-  }
+  const { app, metrics } = ctx;
+  // The socket is down. Its error has been reported, and the packet is asked for again.
+  if (!ctx.state.socketUdp) return;
 
   // Split large (coalesced) loss batches into MTU-safe NAK datagrams so a big
   // burst loss does not build one oversized, fragmenting packet. Each chunk is
@@ -288,19 +202,13 @@ export async function sendNAK(
   for (let i = 0; i < missingSeqs.length; i += MAX_NAK_SEQUENCES_PER_PACKET) {
     const chunk = missingSeqs.slice(i, i + MAX_NAK_SEQUENCES_PER_PACKET);
     try {
-      bindBuilderEpochForPeer(ctx, `${destination.address}:${destination.port}`);
-      const nakPacket = packetBuilder.buildNAKPacket(chunk);
-      await sendUDP(ctx, nakPacket, destination);
+      await sendUDP(ctx, run.packetBuilder.buildNAKPacket(chunk), run);
 
       metrics.naksSent = (metrics.naksSent ?? 0) + 1;
-      app.debug(
-        `Sent NAK to ${destination.address}:${destination.port}: missing=${chunk.join(", ")}`
-      );
+      app.debug(`Sent NAK to ${run.key}: missing=${chunk.join(", ")}`);
     } catch (err: unknown) {
       app.error(
-        `Failed to send NAK chunk to ${destination.address}:${destination.port}: ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        `Failed to send NAK chunk to ${run.key}: ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }
@@ -342,64 +250,59 @@ export function ackDelayFor(
 
 /**
  * Build the cumulative ACK for `session`. When the receipt time of `ackSeq`
- * is known the payload carries receiveWindow and ackDelayMs (bytes 4..9); a
- * client that reads only the first 4 bytes is unaffected.
+ * is known the payload carries receiveWindow and ackDelayMs (bytes 4..9).
  */
-export function buildSessionAck(
-  ctx: ServerContext,
-  session: ClientSession,
-  ackSeq: number
-): Buffer {
-  bindBuilderEpochForPeer(ctx, session.key);
+export function buildSessionAck(session: ClientSession, ackSeq: number): Buffer {
+  const { run, sequenceTracker } = session;
   const ackDelayMs = ackDelayFor(session, ackSeq, Date.now());
   if (ackDelayMs === undefined) {
-    return ctx.packetBuilder.buildACKPacket(ackSeq);
+    return run.packetBuilder.buildACKPacket(ackSeq);
   }
-  return ctx.packetBuilder.buildACKPacket(ackSeq, {
-    receiveWindow: session.sequenceTracker.maxGapTracking,
+  return run.packetBuilder.buildACKPacket(ackSeq, {
+    receiveWindow: sequenceTracker.maxGapTracking,
     ackDelayMs
   });
+}
+
+/** Send the cumulative ACK of a session now. */
+export async function sendAck(ctx: ServerContext, session: ClientSession): Promise<void> {
+  const { app, metrics } = ctx;
+  const { expectedSeq } = session.sequenceTracker;
+  if (expectedSeq === null) {
+    return;
+  }
+  const ackSeq = (expectedSeq - 1) >>> 0;
+  try {
+    await sendUDP(ctx, buildSessionAck(session, ackSeq), session.run);
+
+    session.lastAckSeq = ackSeq;
+    session.lastAckSentAt = Date.now();
+    metrics.acksSent = (metrics.acksSent ?? 0) + 1;
+    app.debug(`Sent ACK to ${session.key}: seq=${ackSeq}`);
+  } catch (err: unknown) {
+    app.error(
+      `Failed to send ACK to ${session.key}: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
+/** Whether a session has something new to acknowledge, or its last ACK is to be repeated. */
+function isAckDue(ctx: ServerContext, session: ClientSession): boolean {
+  const { expectedSeq } = session.sequenceTracker;
+  if (!session.hasReceivedData || expectedSeq === null) {
+    return false;
+  }
+  const isNew = (expectedSeq - 1) >>> 0 !== session.lastAckSeq;
+  return isNew || Date.now() - session.lastAckSentAt >= ctx.ackResendInterval;
 }
 
 /**
  * Send periodic ACK to all active client sessions.
  */
 export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
-  const { app, metrics, clientSessions, ackResendInterval } = ctx;
-  for (const session of clientSessions.values()) {
-    if (!session.hasReceivedData) {
-      continue;
-    }
-    if (session.sequenceTracker.expectedSeq === null) {
-      continue;
-    }
-    // Its DATA is being refused: re-sending the old cumulative ACK would keep
-    // the client from noticing (its rehandshake trigger is ACK silence).
-    if (session.dataRefusedAt) {
-      continue;
-    }
-
-    const currentExpected = session.sequenceTracker.expectedSeq >>> 0;
-    const ackSeq = (currentExpected - 1) >>> 0;
-
-    const isDuplicateAck = session.lastAckSeq !== null && ackSeq === session.lastAckSeq;
-    const timeSinceLastAck = Date.now() - session.lastAckSentAt;
-    if (isDuplicateAck && timeSinceLastAck < ackResendInterval) {
-      continue;
-    }
-
-    try {
-      const ackPacket = buildSessionAck(ctx, session, ackSeq);
-      await sendUDP(ctx, ackPacket, { address: session.address, port: session.port });
-
-      session.lastAckSeq = ackSeq;
-      session.lastAckSentAt = Date.now();
-      metrics.acksSent = (metrics.acksSent ?? 0) + 1;
-      app.debug(`Sent ACK to ${session.key}: seq=${ackSeq}`);
-    } catch (err: unknown) {
-      app.error(
-        `Failed to send ACK to ${session.key}: ${err instanceof Error ? err.message : String(err)}`
-      );
+  for (const session of ctx.clientSessions.values()) {
+    if (isAckDue(ctx, session)) {
+      await sendAck(ctx, session);
     }
   }
 }
@@ -412,9 +315,8 @@ export async function sendFullStatusRequest(
   session: ClientSession,
   secretKey: string
 ): Promise<void> {
-  bindBuilderEpochForPeer(ctx, session.key);
-  const packet = ctx.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  await sendUDP(ctx, packet, { address: session.address, port: session.port });
+  const packet = session.run.packetBuilder.buildFullStatusRequestPacket({ secretKey });
+  await sendUDP(ctx, packet, session.run);
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${session.key}`);
 }
 
@@ -431,7 +333,9 @@ export async function sendFullStatusRequest(
  *
  * The sequences of one loss burst share their NAK timers, so they are given
  * up on in the same turn of the event loop. One request, sent once that turn
- * ends, covers all of them; a later gap gets its own.
+ * ends, covers all of them; a later gap gets its own. If the session has ended
+ * by then, its client is still there, and the next session does not know of a
+ * gap that is far back.
  */
 function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
   if (session.gapResyncPending || !ctx.state.options?.secretKey) {
@@ -441,7 +345,7 @@ function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void
   setImmediate(() => {
     session.gapResyncPending = false;
     const secretKey = ctx.state.options?.secretKey;
-    if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
+    if (!secretKey) {
       return;
     }
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
@@ -461,53 +365,36 @@ export async function sendMetaRequest(
   secretKey: string
 ): Promise<void> {
   // Errors propagate to the caller's .catch() so they are recorded once.
-  bindBuilderEpochForPeer(ctx, session.key);
-  const packet = ctx.packetBuilder.buildMetaRequestPacket({ secretKey });
-  await sendUDP(ctx, packet, { address: session.address, port: session.port });
+  const packet = session.run.packetBuilder.buildMetaRequestPacket({ secretKey });
+  await sendUDP(ctx, packet, session.run);
   ctx.app.debug(`[v2-server] META_REQUEST sent to ${session.key}`);
 }
 
 /**
- * Shared UDP rate limit for authenticated channels (DATA and METADATA).
- * An established session uses its own per-session window; a new peer falls
- * back to the per-IP pre-auth limiter. Returns true when the packet must be
- * dropped (metrics already recorded).
+ * Rate limit of a client for its DATA and METADATA. Returns true when the
+ * packet must be dropped (metrics already recorded).
  */
-export function udpPacketRateLimited(
+export function isRateLimited(
   ctx: ServerContext,
-  session: ClientSession | null,
-  rinfo: { address: string; port: number } | undefined,
+  session: ClientSession,
   channel: "DATA" | "META"
 ): boolean {
   const { app, metrics } = ctx;
-  const recordLimited = (): true => {
-    metrics.rateLimitedPackets = (metrics.rateLimitedPackets || 0) + 1;
-    if (channel === "META") {
-      metrics.bandwidth.metaRateLimitedPackets =
-        (metrics.bandwidth.metaRateLimitedPackets || 0) + 1;
-    }
-    return true;
-  };
-
-  if (session) {
-    const now = Date.now();
-    if (now - session.rateLimitWindowStart >= UDP_RATE_LIMIT_WINDOW) {
-      session.rateLimitCount = 0;
-      session.rateLimitWindowStart = now;
-    }
-    session.rateLimitCount++;
-    if (session.rateLimitCount > UDP_RATE_LIMIT_MAX_PACKETS) {
-      app.debug(
-        channel === "META"
-          ? `[v2-server] rate limited META from ${session.key}`
-          : `[v2-server] rate limited ${session.key}: ${session.rateLimitCount} packets in window`
-      );
-      return recordLimited();
-    }
+  const now = Date.now();
+  if (now - session.rateLimitWindowStart >= UDP_RATE_LIMIT_WINDOW) {
+    session.rateLimitCount = 0;
+    session.rateLimitWindowStart = now;
+  }
+  session.rateLimitCount++;
+  if (session.rateLimitCount <= UDP_RATE_LIMIT_MAX_PACKETS) {
     return false;
   }
-  if (rinfo && preAuthRateLimited(ctx, rinfo.address)) {
-    return recordLimited();
+  app.debug(
+    `[v2-server] rate limited ${channel} from ${session.key}: ${session.rateLimitCount} packets in window`
+  );
+  metrics.rateLimitedPackets = (metrics.rateLimitedPackets || 0) + 1;
+  if (channel === "META") {
+    metrics.bandwidth.metaRateLimitedPackets = (metrics.bandwidth.metaRateLimitedPackets || 0) + 1;
   }
-  return false;
+  return true;
 }

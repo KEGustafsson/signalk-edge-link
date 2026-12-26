@@ -122,6 +122,7 @@ describe("Interop harness skeleton (loopback dgram)", () => {
 
   test("v3: old build → new build — frozen DATA/control/metadata frames parse over loopback", async () => {
     const parser = new PacketParser({ secretKey: golden.keyHex });
+    const own = { epoch: golden.connectionEpoch };
     const frames = [
       [golden.dataPackets.all, PacketType.DATA],
       [golden.dataPackets.plain, PacketType.DATA],
@@ -133,17 +134,20 @@ describe("Interop harness skeleton (loopback dgram)", () => {
     for (const [b64, type] of frames) {
       const bytes = Buffer.from(b64, "base64");
       const received = await roundTripDatagram(alice.socket, bob.socket, bob.port, bytes);
-      const parsed = parser.parseHeader(received, { secretKey: golden.keyHex });
+      const parsed = parser.parseHeader(received, own);
       expect(parsed.type).toBe(type);
     }
-    const snapParsed = parser.parseHeader(Buffer.from(golden.sourceSnapshotPacket, "base64"), {
-      secretKey: golden.keyHex
-    });
+    const snapParsed = parser.parseHeader(Buffer.from(golden.sourceSnapshotPacket, "base64"), own);
     expect(JSON.parse(snapParsed.payload.toString("utf8"))).toEqual(golden.sourceSnapshotEnvelope);
   });
 
   test("v3: new build → old build — current builder reproduces the frozen wire bytes", () => {
-    const mk = () => new PacketBuilder({ protocolVersion: 3, secretKey: golden.keyHex });
+    const mk = () =>
+      new PacketBuilder({
+        protocolVersion: 3,
+        secretKey: golden.keyHex,
+        connectionEpoch: golden.connectionEpoch
+      });
     // Byte-identical to the frozen (old) fixtures ⇒ an old parser accepts new output.
     expect(mk().buildDataPacket(FIXED_PAYLOAD, {}).toString("base64")).toBe(
       golden.dataPackets.plain

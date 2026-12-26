@@ -540,6 +540,28 @@ describe("createConnection", () => {
     }
   });
 
+  test("a client leaves the epoch of a version before 5.0.0 as it is, for the way back", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edge-link-epoch-"));
+    const file = (name) => path.join(dir, "instances", "default", name);
+    fs.mkdirSync(file(""), { recursive: true });
+    const theirs = '{"epoch":1790000000000}';
+    fs.writeFileSync(file("replay_epoch.json"), theirs);
+    const app = makeMockApp();
+    app.getDataDirPath = jest.fn(() => dir);
+    const options = makeClientOptions({ protocolVersion: 3 });
+    const inst = createConnection(app, options, "default", "plugin", jest.fn());
+
+    await inst.start();
+    try {
+      expect(fs.readFileSync(file("replay_epoch.json"), "utf8")).toBe(theirs);
+      const { epoch } = JSON.parse(fs.readFileSync(file("connection_epoch.json"), "utf8"));
+      expect(epoch).toBe(inst.getState().connectionEpoch);
+    } finally {
+      inst.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("v2 startup replays the current values snapshot only once", async () => {
     const app = makeMockApp();
     app.signalk = {

@@ -6,10 +6,8 @@
  *
  *  - Non-v3 / malformed datagrams are stateless drops (no session allocated).
  *  - Forged-but-CRC-valid DATA packets must not allocate a session or mutate
- *    sequence/NAK state (payload is authenticated by AES-GCM BEFORE any
- *    session/sequence mutation).
- *  - The per-source-IP session cap drops over-cap new sessions rather than
- *    processing them via an unstored "dummy" session.
+ *    sequence/NAK state: a packet is verified as one of a known client first.
+ *  - A HELLO that somebody sends again from other ports allocates nothing.
  */
 
 const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
@@ -62,8 +60,8 @@ describe("reliable server pre-auth hardening", () => {
   });
 
   test("forged CRC-valid DATA packet does not allocate a session or advance sequence", async () => {
-    // Valid header + CRC (PacketBuilder computes the CRC), but the payload is
-    // random bytes that will fail AES-GCM authentication on decrypt.
+    // Valid header + CRC (PacketBuilder computes the CRC), but nobody has said
+    // HELLO, and the payload is random bytes that no AES-GCM tag fits.
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
     const garbage = Buffer.from("deadbeefdeadbeefdeadbeefdeadbeef", "hex");
     const forged = builder.buildDataPacket(garbage, 42, { compressed: true, encrypted: true });
@@ -77,9 +75,8 @@ describe("reliable server pre-auth hardening", () => {
     expect(metricsApi.metrics.dataPacketsReceived).toBe(0);
   });
 
-  test("per-IP session cap drops over-cap new sessions (no dummy processing)", async () => {
-    // HELLO is HMAC-authenticated, so it allocates sessions. Send HELLOs from
-    // more than MAX_SESSIONS_PER_IP (5) distinct ports on one IP.
+  test("copies of a HELLO from other ports allocate no session", async () => {
+    // HELLO is HMAC-authenticated, so the first one allocates a session.
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
     const hello = builder.buildHelloPacket({ clientId: "c1" }, { secretKey: SECRET });
 
@@ -87,11 +84,8 @@ describe("reliable server pre-auth hardening", () => {
       await server.receivePacket(hello, SECRET, { address: "10.0.0.11", port });
     }
 
-    // Never more than the per-IP cap of 5 sessions for one source IP.
-    // Exactly 5, not "at most 5": HELLO is HMAC-authenticated and does
-    // allocate a session, so 0 is what you get if that authentication
-    // regresses and the link never comes up at all. An upper bound admits
-    // that failure as a pass.
-    expect(server.getMetrics().totalSessions).toBe(5);
+    const { sessions } = server.getMetrics();
+    expect(sessions.map(({ address }) => address)).toEqual(["10.0.0.11:7000"]);
+    expect(metricsApi.metrics.replayedPackets).toBe(9);
   });
 });

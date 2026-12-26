@@ -296,14 +296,9 @@ describe("real sockets, real configurations, asserted through GET /metrics", () 
       server: {}
     },
     {
-      name: "epochBoundAuth on both ends",
-      client: { epochBoundAuth: true },
-      server: { epochBoundAuth: true }
-    },
-    {
-      name: "authenticatedHeaders disabled on both ends",
-      client: { authenticatedHeaders: false },
-      server: { authenticatedHeaders: false }
+      name: "settings that existed before 5.0.0, different on both ends",
+      client: { epochBoundAuth: false, authenticatedHeaders: false },
+      server: { epochBoundAuth: true, authenticatedHeaders: true }
     },
     {
       name: "stretchAsciiKey on both ends",
@@ -553,36 +548,6 @@ describe("real sockets, real configurations, asserted through GET /metrics", () 
       );
       expect(boat.metricsApi.metrics.rejectedControlPackets || 0).toBe(0);
       expect(proxyClient.metricsApi.metrics.rejectedControlPackets || 0).toBe(0);
-    });
-  });
-
-  /**
-   * epochBoundAuth over real sockets. The matched case must carry data; the
-   * mismatched case must fail with the reason NAMED, since a wrong diagnosis
-   * here sent an operator to change a setting that was already correct.
-   */
-  describe("epochBoundAuth agreement, over real sockets", () => {
-    test("receiver requires it, sender does not: refused and named", async () => {
-      const server = await makeServerNode("cloud-in", KEY_HOP_A, { epochBoundAuth: true });
-      const client = await makeClientNode("boat", KEY_HOP_A, server.port, {
-        epochBoundAuth: false
-      });
-
-      await client.pipeline.sendHello(PEER_HOSTNAME, server.port);
-      for (let i = 0; i < 3; i++) {
-        await client.pipeline.sendDelta([sampleDelta(i)], KEY_HOP_A, PEER_HOSTNAME, server.port);
-      }
-
-      await waitFor(
-        () => (server.metricsApi.metrics.epochAuthMismatches ?? 0) > 0,
-        "the server to record an epoch-bound auth mismatch"
-      );
-
-      const logged = server.app.error.mock.calls.map((c) => String(c[0])).join("\n");
-      expect(logged).toMatch(/epochBoundAuth/);
-      // The two messages that pointed at the wrong machine.
-      expect(logged).not.toMatch(/stretchAsciiKey|key-format mismatch/);
-      expect(logged).not.toMatch(/tampered or wrong key/);
     });
   });
 });

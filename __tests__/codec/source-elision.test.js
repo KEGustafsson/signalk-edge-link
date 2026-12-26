@@ -312,6 +312,8 @@ describe("source elision in the send pipelines", () => {
         congestionControl: {},
         pathFilter: { deny: ["navigation.courseOverGroundTrue"] }
       },
+      // The PacketBuilders here have the same, as a server has it from the HELLO.
+      connectionEpoch: 0,
       deltaTimerTime: 1000,
       instanceId: null,
       avgBytesPerDelta: 200,
@@ -420,7 +422,8 @@ describe("source elision in the send pipelines", () => {
     const { PacketBuilder } = require("../../lib/packet");
     const request = new PacketBuilder({
       protocolVersion: 3,
-      secretKey: SECRET
+      secretKey: SECRET,
+      initialSequence: 1
     }).buildFullStatusRequestPacket({ secretKey: SECRET });
 
     await send(withPath("navigation.speedOverGround"));

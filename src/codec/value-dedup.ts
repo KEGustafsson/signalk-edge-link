@@ -9,15 +9,13 @@
  * serialization. The receiver maintains the same per-(context, path)
  * cache and restores the value before injecting into Signal K.
  *
- * Wire-format flag: `useValueDedup` — both peers must agree, exactly like
- * `useMsgpack` and `usePathDictionary`. When the flag is enabled, the
- * receiver MUST run this module before injecting deltas into Signal K,
- * or downstream consumers will see the sentinel object as the value.
+ * `useValueDedup` is a setting of the sender. A v3 server runs this module on all
+ * deltas before injecting them into Signal K, so it needs no setting.
  *
  * Cache is per-(context, path) so two vessels publishing the same path
  * do not interfere. Cache state persists for the lifetime of the
- * pipeline (client) or session (server). On (re)connect, both caches
- * start empty so the first value for each path is sent absolutely.
+ * pipeline (client) or session (server). Both start empty, so the first
+ * value for each path is sent absolutely.
  *
  * ## Keeping the two caches in agreement
  *
@@ -38,9 +36,9 @@
  *    receive path therefore records the DATA sequence that last wrote each
  *    entry and ignores absolute values arriving from an older sequence.
  *
- * The sender also resets at link resync points (HELLO/epoch change, and the
- * full-status replay a restarted server asks for), because a fresh server
- * session starts with an empty cache; see `reliable-client/lifecycle`.
+ * The sender also resets when the server asks for its full state, and after a
+ * bonding link switch. A new server session starts with an empty cache, and asks
+ * for the full state when it gets a sentinel.
  */
 
 import type { Delta, DeltaUpdate, DeltaValue } from "../foundation/types";
@@ -110,7 +108,7 @@ export function createValueDedupState(): ValueDedupState {
  * expected — as an absolute value.
  *
  * Call this on the sending side whenever a built packet may not have reached
- * the peer, and on both sides at a link resync point. Clearing is always safe:
+ * the peer, and when the peer asks for the full state. Clearing is always safe:
  * the worst case is a few redundant absolute values, whereas a stale cache
  * silently delivers wrong data for as long as the true value stays put.
  */

@@ -50,13 +50,16 @@ describe("Conformance: frozen wire/codec golden vectors", () => {
     });
   });
 
+  /** Whose packets the golden ones are. */
+  const OWN = { secretKey: golden.keyHex, epoch: golden.connectionEpoch };
+
   describe("v3 DATA/METADATA packets across flag combinations", () => {
     const parser = new packetMod.PacketParser();
     const FIXED = "00112233445566778899aabbccddeeff";
 
     test.each(Object.keys(golden.dataPackets))("DATA[%s] parses with the expected type", (name) => {
       const buf = Buffer.from(golden.dataPackets[name], "base64");
-      const parsed = parser.parseHeader(buf);
+      const parsed = parser.parseHeader(buf, OWN);
       expect(parsed.type).toBe(packetMod.PacketType.DATA);
       expect(parsed.payload.toString("hex")).toBe(FIXED);
     });
@@ -65,47 +68,30 @@ describe("Conformance: frozen wire/codec golden vectors", () => {
       "METADATA[%s] parses with the expected type",
       (name) => {
         const buf = Buffer.from(golden.metadataPackets[name], "base64");
-        const parsed = parser.parseHeader(buf);
+        const parsed = parser.parseHeader(buf, OWN);
         expect(parsed.type).toBe(packetMod.PacketType.METADATA);
         expect(parsed.payload.toString("hex")).toBe(FIXED);
       }
     );
 
     test("flag bits are reflected in the parsed flags", () => {
-      const parsed = parser.parseHeader(Buffer.from(golden.dataPackets.all, "base64"));
+      const parsed = parser.parseHeader(Buffer.from(golden.dataPackets.all, "base64"), OWN);
       expect(parsed.flags.compressed).toBe(true);
       expect(parsed.flags.encrypted).toBe(true);
       expect(parsed.flags.messagepack).toBe(true);
       expect(parsed.flags.pathDictionary).toBe(true);
+      expect(parsed.flags.authenticatedHeader).toBe(true);
+      expect(parsed.flags.epochBoundAuth).toBe(true);
     });
 
-    test("authenticated-header DATA verifies its trailing HMAC tag", () => {
-      const authParser = new packetMod.PacketParser({
-        secretKey: golden.keyHex,
-        authenticatedHeaders: true
-      });
-      const buf = Buffer.from(golden.dataPacketsAuthHeader.encrypted, "base64");
-      const parsed = authParser.parseHeader(buf, { secretKey: golden.keyHex });
-      expect(parsed.type).toBe(packetMod.PacketType.DATA);
-      expect(parsed.flags.authenticatedHeader).toBe(true);
-      expect(parsed.payload.toString("hex")).toBe(FIXED);
-    });
-
-    test("authenticated-header METADATA verifies its trailing HMAC tag", () => {
-      const authParser = new packetMod.PacketParser({
-        secretKey: golden.keyHex,
-        authenticatedHeaders: true
-      });
-      const buf = Buffer.from(golden.metadataPacketsAuthHeader.encrypted, "base64");
-      const parsed = authParser.parseHeader(buf, { secretKey: golden.keyHex });
-      expect(parsed.type).toBe(packetMod.PacketType.METADATA);
-      expect(parsed.flags.authenticatedHeader).toBe(true);
-      expect(parsed.payload.toString("hex")).toBe(FIXED);
+    test("a packet of another client fails HMAC verification", () => {
+      const buf = Buffer.from(golden.dataPackets.encrypted, "base64");
+      expect(() => parser.parseHeader(buf, { ...OWN, epoch: OWN.epoch + 1 })).toThrow();
     });
 
     test("source-snapshot METADATA carries the frozen sources envelope", () => {
       const buf = Buffer.from(golden.sourceSnapshotPacket, "base64");
-      const parsed = parser.parseHeader(buf);
+      const parsed = parser.parseHeader(buf, OWN);
       expect(parsed.type).toBe(packetMod.PacketType.METADATA);
       const env = JSON.parse(parsed.payload.toString("utf8"));
       expect(env.kind).toBe("sources");
@@ -115,18 +101,17 @@ describe("Conformance: frozen wire/codec golden vectors", () => {
 
   describe("v3 control packets round-trip through the parser", () => {
     const parser = new packetMod.PacketParser();
-    const KEY = golden.keyHex;
 
     test("ACK carries its acked sequence", () => {
       const buf = Buffer.from(golden.controlPackets.ack, "base64");
-      const parsed = parser.parseHeader(buf, { secretKey: KEY });
+      const parsed = parser.parseHeader(buf, OWN);
       expect(parsed.type).toBe(packetMod.PacketType.ACK);
       expect(parser.parseACKPayload(parsed.payload)).toBe(1);
     });
 
     test("ACK-with-window carries sequence and receive window", () => {
       const buf = Buffer.from(golden.controlPackets.ackWithWindow, "base64");
-      const parsed = parser.parseHeader(buf, { secretKey: KEY });
+      const parsed = parser.parseHeader(buf, OWN);
       const full = parser.parseACKPayloadFull(parsed.payload);
       expect(full.sequence).toBe(0x01020304);
       expect(full.receiveWindow).toBe(200);
@@ -134,7 +119,7 @@ describe("Conformance: frozen wire/codec golden vectors", () => {
 
     test("NAK carries its missing-sequence list", () => {
       const buf = Buffer.from(golden.controlPackets.nak, "base64");
-      const parsed = parser.parseHeader(buf, { secretKey: KEY });
+      const parsed = parser.parseHeader(buf, OWN);
       expect(parser.parseNAKPayload(parsed.payload)).toEqual([5, 6, 9]);
     });
 
@@ -144,7 +129,7 @@ describe("Conformance: frozen wire/codec golden vectors", () => {
       ["fullStatusRequest", "FULL_STATUS_REQUEST"]
     ])("%s parses as type %s", (key, typeName) => {
       const buf = Buffer.from(golden.controlPackets[key], "base64");
-      const parsed = parser.parseHeader(buf, { secretKey: KEY });
+      const parsed = parser.parseHeader(buf, OWN);
       expect(parsed.type).toBe(packetMod.PacketType[typeName]);
     });
 
@@ -152,7 +137,7 @@ describe("Conformance: frozen wire/codec golden vectors", () => {
       const buf = Buffer.from(golden.controlPackets.heartbeat, "base64");
       const tampered = Buffer.from(buf);
       tampered[tampered.length - 1] ^= 0xff; // corrupt the auth tag
-      expect(() => parser.parseHeader(tampered, { secretKey: KEY })).toThrow();
+      expect(() => parser.parseHeader(tampered, OWN)).toThrow();
     });
   });
 

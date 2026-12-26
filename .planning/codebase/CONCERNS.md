@@ -35,11 +35,11 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 ## Security Considerations
 
-**DATA replay protection depends on the HELLO handshake:**
+**Replay protection is kept in memory:**
 
-- Risk: Anti-replay enforcement arms only once a peer completes an epoch handshake. A peer that never handshakes is not strictly enforced (retained for pre-H3 compatibility).
-- Current mitigation: HELLO is retried with exponential backoff until a control packet confirms it; DATA arriving on an unhandshaked source port of an already-handshaked address fails closed, so rotating the source port cannot bypass the window.
-- Residual: an attacker able to spoof a source IP that has never been seen by this server lands in the unenforced path. Closed by `epochBoundAuth` (4.0.0), which binds the connection epoch into the packet auth tag so a captured packet only authenticates inside the epoch it was sent in. It is **opt-in and off by default** — both peers must enable it and both must run 4.0.0+ — so the residual still applies to any deployment that has not turned it on.
+- Risk: After a server restart, packets captured together with a HELLO of a client are accepted once more. A HELLO that never reached the server can divert a client's answers to another address until then.
+- Current mitigation: Every packet is bound to one run of one client. Packets that have arrived are refused as long as the server remembers the run (`MAX_CLIENT_RUNS`), also after the session has ended and after a restart of the client (`reliable-server/runs.ts`, `reliability/replay-window.ts`).
+- Residual: `docs/security.md` (Replayed packets) lists what remains possible. Closing it needs state that survives a restart, or a challenge from the server.
 
 **Management API can remain open by default for backward compatibility:**
 
@@ -107,9 +107,9 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 
 **In-memory client session tracking:**
 
-- Current capacity: Server pipeline limits client sessions globally (`MAX_CLIENT_SESSIONS`, enforced in `src/transport/pipeline/reliable-server/sessions.ts`) and per source IP (`MAX_SESSIONS_PER_IP` in `src/transport/pipeline/reliable-server/context.ts`).
+- Current capacity: Server pipeline limits client sessions globally (`MAX_CLIENT_SESSIONS`, enforced in `src/transport/pipeline/reliable-server/sessions.ts`) and remembers a limited number of client runs (`MAX_CLIENT_RUNS`, `reliable-server/runs.ts`).
 - Limit: Both caps guard resource growth but also define maximum simultaneous remote session behavior.
-- Symptoms at limit: Session eviction, rejected new sessions, and debug/error logs.
+- Symptoms at limit: Session eviction, and debug/error logs.
 - Scaling path: Adjust constants carefully with DoS and memory tests if higher fan-in is needed.
 
 **API rate limiting is process-local:**

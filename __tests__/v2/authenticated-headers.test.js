@@ -1,17 +1,11 @@
 "use strict";
 
-const {
-  PacketBuilder,
-  PacketParser,
-  PacketType,
-  PacketFlags,
-  HEADER_SIZE,
-  crc16
-} = require("../../lib/packet");
-const { encryptBinary, decryptBinary, CONTROL_AUTH_TAG_LENGTH } = require("../../lib/crypto");
+const { PacketBuilder, PacketParser, PacketType, PacketFlags, crc16 } = require("../../lib/packet");
+const { encryptBinary, decryptBinary } = require("../../lib/crypto");
 
 const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
 const createMetrics = require("../../lib/metrics");
+const { asOldVersion, greet } = require("../helpers/greet");
 const { promisify } = require("util");
 const zlib = require("zlib");
 
@@ -19,13 +13,13 @@ const SECRET_KEY = "12345678901234567890123456789012";
 const OTHER_KEY = "abcdefghijklmnopqrstuvwxyz012345";
 
 function authBuilder(opts = {}) {
-  return new PacketBuilder({ secretKey: SECRET_KEY, authenticatedHeaders: true, ...opts });
+  return new PacketBuilder({ secretKey: SECRET_KEY, ...opts });
 }
 function authParser(opts = {}) {
-  return new PacketParser({ secretKey: SECRET_KEY, authenticatedHeaders: true, ...opts });
+  return new PacketParser({ secretKey: SECRET_KEY, ...opts });
 }
 
-describe("authenticated DATA/METADATA headers (opt-in)", () => {
+describe("authenticated DATA/METADATA headers", () => {
   test("round-trips a DATA packet and sets the AUTHENTICATED_HEADER flag", () => {
     const payload = Buffer.from("hello-world");
     const packet = authBuilder().buildDataPacket(payload);
@@ -44,13 +38,6 @@ describe("authenticated DATA/METADATA headers (opt-in)", () => {
     const parsed = authParser().parseHeader(packet, { secretKey: SECRET_KEY });
     expect(parsed.type).toBe(PacketType.METADATA);
     expect(parsed.payload.equals(payload)).toBe(true);
-  });
-
-  test("adds exactly CONTROL_AUTH_TAG_LENGTH bytes vs. the legacy packet", () => {
-    const payload = Buffer.from("size-check");
-    const legacy = new PacketBuilder({ secretKey: SECRET_KEY }).buildDataPacket(payload);
-    const authed = authBuilder().buildDataPacket(payload);
-    expect(authed.length - legacy.length).toBe(CONTROL_AUTH_TAG_LENGTH);
   });
 
   test("detects header tampering: flipping the sequence byte fails authentication", () => {
@@ -73,28 +60,9 @@ describe("authenticated DATA/METADATA headers (opt-in)", () => {
     expect(() => authParser().parseHeader(tampered, { secretKey: SECRET_KEY })).toThrow();
   });
 
-  test("rejects a downgrade: missing AUTHENTICATED_HEADER flag when auth is required", () => {
-    const legacy = new PacketBuilder({ secretKey: SECRET_KEY }).buildDataPacket(
-      Buffer.from("payload")
-    );
-    expect(() => authParser().parseHeader(legacy, { secretKey: SECRET_KEY })).toThrow(
-      /AUTHENTICATED_HEADER flag not set/
-    );
-  });
-
   test("rejects a wrong-key tag", () => {
     const packet = authBuilder().buildDataPacket(Buffer.from("payload"));
     expect(() => authParser().parseHeader(packet, { secretKey: OTHER_KEY })).toThrow();
-  });
-
-  test("both ends must agree: a legacy parser sees the tag as trailing ciphertext", () => {
-    const payload = Buffer.from("payload");
-    const packet = authBuilder().buildDataPacket(payload);
-    const legacyParser = new PacketParser({ secretKey: SECRET_KEY });
-    const parsed = legacyParser.parseHeader(packet, { secretKey: SECRET_KEY });
-    // Legacy parser does not strip the tag, so the payload is longer than the
-    // original — confirming a mismatched pair cannot interoperate.
-    expect(parsed.payload.length).toBe(payload.length + CONTROL_AUTH_TAG_LENGTH);
   });
 
   test("full path: encrypt -> authenticated frame -> parse+verify -> decrypt", () => {
@@ -108,15 +76,6 @@ describe("authenticated DATA/METADATA headers (opt-in)", () => {
     const parsed = authParser().parseHeader(packet, { secretKey: SECRET_KEY });
     const decrypted = decryptBinary(parsed.payload, SECRET_KEY);
     expect(decrypted.equals(plaintext)).toBe(true);
-  });
-
-  test("legacy build/parse pair is byte-identical to before (feature off by default)", () => {
-    const payload = Buffer.from("legacy");
-    const packet = new PacketBuilder({ secretKey: SECRET_KEY }).buildDataPacket(payload);
-    expect(packet[4] & PacketFlags.AUTHENTICATED_HEADER).toBe(0);
-    expect(packet.length).toBe(HEADER_SIZE + payload.length);
-    const parsed = new PacketParser({ secretKey: SECRET_KEY }).parseHeader(packet);
-    expect(parsed.payload.equals(payload)).toBe(true);
   });
 });
 
@@ -136,7 +95,6 @@ describe("authenticated headers end-to-end (server pipeline)", () => {
       options: {
         secretKey: SECRET_KEY,
         protocolVersion: 3,
-        authenticatedHeaders: true,
         reliability: { ackInterval: 100, ackResendInterval: 1000, nakTimeout: 50 }
       },
       socketUdp: { send: jest.fn((data, port, address, cb) => cb && cb(null)) }
@@ -146,17 +104,20 @@ describe("authenticated headers end-to-end (server pipeline)", () => {
     return { app, state, server, metricsApi };
   }
 
-  async function buildAuthDataPacket(delta) {
-    const compressed = await brotliCompress(Buffer.from(JSON.stringify(delta)));
-    const encrypted = encryptBinary(compressed, SECRET_KEY);
-    return authBuilder().buildDataPacket(encrypted, { compressed: true, encrypted: true });
-  }
-
   const client = { address: "10.0.0.9", port: 4321 };
 
-  test("server with authenticatedHeaders accepts a valid authenticated DATA packet", async () => {
+  /** The first DATA of a client that has said HELLO. */
+  async function firstData(server, delta) {
+    const compressed = await brotliCompress(Buffer.from(JSON.stringify(delta)));
+    const encrypted = encryptBinary(compressed, SECRET_KEY);
+    const builder = authBuilder();
+    await greet(server, builder, client);
+    return builder.buildDataPacket(encrypted, { compressed: true, encrypted: true });
+  }
+
+  test("server accepts a valid authenticated DATA packet", async () => {
     const { app, server } = makeServer();
-    const packet = await buildAuthDataPacket([
+    const packet = await firstData(server, [
       { updates: [{ values: [{ path: "navigation.speedOverGround", value: 4 }] }] }
     ]);
     await server.receivePacket(packet, SECRET_KEY, client);
@@ -169,7 +130,7 @@ describe("authenticated headers end-to-end (server pipeline)", () => {
 
   test("server rejects a DATA packet whose header was tampered after signing", async () => {
     const { app, server } = makeServer();
-    const packet = await buildAuthDataPacket([
+    const packet = await firstData(server, [
       { updates: [{ values: [{ path: "navigation.speedOverGround", value: 4 }] }] }
     ]);
     const tampered = Buffer.from(packet);
@@ -184,101 +145,18 @@ describe("authenticated headers end-to-end (server pipeline)", () => {
     expect(app.handleMessage).not.toHaveBeenCalled();
   });
 
-  test("server rejects a legacy (unauthenticated) DATA packet when auth is required", async () => {
+  test("server rejects a DATA packet that does not say that it is bound to its client", async () => {
     const { app, server } = makeServer();
-    const compressed = await brotliCompress(
-      Buffer.from(
-        JSON.stringify([
-          { updates: [{ values: [{ path: "navigation.speedOverGround", value: 4 }] }] }
-        ])
-      )
-    );
-    const encrypted = encryptBinary(compressed, SECRET_KEY);
-    const legacy = new PacketBuilder({ secretKey: SECRET_KEY }).buildDataPacket(encrypted, {
-      compressed: true,
-      encrypted: true
-    });
-
-    await server.receivePacket(legacy, SECRET_KEY, client);
-    server.stopACKTimer();
-    server.stopMetricsPublishing();
-
-    // Downgrade (no AUTHENTICATED_HEADER flag) must be rejected, not injected.
-    expect(app.handleMessage).not.toHaveBeenCalled();
-  });
-
-  test("header authentication is ON by default (option omitted)", async () => {
-    // A v3 server built WITHOUT specifying authenticatedHeaders must default to
-    // ON: it rejects a legacy unauthenticated packet and accepts an authenticated
-    // one. This locks in the secure-by-default behavior.
-    const app = {
-      debug: jest.fn(),
-      error: jest.fn(),
-      handleMessage: jest.fn(),
-      setPluginStatus: jest.fn(),
-      setProviderStatus: jest.fn()
-    };
-    const state = {
-      instanceId: null,
-      options: {
-        secretKey: SECRET_KEY,
-        protocolVersion: 3,
-        // authenticatedHeaders intentionally omitted — must default to true.
-        reliability: { ackInterval: 100, ackResendInterval: 1000, nakTimeout: 50 }
-      },
-      socketUdp: { send: jest.fn((data, port, address, cb) => cb && cb(null)) }
-    };
-    const server = createPipelineV2Server(app, state, createMetrics());
-
-    const delta = [{ updates: [{ values: [{ path: "navigation.speedOverGround", value: 4 }] }] }];
-    const compressed = await brotliCompress(Buffer.from(JSON.stringify(delta)));
-    const encrypted = encryptBinary(compressed, SECRET_KEY);
-
-    const legacy = new PacketBuilder({ secretKey: SECRET_KEY }).buildDataPacket(encrypted, {
-      compressed: true,
-      encrypted: true
-    });
-    await server.receivePacket(legacy, SECRET_KEY, client);
-    expect(app.handleMessage).not.toHaveBeenCalled();
-
-    const authed = authBuilder().buildDataPacket(encrypted, { compressed: true, encrypted: true });
-    await server.receivePacket(authed, SECRET_KEY, { address: "10.0.0.99", port: 5555 });
-    server.stopACKTimer();
-    server.stopMetricsPublishing();
-    expect(app.handleMessage).toHaveBeenCalled();
-  });
-
-  test("server with auth OFF rejects an authenticated packet with a clear mismatch diagnostic", async () => {
-    const app = {
-      debug: jest.fn(),
-      error: jest.fn(),
-      handleMessage: jest.fn(),
-      setPluginStatus: jest.fn(),
-      setProviderStatus: jest.fn()
-    };
-    const state = {
-      instanceId: null,
-      options: {
-        secretKey: SECRET_KEY,
-        protocolVersion: 3,
-        authenticatedHeaders: false, // receiver OFF, sender ON
-        reliability: { ackInterval: 100, ackResendInterval: 1000, nakTimeout: 50 }
-      },
-      socketUdp: { send: jest.fn((data, port, address, cb) => cb && cb(null)) }
-    };
-    const server = createPipelineV2Server(app, state, createMetrics());
-
-    const packet = await buildAuthDataPacket([
+    const packet = await firstData(server, [
       { updates: [{ values: [{ path: "navigation.speedOverGround", value: 4 }] }] }
     ]);
-    await server.receivePacket(packet, SECRET_KEY, client);
+
+    await server.receivePacket(asOldVersion(packet), SECRET_KEY, client);
     server.stopACKTimer();
     server.stopMetricsPublishing();
 
     expect(app.handleMessage).not.toHaveBeenCalled();
-    expect(app.error.mock.calls.some((c) => /authenticatedHeaders mismatch/i.test(c[0]))).toBe(
-      true
-    );
+    expect(app.error).toHaveBeenCalledWith(expect.stringMatching(/version before 5\.0\.0/));
   });
 });
 
@@ -303,7 +181,6 @@ describe("two-hop proxy relay end-to-end (boat -> proxy -> cloud)", () => {
       options: {
         secretKey: key,
         protocolVersion: 3,
-        authenticatedHeaders: true,
         reliability: { ackInterval: 100, ackResendInterval: 1000, nakTimeout: 50 }
       },
       socketUdp: { send: jest.fn((data, port, address, cb) => cb && cb(null)) }
@@ -312,15 +189,18 @@ describe("two-hop proxy relay end-to-end (boat -> proxy -> cloud)", () => {
     return { app, server };
   }
 
-  // Models a client send for a given link: serialize -> compress -> encrypt ->
-  // authenticated frame, with the per-link key.
-  async function clientSend(deltas, key) {
+  // Models a client send for a given link: HELLO, then serialize -> compress ->
+  // encrypt -> authenticated frame, with the per-link key.
+  async function clientSend(deltas, key, server, from, serverKey = key) {
     const compressed = await brotliCompress(Buffer.from(JSON.stringify(deltas)));
-    const encrypted = encryptBinary(compressed, key);
-    return new PacketBuilder({ secretKey: key, authenticatedHeaders: true }).buildDataPacket(
-      encrypted,
-      { compressed: true, encrypted: true }
-    );
+    const builder = new PacketBuilder({ secretKey: key });
+    const packets = [
+      builder.buildHelloPacket(),
+      builder.buildDataPacket(encryptBinary(compressed, key), { compressed: true, encrypted: true })
+    ];
+    for (const packet of packets) {
+      await server.receivePacket(packet, serverKey, from);
+    }
   }
 
   function valuesByPath(delta) {
@@ -353,8 +233,7 @@ describe("two-hop proxy relay end-to-end (boat -> proxy -> cloud)", () => {
 
     // Hop 1: boat client -> proxy server (KEY_BOAT_PROXY)
     const proxyNode = makeServerWithKey(KEY_BOAT_PROXY);
-    const pkt1 = await clientSend([originalDelta], KEY_BOAT_PROXY);
-    await proxyNode.server.receivePacket(pkt1, KEY_BOAT_PROXY, boat);
+    await clientSend([originalDelta], KEY_BOAT_PROXY, proxyNode.server, boat);
     proxyNode.server.stopACKTimer();
     proxyNode.server.stopMetricsPublishing();
 
@@ -364,8 +243,7 @@ describe("two-hop proxy relay end-to-end (boat -> proxy -> cloud)", () => {
     // Hop 2: proxy client re-sends the delta it injected locally -> cloud server
     // (KEY_PROXY_CLOUD — a different key for the second link).
     const cloudNode = makeServerWithKey(KEY_PROXY_CLOUD);
-    const pkt2 = await clientSend([proxyReceived], KEY_PROXY_CLOUD);
-    await cloudNode.server.receivePacket(pkt2, KEY_PROXY_CLOUD, proxy);
+    await clientSend([proxyReceived], KEY_PROXY_CLOUD, cloudNode.server, proxy);
     cloudNode.server.stopACKTimer();
     cloudNode.server.stopMetricsPublishing();
 
@@ -384,8 +262,7 @@ describe("two-hop proxy relay end-to-end (boat -> proxy -> cloud)", () => {
     const cloudNode = makeServerWithKey(KEY_PROXY_CLOUD);
 
     // Forward using the WRONG (first-link) key — the cloud server must reject it.
-    const wrongHopPacket = await clientSend([originalDelta], KEY_BOAT_PROXY);
-    await cloudNode.server.receivePacket(wrongHopPacket, KEY_PROXY_CLOUD, proxy);
+    await clientSend([originalDelta], KEY_BOAT_PROXY, cloudNode.server, proxy, KEY_PROXY_CLOUD);
     cloudNode.server.stopACKTimer();
     cloudNode.server.stopMetricsPublishing();
 

@@ -51,11 +51,11 @@ describe("PacketBuilder.buildMetadataPacket", () => {
       encrypted: true,
       messagepack: true,
       pathDictionary: true,
-      authenticatedHeader: false,
-      epochBoundAuth: false
+      authenticatedHeader: true,
+      epochBoundAuth: true
     });
-    // METADATA payloads are treated like DATA (no CRC trailer, no auth tag) so
-    // the entire payload survives the round trip byte-for-byte.
+    // The parser takes the authentication tag off, so the payload survives the
+    // round trip byte-for-byte.
     expect(parsed.payload.toString()).toBe("round-trip");
   });
 });

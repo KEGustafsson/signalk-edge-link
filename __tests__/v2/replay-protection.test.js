@@ -1,373 +1,341 @@
 "use strict";
 
 /**
- * H3 end-to-end anti-replay tests. White-box: drives the server context
- * directly so we can simulate session idle-expiry / eviction (drop the live
- * session while the per-peer replay guard intentionally survives).
+ * H3 end-to-end anti-replay tests: somebody who does not have the key records packets and sends
+ * them again, whenever and from wherever they like. Each packet of a client counts once.
  */
 
-const { promisify } = require("util");
-const zlib = require("zlib");
-const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
-const { receivePacket } = require("../../lib/transport/pipeline/reliable-server/receive");
-const { PacketBuilder } = require("../../lib/packet");
-const { encryptBinary } = require("../../lib/crypto");
-const createMetrics = require("../../lib/metrics");
+const { MAX_CLIENT_RUNS } = require("../../lib/foundation/constants");
+const { PacketType } = require("../../lib/packet");
+const { removeSession } = require("../../lib/transport/pipeline/reliable-server/sessions");
+const { HERE, startClient, startServer, stopServers } = require("../helpers/reliable-server");
 
-const SECRET = "12345678901234567890123456789012";
-const brotliCompress = promisify(zlib.brotliCompress);
-const client = { address: "10.0.0.5", port: 6000 };
-const guardKey = `${client.address}:${client.port}`;
+const OTHER_PORT = { address: HERE.address, port: 61234 };
+const ELSEWHERE = { address: "203.0.113.9", port: 40000 };
 
-function makeApp() {
-  return {
-    debug: jest.fn(),
-    error: jest.fn(),
-    handleMessage: jest.fn(),
-    setPluginStatus: jest.fn(),
-    setProviderStatus: jest.fn()
-  };
-}
+let now;
 
-function makeCtx(app) {
-  const state = {
-    instanceId: null,
-    options: {
-      secretKey: SECRET,
-      protocolVersion: 3,
-      // Legacy unauthenticated DATA frames keep these tests focused on the
-      // replay window (independent of the header-HMAC path).
-      authenticatedHeaders: false,
-      reliability: { ackInterval: 100, ackResendInterval: 1000, nakTimeout: 50 }
-    },
-    socketUdp: { send: jest.fn((d, p, a, cb) => cb && cb(null)) }
-  };
-  return createServerContext({ app, state, metricsApi: createMetrics() });
-}
+beforeEach(() => {
+  // Each HELLO has a time of its own.
+  now = 1_800_000_000_000;
+  jest.spyOn(Date, "now").mockImplementation(() => now++);
+});
 
-// `seq` is the HELLO header sequence; a real client's builder puts its next
-// DATA sequence there.
-function helloPacket(epoch, seq = 0) {
-  const info = { clientId: "c", instanceId: "c" };
-  if (epoch !== undefined) {
-    info.epoch = epoch;
-  }
-  return new PacketBuilder({
-    protocolVersion: 3,
-    secretKey: SECRET,
-    initialSequence: seq
-  }).buildHelloPacket(info, {
-    secretKey: SECRET
-  });
-}
-
-async function dataPacket(seq, value) {
-  const delta = [
-    {
-      context: "vessels.self",
-      updates: [{ values: [{ path: "navigation.speedOverGround", value }] }]
-    }
-  ];
-  const compressed = await brotliCompress(Buffer.from(JSON.stringify(delta)));
-  const encrypted = encryptBinary(compressed, SECRET);
-  return new PacketBuilder({
-    initialSequence: seq,
-    protocolVersion: 3,
-    secretKey: SECRET
-  }).buildDataPacket(encrypted, { compressed: true, encrypted: true });
-}
+afterEach(() => {
+  stopServers();
+  jest.restoreAllMocks();
+});
 
 describe("H3 anti-replay", () => {
-  test("rejects a DATA replay after the live session is gone (idle/eviction)", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
+  test("a packet counts once while the session lives, and after it has ended", async () => {
+    const { receive, values, metrics, endSessions, ctx } = startServer();
+    const boat = startClient(1000);
+    const [hello, data] = [boat.hello(), boat.data(4)];
+    await receive(hello);
+    await receive(data);
+    // Still in the session's memory, it can be a retransmit that has crossed the ACK.
+    await receive(data);
+    expect([metrics.duplicatePackets, metrics.replayedPackets]).toEqual([1, 0]);
 
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    const pkt = await dataPacket(500, 4);
-    await receivePacket(ctx, pkt, SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-
-    // Simulate session idle-expiry / eviction: the live session disappears but
-    // the replay guard persists.
-    ctx.clientSessions.clear();
-    expect(ctx.replayGuards.size).toBe(1);
-
-    // Replay the captured datagram — must NOT be re-injected.
-    await receivePacket(ctx, pkt, SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-    expect(ctx.metrics.replayedPackets).toBe(1);
+    endSessions();
+    await receive(data);
+    // Nor does the HELLO let it in once more.
+    await receive(hello);
+    await receive(data);
+    expect(values()).toEqual([4]);
+    expect(metrics.replayedPackets).toBe(3);
+    // A copy is no sign that the client is there.
+    expect(ctx.clientSessions.size).toBe(0);
   });
 
-  test("accepts a legitimate restart (higher epoch) with a new sequence baseline", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
+  /** What a client sends besides HELLO and DATA. */
+  const others = ({ heartbeat, metadata, builder }) => [
+    heartbeat(),
+    metadata(1, []),
+    builder.buildFleetAckPacket(7, 1),
+    builder.buildFleetNakPacket(7, [2])
+  ];
 
-    await receivePacket(ctx, helloPacket(1000, 900000), SECRET, client);
-    await receivePacket(ctx, await dataPacket(900000, 1), SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-
-    // Restart: higher epoch + a much lower random base that would otherwise look
-    // like a replay / too-old. The higher epoch resets the window.
-    await receivePacket(ctx, helloPacket(2000, 50), SECRET, client);
-    await receivePacket(ctx, await dataPacket(50, 2), SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(2);
-    expect(ctx.replayGuards.get(guardKey).epoch).toBe(2000);
+  test("so does each one that carries no data: it shows that the client is there, a copy does not", async () => {
+    const { receive, metrics, ctx } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    const [run] = ctx.runs.values();
+    const packets = [...others(boat), ...others(boat)];
+    for (const packet of packets) {
+      for (const isNew of [true, false]) {
+        run.heardAt = 0;
+        await receive(packet);
+        expect(run.heardAt > 0).toBe(isNew);
+      }
+    }
+    expect(metrics.replayedPackets).toBe(packets.length);
   });
 
-  test("ignores a replayed (stale) HELLO so the window is not reset", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    const pkt = await dataPacket(500, 7);
-    await receivePacket(ctx, pkt, SECRET, client);
-    ctx.clientSessions.clear();
-
-    // Attacker replays the captured HELLO (same epoch) then the captured DATA.
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    await receivePacket(ctx, pkt, SECRET, client);
-
-    expect(app.handleMessage).toHaveBeenCalledTimes(1); // replay still blocked
-    expect(ctx.replayGuards.get(guardKey).epoch).toBe(1000);
-    expect(ctx.metrics.replayedPackets).toBe(1);
+  test("only HELLO and DATA start a session: the rest can be late, from a client that is gone", async () => {
+    const { receive, endSessions, ctx } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    endSessions();
+    const [run] = ctx.runs.values();
+    run.heardAt = 0;
+    for (const packet of others(boat)) {
+      await receive(packet);
+    }
+    expect([ctx.clientSessions.size, run.heardAt]).toEqual([0, 0]);
+    await receive(boat.data(1));
+    expect(ctx.clientSessions.size).toBe(1);
+    endSessions();
+    await receive(boat.hello());
+    expect(ctx.clientSessions.size).toBe(1);
   });
 
-  test("rejects an in-session replay (window catches it before resync)", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    const pkt = await dataPacket(500, 3);
-    await receivePacket(ctx, pkt, SECRET, client);
-    await receivePacket(ctx, pkt, SECRET, client); // immediate replay
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-    // While the live session still remembers the sequence, an identical
-    // datagram is indistinguishable from a retransmit crossing an ACK, so it
-    // counts as a duplicate; replayedPackets is reserved for sequences the
-    // session has no record of (see the post-expiry tests).
-    expect(ctx.metrics.duplicatePackets).toBe(1);
-    expect(ctx.metrics.replayedPackets ?? 0).toBe(0);
+  test("the server does not take its own packets for those of the client, if it gets them back", async () => {
+    const { receive, sent, endSessions, ctx } = startServer({ requestFullStatusOnRestart: true });
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    await receive(boat.data(1));
+    await receive(boat.data(2, { sequence: 502 }));
+    ctx.clientSessions.forEach(({ sequenceTracker }) => sequenceTracker.onLossDetected([501]));
+    endSessions();
+    expect(new Set(sent.map(({ packet }) => packet[3]))).toEqual(
+      new Set([
+        PacketType.ACK,
+        PacketType.NAK,
+        PacketType.META_REQUEST,
+        PacketType.FULL_STATUS_REQUEST
+      ])
+    );
+    for (const { packet } of [...sent]) {
+      await receive(packet);
+    }
+    expect(ctx.clientSessions.size).toBe(0);
+    // Their numbers are far ahead of its own.
+    await receive(boat.data(3, { sequence: 503 }));
+    const [run] = ctx.runs.values();
+    run.heardAt = 0;
+    await receive(boat.heartbeat());
+    expect(run.heardAt).toBeGreaterThan(0);
   });
 
-  test("rejects a replay from a rotated source port while the session is live", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
+  test.each([
+    ["another port", OTHER_PORT],
+    ["elsewhere", ELSEWHERE]
+  ])("nothing is taken from %s, whether it has arrived or not", async (_, from) => {
+    const { receive, values, metrics, ctx } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    const packets = [boat.data(1), boat.data(2), boat.heartbeat()];
+    await receive(packets[0]);
+    for (const packet of packets) {
+      await receive(packet, from);
+    }
+    expect(values()).toEqual([1]);
+    expect(metrics.epochAuthPending).toBe(3);
+    expect(ctx.clientSessions.size).toBe(1);
 
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    const pkt = await dataPacket(500, 4);
-    await receivePacket(ctx, pkt, SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-
-    // The guard is keyed by address:port, so an attacker replaying the captured
-    // datagram from a different source port used to mint a fresh guard whose
-    // empty window accepted everything — bypassing replay protection even with
-    // the legitimate session still live.
-    await receivePacket(ctx, pkt, SECRET, { address: client.address, port: 61234 });
-    await receivePacket(ctx, pkt, SECRET, { address: client.address, port: 40000 });
-
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-    expect(ctx.metrics.replayedPackets).toBe(2);
+    // The client says HELLO there when it has really moved.
+    await receive(boat.hello({ oldest: 501 }), from);
+    await receive(packets[1], from);
+    expect(values()).toEqual([1, 2]);
   });
 
-  test("rejects DATA from an unhandshaked port even with an unseen sequence", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    await receivePacket(ctx, await dataPacket(500, 1), SECRET, client);
-
-    // A sequence the window has never seen still must not be accepted from a
-    // port that never completed a handshake for this peer address.
-    await receivePacket(ctx, await dataPacket(900, 2), SECRET, {
-      address: client.address,
-      port: 55555
-    });
-
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-    expect(ctx.metrics.replayedPackets).toBe(1);
+  test("a restarted client begins anew, wherever its numbers start", async () => {
+    const { receive, values, metrics } = startServer();
+    const before = startClient(1000, { sequence: 900_000 });
+    const old = before.data(1);
+    await receive(before.hello({ oldest: 900_000 }));
+    await receive(old);
+    // Just below the old ones, and far below.
+    for (const [epoch, sequence] of [
+      [2000, 899_990],
+      [3000, 50]
+    ]) {
+      const after = startClient(epoch, { sequence });
+      await receive(after.hello());
+      await receive(after.data(epoch));
+      await receive(after.data(epoch + 1));
+      await receive(old);
+    }
+    expect(values()).toEqual([1, 2000, 2001, 3000, 3001]);
+    expect(metrics.replayedPackets).toBe(2);
   });
 
-  test("accepts a legitimate reconnect from a new port once it handshakes", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    await receivePacket(ctx, await dataPacket(500, 1), SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-
-    // Client restarts and rebinds to a new ephemeral port: it HELLOs first with
-    // a higher epoch, so its DATA must still be accepted.
-    const reconnected = { address: client.address, port: 7100 };
-    await receivePacket(ctx, helloPacket(2000), SECRET, reconnected);
-    await receivePacket(ctx, await dataPacket(50, 2), SECRET, reconnected);
-
-    expect(app.handleMessage).toHaveBeenCalledTimes(2);
-    expect(ctx.metrics.replayedPackets).toBe(0);
+  test("nobody can take the place of a client with a HELLO of another one", async () => {
+    const { receive, values, ctx } = startServer();
+    const boat = startClient(5000);
+    await receive(boat.hello());
+    await receive(boat.data(1));
+    // From the address of the client: the server has never had these HELLOs.
+    for (const epoch of [1000, 9000]) {
+      const other = startClient(epoch);
+      await receive(other.hello());
+      await receive(boat.data(epoch));
+    }
+    const last = boat.data(2);
+    await receive(last);
+    await receive(last);
+    expect(values()).toEqual([1, 1000, 9000, 2]);
+    expect(ctx.clientSessions.get("10.0.0.5:6000").sequenceTracker.expectedSeq).toBe(504);
   });
 
-  // Regression: the replay window is re-baselined on an epoch increase, but the
-  // session's sequence tracker was not. A restarted peer picks a fresh random
-  // initial sequence; when that landed BELOW the previous stream (but within the
-  // resync threshold) every packet was classified as a late arrival — correctly
-  // not re-dispatched, and therefore silently dropped.
-  test("accepts a restarted peer whose new sequence base is below the old one", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    await receivePacket(ctx, await dataPacket(500, 1), SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-
-    // Restart: higher epoch, new base only moderately lower than 500 — far
-    // inside the behind-resync threshold, so nothing else would rescue it.
-    await receivePacket(ctx, helloPacket(2000), SECRET, client);
-    await receivePacket(ctx, await dataPacket(50, 2), SECRET, client);
-    await receivePacket(ctx, await dataPacket(51, 3), SECRET, client);
-
-    expect(app.handleMessage).toHaveBeenCalledTimes(3);
-    expect(ctx.metrics.replayedPackets).toBe(0);
+  test("a HELLO that got lost on its way takes the client away until its next one", async () => {
+    const { receive, values } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    const recorded = boat.hello();
+    await receive(recorded, ELSEWHERE);
+    const data = boat.data(1);
+    await receive(data);
+    expect(values()).toEqual([]);
+    // As it gets no ACK, it says HELLO and sends the data again.
+    await receive(boat.hello({ oldest: 500 }));
+    await receive(data);
+    // The same works only once.
+    await receive(recorded, ELSEWHERE);
+    await receive(boat.data(2));
+    expect(values()).toEqual([1, 2]);
   });
 
-  // The unhandshaked-port gate is keyed by ADDRESS, so two peers behind one NAT
-  // share it. Using `epoch > 0` as the handshake proxy made a pre-H3 peer — which
-  // completes a real handshake but advertises no epoch — look identical to a
-  // never-seen source port: once its H3 neighbour handshaked, the legacy peer's
-  // data was silently dropped as a rotated-port replay.
-  test("accepts a pre-H3 peer sharing a NAT address with an H3 peer", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-    const modern = { address: "10.0.0.5", port: 6000 };
-    const legacy = { address: "10.0.0.5", port: 6001 };
+  test("a restarted server takes nothing from before the client's HELLO", async () => {
+    const boat = startClient(1000);
+    const before = [boat.hello(), boat.data(1), boat.data(2)];
+    const waiting = boat.data(3);
 
-    await receivePacket(ctx, helloPacket(1000), SECRET, modern);
-    await receivePacket(ctx, await dataPacket(500, 1), SECRET, modern);
-
-    // Same address, different port, HELLO carries no epoch.
-    await receivePacket(ctx, helloPacket(undefined), SECRET, legacy);
-    await receivePacket(ctx, await dataPacket(700, 2), SECRET, legacy);
-
-    expect(app.handleMessage).toHaveBeenCalledTimes(2);
-    expect(ctx.metrics.replayedPackets).toBe(0);
-
-    // The gate still holds for a port that never handshaked at all.
-    await receivePacket(ctx, await dataPacket(900, 3), SECRET, {
-      address: "10.0.0.5",
-      port: 6002
-    });
-    expect(app.handleMessage).toHaveBeenCalledTimes(2);
-    expect(ctx.metrics.replayedPackets).toBe(1);
+    const { receive, values } = startServer();
+    await receive(boat.hello({ oldest: waiting.readUInt32BE(5) }));
+    for (const packet of before) {
+      await receive(packet);
+    }
+    await receive(waiting);
+    await receive(boat.data(4));
+    expect(values()).toEqual([3, 4]);
   });
 
-  test("does not strictly enforce for pre-H3 peers that send no epoch", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
+  test("also if somebody was faster than the client with an older HELLO", async () => {
+    const boat = startClient(1000);
+    const before = [boat.hello(), boat.data(1), boat.data(2)];
 
-    // Legacy HELLO without an epoch field.
-    await receivePacket(ctx, helloPacket(undefined), SECRET, client);
-    expect(ctx.replayGuards.get(guardKey)?.epoch ?? 0).toBe(0);
+    const { receive, values } = startServer();
+    await receive(before[0], ELSEWHERE);
+    await receive(boat.hello());
+    await receive(before[1], ELSEWHERE);
+    await receive(before[1]);
+    await receive(before[2]);
+    await receive(boat.data(3));
+    expect(values()).toEqual([3]);
+  });
 
-    const pkt = await dataPacket(500, 9);
-    await receivePacket(ctx, pkt, SECRET, client);
-    ctx.clientSessions.clear();
+  test("a resent packet far behind the newest is taken, but not what the client no longer has", async () => {
+    const { receive, values } = startServer();
+    const boat = startClient(1000, { sequence: 0 });
+    await receive(boat.hello());
+    const [first, second] = [boat.data("first"), boat.data("second")];
+    await receive(boat.data("newest", { sequence: 50_000 }));
+    await receive(second);
+    await receive(boat.hello({ oldest: 1 }));
+    await receive(first);
+    expect(values()).toEqual(["newest", "second"]);
+  });
 
-    // Backward-compat: with no negotiated epoch the strict guard is not
-    // enforced, so a fresh session accepts the packet again (legacy behavior).
-    await receivePacket(ctx, pkt, SECRET, client);
-    expect(ctx.metrics.replayedPackets).toBe(0);
-    expect(app.handleMessage).toHaveBeenCalledTimes(2);
+  test("the server remembers clients for longer than their sessions, but not without end", async () => {
+    let time = performance.now();
+    jest.spyOn(performance, "now").mockImplementation(() => (time += 1));
+    const { receive, ctx, endSessions } = startServer();
+    const [first, second, present] = [1, 2, 3].map((epoch) => startClient(epoch));
+    await receive(first.hello(), ELSEWHERE);
+    await receive(second.hello(), ELSEWHERE);
+    await receive(first.data("still there"), ELSEWHERE);
+    endSessions();
+    await receive(present.hello());
+    for (let epoch = 4; epoch <= MAX_CLIENT_RUNS + 1; epoch++) {
+      const at = { address: "198.51.100.7", port: epoch };
+      await receive(startClient(epoch).hello(), at);
+      removeSession(ctx, `${at.address}:${at.port}`);
+    }
+    expect(ctx.runs.size).toBe(MAX_CLIENT_RUNS);
+    // The one has made room that was silent for longest, not the one that said HELLO first.
+    expect([1, 2, 3, 4].map((epoch) => ctx.runs.has(epoch))).toEqual([true, false, true, true]);
+    // Never one that is there.
+    await receive(startClient(1000).hello(), ELSEWHERE);
+    await receive(startClient(1001).hello(), ELSEWHERE);
+    expect([1, 2, 3, 4].map((epoch) => ctx.runs.has(epoch))).toEqual([false, false, true, false]);
   });
 });
 
 describe("METADATA anti-replay", () => {
-  async function metaPacket(builder, envSeq) {
-    const envelope = {
-      v: 1,
-      kind: "snapshot",
-      seq: envSeq,
-      idx: 0,
-      total: 1,
-      entries: [
-        { context: "vessels.self", path: "navigation.speedOverGround", meta: { units: "m/s" } }
-      ]
-    };
-    const compressed = await brotliCompress(Buffer.from(JSON.stringify(envelope)));
-    const encrypted = encryptBinary(compressed, SECRET);
-    return builder.buildMetadataPacket(encrypted, { compressed: true, encrypted: true });
-  }
+  const entry = (path) => ({ context: "vessels.self", path, meta: { units: "m/s" } });
+  const paths = (app) =>
+    app.handleMessage.mock.calls.flatMap(([, { updates }]) => updates[0].meta.map((m) => m.path));
 
-  test("rejects a META replay after the live session is gone (idle/eviction)", async () => {
-    // Regression: envelope dedup lives in the evictable session, so a captured
-    // METADATA datagram replayed after session expiry re-injected stale meta
-    // (and a replayed seq-0 chunk reset restart detection). The per-peer guard
-    // must cover the META channel like it covers DATA.
-    const app = makeApp();
-    const ctx = makeCtx(app);
-    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    const pkt = await metaPacket(builder, 0);
-    await receivePacket(ctx, pkt, SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-
-    ctx.clientSessions.clear();
-    expect(ctx.replayGuards.size).toBe(1);
-
-    await receivePacket(ctx, pkt, SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(1);
-    expect(ctx.metrics.replayedPackets).toBe(1);
+  test("a packet counts once, also after the session has ended", async () => {
+    const { app, receive, metrics, endSessions, ctx } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    const packet = boat.metadata(0, [entry("a")]);
+    await receive(packet);
+    endSessions();
+    await receive(packet);
+    expect(paths(app)).toEqual(["a"]);
+    expect(metrics.replayedPackets).toBe(1);
+    expect(ctx.clientSessions.size).toBe(0);
+    await receive(boat.hello());
+    await receive(packet);
+    await receive(boat.metadata(1, [entry("b")]));
+    expect(paths(app)).toEqual(["a", "b"]);
   });
 
-  test("accepts META from a legitimately restarted peer (higher epoch)", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
+  test("a late packet does not bring back older metadata, also after the session has ended", async () => {
+    const { app, receive, metrics, endSessions } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    await receive(boat.metadata(0, [entry("a")]));
+    // It is on its way while the next one arrives.
+    const late = boat.metadata(1, [entry("late")]);
+    await receive(boat.metadata(2, [entry("b")]));
+    endSessions();
+    await receive(boat.hello());
+    await receive(late);
+    expect(paths(app)).toEqual(["a", "b"]);
+    expect(metrics.duplicatePackets).toBe(1);
+    await receive(boat.metadata(3, [entry("c")]));
+    expect(paths(app)).toEqual(["a", "b", "c"]);
+  });
 
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
-    const oldBuilder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    // Advance the old process's META sequence past META_RESTART_THRESHOLD so
-    // the session-level restart detection accepts the post-restart envSeq 0.
-    for (let i = 0; i < 10; i++) {
-      await receivePacket(ctx, await metaPacket(oldBuilder, i), SECRET, client);
+  test("a restarted client numbers its envelopes from 0 again", async () => {
+    const { app, receive } = startServer();
+    const before = startClient(1000);
+    await receive(before.hello());
+    for (let seq = 0; seq < 10; seq++) {
+      await receive(before.metadata(seq, [entry(`old-${seq}`)]));
     }
-    const dispatchedBefore = app.handleMessage.mock.calls.length;
-
-    // Peer restarts: higher epoch resets the guard windows, and its fresh
-    // builder restarts the META header sequence at 0.
-    await receivePacket(ctx, helloPacket(2000), SECRET, client);
-    const newBuilder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    await receivePacket(ctx, await metaPacket(newBuilder, 0), SECRET, client);
-    expect(app.handleMessage.mock.calls.length).toBe(dispatchedBefore + 1);
+    const after = startClient(2000);
+    await receive(after.hello());
+    await receive(after.metadata(0, [entry("new")]));
+    expect(paths(app).slice(-2)).toEqual(["old-9", "new"]);
   });
 
-  test("a pre-H3 peer (no epoch) keeps legacy META behavior", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-
-    await receivePacket(ctx, helloPacket(undefined), SECRET, client);
-    const pkt = await metaPacket(builder, 0);
-    await receivePacket(ctx, pkt, SECRET, client);
-    ctx.clientSessions.clear();
-    // Unenforced without an epoch: the replay is dropped by nothing at the
-    // guard level (session-level dedup state is gone), matching DATA.
-    await receivePacket(ctx, pkt, SECRET, client);
-    expect(app.handleMessage).toHaveBeenCalledTimes(2);
-    expect(ctx.metrics.replayedPackets || 0).toBe(0);
+  test("copies do not use up what a client may send in a second", async () => {
+    const { app, receive, metrics } = startServer();
+    jest.spyOn(Date, "now").mockReturnValue(now);
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    const [data, metadata] = [boat.data(1), boat.metadata(0, [entry("a")])];
+    for (let i = 0; i < 300; i++) {
+      await receive(data);
+      await receive(metadata);
+    }
+    await receive(boat.metadata(1, [entry("b")]));
+    expect(metrics.rateLimitedPackets ?? 0).toBe(0);
+    expect(app.handleMessage).toHaveBeenCalledTimes(3);
   });
 });
 
 describe("META entry structural bounds", () => {
-  async function customMetaPacket(builder, entries, envSeq = 0) {
-    const envelope = { v: 1, kind: "snapshot", seq: envSeq, idx: 0, total: 1, entries };
-    const compressed = await brotliCompress(Buffer.from(JSON.stringify(envelope)));
-    const encrypted = encryptBinary(compressed, SECRET);
-    return builder.buildMetadataPacket(encrypted, { compressed: true, encrypted: true });
-  }
-
   test("drops entries that exceed depth/size bounds, keeps real Signal K meta", async () => {
-    const app = makeApp();
-    const ctx = makeCtx(app);
-    const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
-    await receivePacket(ctx, helloPacket(1000), SECRET, client);
+    const { app, receive } = startServer();
+    const boat = startClient(1000);
+    await receive(boat.hello());
 
     let deep = { end: true };
     for (let i = 0; i < 12; i++) {
@@ -390,7 +358,7 @@ describe("META entry structural bounds", () => {
       { context: "vessels.self", path: "x".repeat(1000), meta: { units: "V" } },
       { context: "vessels.self", path: "a.d", meta: { __proto__2: 1, constructor: {} } }
     ];
-    await receivePacket(ctx, await customMetaPacket(builder, entries), SECRET, client);
+    await receive(boat.metadata(0, entries));
 
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
     const delta = app.handleMessage.mock.calls[0][1];

@@ -9,7 +9,7 @@
  */
 
 export { PacketBuilder } from "./packet/builder";
-export { PacketParser } from "./packet/parser";
+export { PacketParser, UnboundPacketError } from "./packet/parser";
 export type { ParsedPacket } from "./packet/constants";
 export {
   PacketType,

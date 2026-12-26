@@ -44,8 +44,16 @@ module.exports = function buildVectors(mods) {
   }));
 
   // ── 2. v3 control packets (HMAC-authenticated, fully deterministic) ───────
-  // A fresh builder => sequence counter 0, so the bytes are reproducible.
-  const mkBuilder = () => new packet.PacketBuilder({ protocolVersion: 3, secretKey: KEY_HEX });
+  // A fresh builder => sequence counter 0, so the bytes are reproducible. All
+  // packets are bound to the epoch of their client: the tag covers it as a
+  // big-endian uint64, and the EPOCH_BOUND_AUTH flag (bit 5) is set.
+  const CONNECTION_EPOCH = 0x0000162e;
+  const mkBuilder = () =>
+    new packet.PacketBuilder({
+      protocolVersion: 3,
+      secretKey: KEY_HEX,
+      connectionEpoch: CONNECTION_EPOCH
+    });
   const controlPackets = {
     ack: b64(mkBuilder().buildACKPacket(1)),
     ackWithWindow: b64(mkBuilder().buildACKPacket(0x01020304, { receiveWindow: 200 })),
@@ -53,9 +61,11 @@ module.exports = function buildVectors(mods) {
     heartbeat: b64(mkBuilder().buildHeartbeatPacket()),
     metaRequest: b64(mkBuilder().buildMetaRequestPacket()),
     fullStatusRequest: b64(mkBuilder().buildFullStatusRequestPacket())
+    // HELLO is not here: its payload embeds Date.now(), so the bytes are not
+    // reproducible. Its tag does not cover the epoch, as that is in its payload.
   };
 
-  // ── 3. Control-packet HMAC auth tags (deterministic) ─────────────────────
+  // ── 3. HMAC auth tags (deterministic): two of a HELLO, and a bound one ────
   const authTags = [
     {
       header: "00112233445566778899aabbcc",
@@ -76,6 +86,19 @@ module.exports = function buildVectors(mods) {
           Buffer.from("534b03020000000001000000040000", "hex"),
           Buffer.from("deadbeef", "hex"),
           KEY_HEX
+        )
+      )
+    },
+    {
+      header: "534b03020000000001000000040000",
+      payload: "deadbeef",
+      epoch: CONNECTION_EPOCH,
+      tag: b64(
+        crypto.createControlPacketAuthTag(
+          Buffer.from("534b03020000000001000000040000", "hex"),
+          Buffer.from("deadbeef", "hex"),
+          KEY_HEX,
+          { epoch: CONNECTION_EPOCH }
         )
       )
     }
@@ -151,9 +174,9 @@ module.exports = function buildVectors(mods) {
 
   // ── 8. DATA / METADATA packet wire format across flag combinations ────────
   // The builder wraps a PROVIDED payload (it does not encrypt), so with a fixed
-  // payload buffer the entire packet (header + flags + CRC + payload + optional
-  // authenticated-header tag) is byte-reproducible. This freezes the header /
-  // flag / CRC / type surface independent of the (non-deterministic) AEAD layer.
+  // payload buffer the entire packet (header + flags + CRC + payload + tag) is
+  // byte-reproducible. This freezes the header / flag / CRC / type surface
+  // independent of the (non-deterministic) AEAD layer.
   const fixedPayload = Buffer.from("00112233445566778899aabbccddeeff", "hex");
   const flagCombos = [
     ["plain", {}],
@@ -170,68 +193,6 @@ module.exports = function buildVectors(mods) {
     dataPackets[name] = b64(mkBuilder().buildDataPacket(fixedPayload, flags));
     metadataPackets[name] = b64(mkBuilder().buildMetadataPacket(fixedPayload, flags));
   }
-  // Authenticated-header variants: the trailing HMAC tag covers header[0..13)
-  // plus the payload, so it is deterministic for a fixed payload + key.
-  const mkAuthBuilder = () =>
-    new packet.PacketBuilder({
-      protocolVersion: 3,
-      secretKey: KEY_HEX,
-      authenticatedHeaders: true
-    });
-  const dataPacketsAuthHeader = {
-    encrypted: b64(mkAuthBuilder().buildDataPacket(fixedPayload, { encrypted: true })),
-    all: b64(
-      mkAuthBuilder().buildDataPacket(fixedPayload, {
-        compressed: true,
-        encrypted: true,
-        messagepack: true,
-        pathDictionary: true
-      })
-    )
-  };
-  const metadataPacketsAuthHeader = {
-    encrypted: b64(mkAuthBuilder().buildMetadataPacket(fixedPayload, { encrypted: true }))
-  };
-
-  // Epoch-bound variants (opt-in `epochBoundAuth`): the tag additionally covers
-  // a fixed-width big-endian uint32 epoch, and the EPOCH_BOUND_AUTH flag (bit 5)
-  // is set. Freezing these pins the epoch-binding construction so a change to
-  // the byte layout — which would silently break every peer that has enabled it
-  // — cannot land unnoticed. HELLO is included precisely because it must NOT be
-  // bound: it is the packet that establishes the epoch.
-  const CONFORMANCE_EPOCH = 0x0000162e;
-  const mkEpochBuilder = () =>
-    new packet.PacketBuilder({
-      protocolVersion: 3,
-      secretKey: KEY_HEX,
-      authenticatedHeaders: true,
-      epochBoundAuth: true,
-      connectionEpoch: CONFORMANCE_EPOCH
-    });
-  const dataPacketsEpochBound = {
-    encrypted: b64(mkEpochBuilder().buildDataPacket(fixedPayload, { encrypted: true })),
-    all: b64(
-      mkEpochBuilder().buildDataPacket(fixedPayload, {
-        compressed: true,
-        encrypted: true,
-        messagepack: true,
-        pathDictionary: true
-      })
-    )
-  };
-  const metadataPacketsEpochBound = {
-    encrypted: b64(mkEpochBuilder().buildMetadataPacket(fixedPayload, { encrypted: true }))
-  };
-  const controlPacketsEpochBound = {
-    ack: b64(mkEpochBuilder().buildACKPacket(0x0a0b0c0d)),
-    nak: b64(mkEpochBuilder().buildNAKPacket([1, 2, 3])),
-    heartbeat: b64(mkEpochBuilder().buildHeartbeatPacket()),
-    metaRequest: b64(mkEpochBuilder().buildMetaRequestPacket({ secretKey: KEY_HEX }))
-    // HELLO is deliberately NOT frozen here: its payload embeds Date.now(), so
-    // the bytes are not reproducible (which is why the unbound `controlPackets`
-    // vectors omit it too). Its exemption from epoch binding is asserted
-    // behaviourally in __tests__/v2/epoch-bound-auth.test.js instead.
-  };
 
   // ── 9. Source-snapshot envelope (application-level wire shape) ────────────
   // Mirrors the `{ v, kind: "sources", seq, idx, total, sources }` envelope the
@@ -262,6 +223,7 @@ module.exports = function buildVectors(mods) {
       "Frozen wire/codec conformance vectors. Generated by " +
       "__conformance__/generate-vectors.js. Do not hand-edit. See doc 03/06.",
     keyHex: KEY_HEX,
+    connectionEpoch: CONNECTION_EPOCH,
     crc16,
     controlPackets,
     authTags,
@@ -272,11 +234,6 @@ module.exports = function buildVectors(mods) {
     metaEnvelopeDiff,
     dataPackets,
     metadataPackets,
-    dataPacketsAuthHeader,
-    metadataPacketsAuthHeader,
-    dataPacketsEpochBound,
-    metadataPacketsEpochBound,
-    controlPacketsEpochBound,
     sourceSnapshotEnvelope,
     sourceSnapshotPacket
   };

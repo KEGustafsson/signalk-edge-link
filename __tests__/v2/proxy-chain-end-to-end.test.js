@@ -55,7 +55,10 @@ function makeClient(instanceId, key, port, options) {
     maxDeltasPerBatch: 10,
     stopped: false
   };
-  return { wire, app, pipeline: createPipelineV2Client(app, state, makeMetricsApi()) };
+  const pipeline = createPipelineV2Client(app, state, makeMetricsApi());
+  // Before anything else, a client says who it is.
+  wire.push(pipeline.getPacketBuilder().buildHelloPacket({ clientId: instanceId }));
+  return { wire, app, pipeline };
 }
 
 // Every server pipeline this file creates, so none is left holding a timer.

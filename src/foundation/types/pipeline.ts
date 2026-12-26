@@ -134,10 +134,9 @@ export interface ClientPipelineApi {
     options?: { heartbeatInterval?: number }
   ): { stop(): void };
   /**
-   * Send a HELLO packet so the server can populate `session.clientId` and
-   * admit subsequent telemetry through its `peerIdentified` gate. Required
-   * after socket creation and after every socket recovery; safe to call
-   * periodically as a re-identification refresh.
+   * Send a HELLO packet, so that the server takes packets of this client from
+   * where it is now. Required after socket creation and after every socket
+   * recovery; safe to call periodically.
    */
   sendHello(address: string, port: number): Promise<void>;
   initBonding(config: Record<string, unknown>): Promise<BondingManagerApi>;
@@ -163,7 +162,6 @@ export interface ServerPipelineApi {
   startMetricsPublishing(): void;
   stopMetricsPublishing(): void;
   getSequenceTracker(): { reset(): void } | undefined;
-  getPacketBuilder(): unknown;
   getMetrics(): unknown;
   getMetricsPublisher(): MetricsPublisherApi;
   requestFullStatusFromAllClients(): void;

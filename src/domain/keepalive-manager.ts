@@ -5,11 +5,10 @@
  *
  * Owns the periodic "hello" / NAT-keepalive interval. When the link has been
  * idle for at least one hello interval it emits a keepalive so the path
- * through any intervening NAT/firewall stays open and the server keeps this
- * session identified:
+ * through any intervening NAT/firewall stays open and the server knows where
+ * this client is:
  *
- *  - v2/v3: a real HELLO packet (`pipeline.sendHello`), which re-populates the
- *    server-side `session.clientId` that the telemetry-admission gate needs.
+ *  - v2/v3: a real HELLO packet (`pipeline.sendHello`).
  *  - v1: the legacy empty-delta NAT keepalive, since v1 has no HELLO frame.
  *
  * Extracted from the `instance.ts` God Object. The interval handle lives on
@@ -83,12 +82,10 @@ export function createKeepaliveManager(deps: KeepaliveManagerDeps): KeepaliveMan
         if (!state.readyToSend) {
           app.debug(`[${instanceId}] Skipping hello (not ready)`);
         } else if (timeSinceLastPacket >= helloInterval) {
-          // For v2/v3, send a real HELLO packet so the server can keep this
-          // session identified across long idle periods or NAT rebinds.
-          // sendHello populates `session.clientId` on the server, which the
-          // `peerIdentified` gate in `_ingestRemoteTelemetry` requires before
-          // telemetry is admitted. For v1 there is no HELLO frame, so we
-          // fall back to the legacy empty-delta NAT keepalive.
+          // For v2/v3, send a real HELLO packet. It keeps the session of an
+          // idle client, and tells the server where the client is after a NAT
+          // rebind. For v1 there is no HELLO frame, so we fall back to the
+          // legacy empty-delta NAT keepalive.
           if (state.pipeline && typeof state.pipeline.sendHello === "function") {
             app.debug(`[${instanceId}] Sending periodic v2 HELLO`);
             await state.pipeline.sendHello(options.udpAddress ?? "", options.udpPort);

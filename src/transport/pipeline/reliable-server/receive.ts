@@ -3,38 +3,44 @@
 /**
  * Signal K Edge Link - Reliable Server Pipeline: packet dispatcher
  *
- * Thin entry point for inbound UDP packets: heartbeat-probe reflection,
- * version/auth gating, and per-packet-type dispatch (HELLO / METADATA / DATA /
+ * Thin entry point for inbound UDP packets: heartbeat-probe reflection, whose
+ * packet it is, and per-packet-type dispatch (HELLO / METADATA / DATA /
  * control). Each packet type's logic lives in a focused handler.
  *
  * @module transport/pipeline/reliable-server/receive
  */
 
-import { isFromBasicPeer, noteOptionMismatch } from "../peer-mode";
-import { keyOptions, reportReceiveError } from "./receive-errors";
-import { helloOrder } from "./fleet-replay";
-import { identifySender } from "./senders";
+import { isFromBasicPeer } from "../peer-mode";
+import { keyOptions, reportReceiveError, reportUnknownSender } from "./receive-errors";
 import { decodeSenderIdentity } from "../../../codec/sender-identity";
-import { PacketType, ParsedPacket } from "../../../codec/packet-codec";
+import { PacketType, UnboundPacketError, type ParsedPacket } from "../../../codec/packet-codec";
+import { DecryptError } from "../../../foundation/result";
 import {
-  getOrCreateSession,
-  sendUDP,
-  sendMetaRequest,
+  evictIfTooMany,
+  sendAck,
   sendFullStatusRequest,
-  udpPacketRateLimited
+  sendMetaRequest,
+  sendUDP,
+  sessionOf
 } from "./sessions";
 import { handleMetadataPacket } from "./metadata";
 import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
-import { preAuthRateLimited, verifyHbProbe, applyHelloEpoch, markPeerHandshaked } from "./context";
-import { resetSessionBaselines, takeHelloResync } from "./hello-resync";
-import type { ServerContext, ClientSession } from "./context";
+import { peerKeyOf, preAuthRateLimited, verifyHbProbe } from "./context";
+import {
+  endPredecessors,
+  isComplete,
+  runOfHello,
+  runsAt,
+  startAnewThere,
+  type Hello
+} from "./runs";
+import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
 import { noteLinkEvent } from "../../../foundation/link-events";
 import { PATH_DICTIONARY_ID } from "../../../codec/path-dictionary";
-import { serialDistance } from "../../../foundation/serial";
 
 /**
  * Handle a verified bonding heartbeat probe (HBPROBE). Returns true when the
@@ -43,158 +49,41 @@ import { serialDistance } from "../../../foundation/serial";
 async function handleHeartbeatProbe(
   ctx: ServerContext,
   packet: Buffer,
-  rinfo?: { address: string; port: number }
+  rinfo: Place
 ): Promise<boolean> {
   const { app, metrics } = ctx;
   if (!(packet.length >= 12 && packet.toString("ascii", 0, 7) === "HBPROBE")) {
     return false;
   }
-  if (rinfo) {
-    if (preAuthRateLimited(ctx, rinfo.address)) {
-      metrics.rateLimitedPackets = (metrics.rateLimitedPackets || 0) + 1;
-      return true;
-    }
-    if (!verifyHbProbe(ctx, packet)) {
-      metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-      app.debug(`[v2-server] dropping unverified HBPROBE from ${rinfo.address}:${rinfo.port}`);
-      return true;
-    }
-    await sendUDP(ctx, packet, { address: rinfo.address, port: rinfo.port });
+  if (preAuthRateLimited(ctx, rinfo.address)) {
+    metrics.rateLimitedPackets = (metrics.rateLimitedPackets || 0) + 1;
+    return true;
   }
+  if (!verifyHbProbe(ctx, packet)) {
+    metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
+    app.debug(`[v2-server] dropping unverified HBPROBE from ${peerKeyOf(rinfo)}`);
+    return true;
+  }
+  await sendUDP(ctx, packet, rinfo);
   return true;
 }
 
-/**
- * Validate protocol version and authenticatedHeaders for a parsed packet.
- * Returns false (after recording the metric/warning) when the packet must be
- * dropped.
- */
-function isPacketAccepted(
-  ctx: ServerContext,
-  parsed: ParsedPacket,
-  packet: Buffer,
-  secretKey: string,
-  rinfo?: { address: string }
-): boolean {
-  const { app, metrics, protocolVersion, authenticatedHeaders, mut } = ctx;
-  const { PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS } = ctx;
+const textOrNull = (value: unknown): string | null =>
+  (typeof value === "string" && value.trim()) || null;
 
-  // Pin protocol version per server so a MITM cannot inject forged v2 control
-  // frames that lack HMAC authentication.
-  if (parsed.version !== protocolVersion) {
-    metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    noteLinkEvent(metrics, "refused-format");
-    app.debug(
-      `v2 rejecting packet with mismatched protocol version: got=${parsed.version} expected=${protocolVersion}`
-    );
-    const now = Date.now();
-    if (now - mut.lastProtocolVersionMismatchWarnAt >= PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS) {
-      mut.lastProtocolVersionMismatchWarnAt = now;
-      app.error(
-        `v2 protocol version mismatch: got=${parsed.version} expected=${protocolVersion} (malformedPackets=${metrics.malformedPackets}); check peer configuration`
-      );
-    }
-    return false;
-  }
-
-  // Diagnose an authenticatedHeaders mismatch early with the real cause.
-  if (
-    !authenticatedHeaders &&
-    parsed.flags.authenticatedHeader &&
-    (parsed.type === PacketType.DATA || parsed.type === PacketType.METADATA)
-  ) {
-    metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    noteOptionMismatch(metrics, "refused-headers", packet, secretKey, keyOptions(ctx, rinfo));
-    const now = Date.now();
-    if (now - mut.lastAuthHeaderMismatchWarnAt >= PROTOCOL_VERSION_MISMATCH_WARN_INTERVAL_MS) {
-      mut.lastAuthHeaderMismatchWarnAt = now;
-      app.error(
-        "v2 authenticatedHeaders mismatch: peer is sending authenticated packet headers but " +
-          "this connection has authenticatedHeaders disabled. Enable it on both ends (or disable on both)."
-      );
-    }
-    return false;
-  }
-  return true;
-}
-
-/**
- * Apply HELLO identity to the session (clientId / sourceClientInstanceId).
- * Returns the connection's id, or null when the HELLO has none.
- */
-function applyHelloIdentity(session: ClientSession, info: Record<string, unknown>): string | null {
-  const helloClientId =
-    typeof info.clientId === "string" && info.clientId.trim() ? info.clientId.trim() : null;
-  const helloInstanceId =
-    typeof info.instanceId === "string" && info.instanceId.trim() ? info.instanceId.trim() : null;
-  session.clientId = helloClientId;
-  // Bind sourceClientInstanceId to a verified address so a peer cannot claim
-  // another peer's instance bucket in the source registry by faking instanceId.
-  const peerSuffix = `${session.address}:${session.port}`;
-  const name = helloInstanceId ?? helloClientId;
-  session.sourceClientInstanceId = name ? `${name}@${peerSuffix}` : peerSuffix;
-  return name;
-}
-
-/**
- * True when the tracker already follows the stream this HELLO announces: the
- * peer's DATA reached the server before its first HELLO did.
- */
-function trackerFollowsStream(session: ClientSession, helloSequence: number): boolean {
-  const expected = session.sequenceTracker.expectedSeq;
-  if (expected === null) {
-    return false;
-  }
-  const limit = session.sequenceTracker.maxGapTracking;
-  return (
-    serialDistance(expected, helloSequence) <= limit ||
-    serialDistance(helloSequence, expected) <= limit
-  );
-}
-
-/**
- * Apply the HELLO to the session's sequence state.
- *
- * - Epoch increase: the peer restarted with a brand-new, randomized sequence
- *   space and no dedup baseline, so the session's baselines are reset and the
- *   tracker is seeded from the HELLO sequence. Otherwise the new stream looks
- *   like a flood of late arrivals whenever its first sequence lands below the
- *   previous one, and a sentinel arriving before its absolute value would
- *   expand to a value from the previous run. The exception is a peer's first
- *   handshake when its DATA already established the same stream.
- * - Honoured `resync` (after a bonding link switch), checked first: the
- *   packets since this session's last DATA went over the other link and were
- *   acknowledged there. The baselines are reset but the tracker is not seeded,
- *   also when this is the first HELLO the session behind the new link sees:
- *   the client's recovery burst resends what the old link left
- *   unacknowledged, all below this HELLO's sequence and possibly far more
- *   than a seeded tracker accepts behind its seed, so the first DATA after it
- *   starts the new baseline.
- * - Otherwise, on a session that has had no DATA yet: seed the tracker, so the
- *   first DATA is not taken as the baseline whatever its sequence.
- */
-function applyHelloSequence(
-  ctx: ServerContext,
-  session: ClientSession,
-  helloSequence: number,
-  hello: { restarted: boolean; resync: boolean; previousEpoch: number }
-): void {
-  if (hello.resync) {
-    resetSessionBaselines(session);
-    ctx.app.debug(`v2 resync HELLO from ${session.key}; sequence and dedup state reset`);
-    return;
-  }
-  if (hello.restarted) {
-    if (hello.previousEpoch === 0 && trackerFollowsStream(session, helloSequence)) {
-      return;
-    }
-    resetSessionBaselines(session, helloSequence);
-    ctx.app.debug(`v2 peer restart detected for ${session.key}; sequence and dedup state reset`);
-    return;
-  }
-  if (session.sequenceTracker.expectedSeq === null && !session.hasReceivedData) {
-    session.sequenceTracker.seed(helloSequence);
-  }
+/** Take over from a HELLO who the client is. True if the server did not know its vessel before. */
+function identify(ctx: ServerContext, run: ClientRun, info: Record<string, unknown>): boolean {
+  const { secretKey = "" } = ctx.state.options ?? {};
+  run.clientId = textOrNull(info.clientId);
+  const name = textOrNull(info.instanceId) ?? run.clientId;
+  // With the key of the run, so a peer cannot claim another peer's instance bucket in the
+  // source registry by faking instanceId.
+  run.sourceClientInstanceId = name ? `${name}@${run.key}` : run.key;
+  // It can have learnt its vessel since the last HELLO.
+  const vessel = decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx));
+  const known = run.sender.vessel;
+  run.sender = { name, vessel: vessel ?? known };
+  return run.sender.vessel?.context !== known?.context;
 }
 
 /** Log once per session when the client's path dictionary differs from ours. */
@@ -232,79 +121,54 @@ function parseHelloInfo(ctx: ServerContext, parsed: ParsedPacket): Record<string
 }
 
 /**
- * Bind the client that a HELLO names to its session. Returns whether it
- * restarted.
- *
- * A HELLO shows contact like a heartbeat does. Neither is checked for being a
- * copy: docs/security.md says what a replay can do.
- */
-function applyHello(
-  ctx: ServerContext,
-  session: ClientSession,
-  info: Record<string, unknown>,
-  helloSequence: number
-): boolean {
-  const { secretKey = "" } = ctx.state.options ?? {};
-  // The guard key matches the DATA path: session address/port come from rinfo.
-  const peerKey = `${session.address}:${session.port}`;
-  const name = applyHelloIdentity(session, info);
-  identifySender(ctx, session, {
-    name,
-    vessel: decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx)),
-    epoch: helloOrder(info).epoch
-  });
-  noteHeard(ctx, session);
-  // Mark the handshake first and unconditionally — a pre-H3 peer sends no
-  // epoch, and its DATA must still be distinguishable from a rotated-port
-  // replay when another peer shares its NAT address.
-  markPeerHandshaked(ctx, peerKey, session.address);
-  // Advance the per-peer anti-replay epoch (seeds the window from the HELLO
-  // sequence on a strictly higher epoch = legitimate restart; ignores
-  // replayed/stale HELLOs). An honoured resync does not seed it: the
-  // recovery burst that follows resends packets below the HELLO sequence,
-  // possibly more than the window reaches behind a seed.
-  const previousEpoch = ctx.replayGuards.get(peerKey)?.epoch ?? 0;
-  const resync = takeHelloResync(ctx, peerKey, info);
-  const restarted = applyHelloEpoch(ctx, peerKey, info.epoch, resync ? undefined : helloSequence);
-  applyHelloSequence(ctx, session, helloSequence, { restarted, resync, previousEpoch });
-  checkPathDictionary(ctx, session, info);
-  return restarted;
-}
-
-/**
- * Prime the one-per-session control requests off the back of a HELLO: demand a
- * fresh metadata snapshot, and (when enabled) a full values snapshot.
+ * After a HELLO, ask the client for its metadata and, if enabled, for its full state. Once, until
+ * {@link startAnewThere} or {@link resumeData} makes it due again. Requests for another reason do
+ * not count.
  */
 function primeSessionRequests(ctx: ServerContext, session: ClientSession, secretKey: string): void {
   const { app, state } = ctx;
-  // HELLO is the earliest reliable indication of a live peer, so use it to
-  // demand a fresh metadata snapshot. Capped at one per session.
-  if (!session.metaRequested) {
-    session.metaRequested = true;
-    sendMetaRequest(ctx, session, secretKey).catch((err: unknown) => {
+  const request = (
+    label: string,
+    made: "metaRequested" | "statusRequested",
+    send: typeof sendMetaRequest
+  ) => {
+    if (session[made]) return;
+    session[made] = true;
+    send(ctx, session, secretKey).catch((err: unknown) => {
+      // It has not left this host. So it is due again at the next HELLO.
+      session[made] = false;
       app.debug(
-        `[v2-server] META_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
+        `[v2-server] ${label} send failed: ${err instanceof Error ? err.message : String(err)}`
       );
     });
-  }
-  // If the operator enabled full-status-on-restart, also request a values
-  // snapshot. Capped at one per session.
-  if (!session.statusRequested && state.options?.requestFullStatusOnRestart) {
-    session.statusRequested = true;
-    sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {
-      app.debug(
-        `[v2-server] FULL_STATUS_REQUEST send failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
+  };
+  request("META_REQUEST", "metaRequested", sendMetaRequest);
+  if (state.options?.requestFullStatusOnRestart) {
+    request("FULL_STATUS_REQUEST", "statusRequested", sendFullStatusRequest);
   }
 }
 
-/** Handle a HELLO (0x04) packet: bind identity and prime meta/status requests. */
+/** Go on with the DATA of a client where its HELLO says. */
+function resumeData(session: ClientSession, { oldest, resync }: Hello): void {
+  const { run, sequenceTracker } = session;
+  // After a switch of bonding links. The other one can end at another server connection. So this
+  // one does not know what is lost, and asks for the full state again if it is to do so.
+  const wasElsewhere = resync === true;
+  if (wasElsewhere) {
+    session.lossBaseSeq = null;
+    session.statusRequested = false;
+  }
+  // The client does not send again what comes before that: it has arrived, or is lost for good.
+  run.data.startAt(oldest);
+  sequenceTracker.resume(run.data, wasElsewhere);
+}
+
+/** Handle a HELLO (0x05) packet: from now on, the server knows the client and where it is. */
 function handleHelloPacket(
   ctx: ServerContext,
   parsed: ParsedPacket,
   secretKey: string,
-  rinfo?: { address: string; port: number }
+  rinfo: Place
 ): void {
   const { app, metrics } = ctx;
   if (parsed.payload.length > HELLO_PAYLOAD_MAX_BYTES) {
@@ -315,113 +179,118 @@ function handleHelloPacket(
     return;
   }
   const info = parseHelloInfo(ctx, parsed);
-  if (!info || !rinfo) {
+  if (!info) {
     return;
   }
-  // HELLO is HMAC-authenticated by parseHeader, so it is safe to allocate a
-  // long-lived session here (the handshake is the intended trigger).
-  const session = getOrCreateSession(ctx, rinfo);
-  if (!session) {
-    // Over per-IP cap: drop without creating state.
+  if (!isComplete(info)) {
+    // Noted only here: the tags of its other packets are not verified.
+    noteLinkEvent(metrics, "refused-version");
+    throw new UnboundPacketError();
+  }
+  const greeting = runOfHello(ctx, rinfo, info);
+  if (!greeting) {
+    app.debug(`v2 replayed or late HELLO ignored from ${peerKeyOf(rinfo)}`);
+    metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
     return;
   }
-  const restarted = applyHello(ctx, session, info, parsed.sequence >>> 0);
+  const { run, isNewThere } = greeting;
+  const isIdentified = identify(ctx, run, info);
+  const session = sessionOf(ctx, run);
+  if (isNewThere || isIdentified) endPredecessors(ctx, run);
+  if (isNewThere) startAnewThere(ctx, session);
+  resumeData(session, info);
+  checkPathDictionary(ctx, session, info);
+  // The answer. If the client has waited for it, it sends again what is not acknowledged.
+  void sendAck(ctx, session);
   primeSessionRequests(ctx, session, secretKey);
-  handleFleetHello(ctx, session, info, restarted);
-}
-
-/** Handle a METADATA (0x06) packet: rate-limit then decode/dispatch. */
-function handleMetadataDispatch(
-  ctx: ServerContext,
-  parsed: ParsedPacket,
-  secretKey: string,
-  rinfo?: { address: string; port: number }
-): void {
-  const { clientSessions } = ctx;
-  // METADATA is decrypted+authenticated inside handleMetadataPacket before any
-  // envelope/session state is mutated, so only ever look up an EXISTING session.
-  const session = rinfo ? (clientSessions.get(`${rinfo.address}:${rinfo.port}`) ?? null) : null;
-  // Apply the same rate limit used for DATA. Per-session limiter when a session
-  // exists, otherwise a per-IP pre-auth limiter.
-  if (udpPacketRateLimited(ctx, session, rinfo, "META")) {
-    return;
-  }
-  handleMetadataPacket(ctx, parsed, secretKey, session, rinfo);
+  handleFleetHello(ctx, session, info);
 }
 
 /**
- * The epoch an incoming packet's auth tag must be bound to.
+ * The client that a packet comes from: it is bound to its epoch. Several can have said HELLO
+ * from one place, one after the other.
  *
- * Strictly a read-only lookup. This runs on EVERY inbound datagram, before any
- * authentication has happened, so it must not allocate: `getReplayGuard` inserts
- * a guard and LRU-evicts to stay under the cap, which would let a spoofed source
- * port flood churn out the guards of established peers. An evicted peer reverts
- * to epoch 0 and its DATA is then rejected as a replay by the fail-closed rule
- * in `data-handler.ts` until it re-handshakes — a remote DoS.
- *
- * A missing guard yields 0, which is the right answer anyway: a source we have
- * never completed a handshake with is precisely the replayed/spoofed case, and
- * under epoch-bound auth the parser rejects epoch 0 rather than falling back to
- * the epoch-independent tag.
+ * This runs on EVERY inbound datagram, before any authentication has happened, so it must not
+ * change anything.
  */
-function peerAuthEpoch(ctx: ServerContext, rinfo?: { address: string; port: number }): number {
-  if (!rinfo) return 0;
-  return ctx.replayGuards.get(`${rinfo.address}:${rinfo.port}`)?.epoch ?? 0;
+function senderOf(
+  ctx: ServerContext,
+  packet: Buffer,
+  secretKey: string,
+  rinfo: Place
+): ClientRun | undefined {
+  return runsAt(ctx, rinfo).find(({ epoch }) => {
+    try {
+      ctx.packetParser.verify(packet, { secretKey, epoch });
+      return true;
+    } catch (error: unknown) {
+      if (error instanceof DecryptError) return false;
+      throw error;
+    }
+  });
 }
 
-/** An authenticated packet arrived: its sender is there, whatever happens to its data. */
-function noteHeard(ctx: ServerContext, session: ClientSession | null | undefined): void {
-  const now = performance.now();
-  ctx.metrics.lastHeardAt = now;
-  if (!session) return;
-  session.heardAt = now;
-  // An idle client sends nothing but heartbeats. It is still there, so its
-  // session must not expire.
-  session.lastPacketTime = Date.now();
-}
+/** What comes from a client besides DATA and HELLO. By the sequence of these, each counts once. */
+const OTHERS: readonly number[] = [
+  PacketType.METADATA,
+  PacketType.HEARTBEAT,
+  PacketType.FLEET_ACK,
+  PacketType.FLEET_NAK
+];
 
-/** Route an accepted, authenticated packet to its type's handler. */
+/** Route a packet to its type's handler. */
 async function dispatchByType(
   ctx: ServerContext,
   packet: Buffer,
   parsed: ParsedPacket,
   secretKey: string,
-  rinfo?: { address: string; port: number }
+  run: ClientRun
 ): Promise<void> {
+  const { app, metrics } = ctx;
+  if (parsed.type === PacketType.DATA) {
+    handleDataPacket(ctx, packet, parsed, secretKey, run);
+    return;
+  }
+  // Somebody can send the server its own packets back. Their numbers must not count here.
+  if (!OTHERS.includes(parsed.type)) {
+    app.debug(`v2 unhandled packet type: ${parsed.typeName}`);
+    return;
+  }
+  if (!run.others.accept(parsed.sequence)) {
+    app.debug(`v2 replayed or late ${parsed.typeName} ignored from ${run.key}`);
+    metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
+    return;
+  }
+  // A late one can be from a client that is gone. So it keeps a session, but does not start one.
+  if (!ctx.clientSessions.has(run.key)) {
+    app.debug(`v2 ${parsed.typeName} ignored: ${run.key} has no session`);
+    return;
+  }
+  const session = sessionOf(ctx, run);
   switch (parsed.type) {
-    case PacketType.HEARTBEAT:
-      ctx.app.debug("v2 heartbeat received");
-      noteHeard(ctx, rinfo && ctx.clientSessions.get(`${rinfo.address}:${rinfo.port}`));
-      return;
-    case PacketType.HELLO:
-      handleHelloPacket(ctx, parsed, secretKey, rinfo);
-      return;
     case PacketType.METADATA:
-      handleMetadataDispatch(ctx, parsed, secretKey, rinfo);
+      handleMetadataPacket(ctx, parsed, secretKey, session);
       return;
     case PacketType.FLEET_ACK:
-      handleFleetAck(ctx, parsed, rinfo);
+      handleFleetAck(ctx, parsed, session);
       return;
     case PacketType.FLEET_NAK:
-      await handleFleetNak(ctx, parsed, rinfo);
-      return;
-    case PacketType.DATA:
-      handleDataPacket(ctx, packet, parsed, secretKey, rinfo);
+      await handleFleetNak(ctx, parsed, session);
       return;
     default:
-      ctx.app.debug(`v2 unhandled packet type: ${parsed.typeName}`);
+      app.debug("v2 heartbeat received");
   }
 }
 
 /**
  * Receive and process a v2 packet.
- * Pipeline: PacketParse → SequenceTrack → Decrypt → Decompress → Parse → handleMessage
+ * Pipeline: PacketParse → Verify → Decrypt → SequenceTrack → Decompress → Parse → handleMessage
  */
 export async function receivePacket(
   ctx: ServerContext,
   packet: Buffer,
   secretKey: string,
-  rinfo?: { address: string; port: number }
+  rinfo: Place
 ): Promise<void> {
   const { app, metrics, packetParser } = ctx;
   try {
@@ -449,17 +318,21 @@ export async function receivePacket(
       return;
     }
 
-    const parsed = packetParser.parseHeader(packet, {
-      secretKey,
-      epoch: peerAuthEpoch(ctx, rinfo)
-    });
-
-    if (!isPacketAccepted(ctx, parsed, packet, secretKey, rinfo)) {
+    const parsed = packetParser.readHeader(packet);
+    if (parsed.type === PacketType.HELLO) {
+      packetParser.verify(packet, { secretKey });
+      handleHelloPacket(ctx, parsed, secretKey, rinfo);
       return;
     }
-
-    await dispatchByType(ctx, packet, parsed, secretKey, rinfo);
+    const run = senderOf(ctx, packet, secretKey, rinfo);
+    if (!run) {
+      reportUnknownSender(ctx, rinfo);
+      return;
+    }
+    await dispatchByType(ctx, packet, parsed, secretKey, run);
   } catch (error: unknown) {
-    reportReceiveError(ctx, error, packet, secretKey, rinfo);
+    reportReceiveError(ctx, error, rinfo);
+  } finally {
+    evictIfTooMany(ctx);
   }
 }

@@ -126,20 +126,6 @@ export const commonConnectionProperties: Record<string, SchemaFragment> = {
     description: `When the secretKey is 32-character ASCII, route it through PBKDF2-SHA256 (${PBKDF2_ITERATIONS.toLocaleString("en-US")} iterations) to raise it to full 256-bit AES strength. Hex and base64 keys are unaffected. BOTH ENDS OF THE CONNECTION MUST USE THE SAME SETTING — otherwise authentication will fail and every packet will be dropped.`,
     default: false
   },
-  authenticatedHeaders: {
-    type: "boolean",
-    title: "Authenticate Packet Headers (v3)",
-    description:
-      "Bind each DATA/METADATA packet header (type, flags, sequence, length) to the encrypted payload with an HMAC tag, preventing an on-path attacker from tampering with header fields such as the sequence number. Adds 16 bytes per packet. Enabled by default (v3). BOTH ENDS MUST USE THE SAME SETTING — otherwise authentication fails and every DATA and METADATA packet is dropped; only disable it if both peers are configured with it off.",
-    default: true
-  },
-  epochBoundAuth: {
-    type: "boolean",
-    title: "Bind Authentication to Connection Epoch (v3)",
-    description:
-      "Additionally bind each packet's authentication tag to the connection epoch negotiated in the HELLO handshake, so a captured packet only authenticates inside the epoch it was sent in. This closes the remaining replay path, where a packet replayed from a spoofed source address the receiver has never seen lands on a fresh anti-replay guard that has no epoch to enforce against. Requires 'Authenticate Packet Headers'. Adds no bytes on the wire. Disabled by default. BOTH ENDS MUST USE THE SAME SETTING AND BOTH MUST RUN 4.0.0 OR LATER — an older peer computes the tag without the epoch, so every packet would be dropped. Enable it once your whole fleet is upgraded.",
-    default: false
-  },
   useMsgpack: {
     type: "boolean",
     title: "Use MessagePack",
@@ -154,8 +140,7 @@ export const commonConnectionProperties: Record<string, SchemaFragment> = {
       "Replace outbound values that are identical to the previously sent value with a small " +
       "sentinel. The receiving server restores the value from its cache before injecting into Signal K. " +
       "Big win on rarely-changing status paths (modes, states, enums). " +
-      "Client only, Advanced (v3) only: the server decodes it automatically and needs no setting, " +
-      "but a server build without value dedup support injects the sentinel as the value.",
+      "Client only, Advanced (v3) only: the server decodes it automatically and needs no setting.",
     default: false
   },
   useCompactDeltas: {
@@ -519,7 +504,7 @@ export const requestFullStatusOnRestartProperty: SchemaFragment = {
   type: "boolean",
   title: "Request Full Status on Server Start (reliable protocol v3 only)",
   description:
-    "When enabled, the server sends a request to each client on first contact asking it to replay its complete current values snapshot. This rebuilds the server's state immediately after a restart instead of waiting for incremental deltas to arrive.",
+    "When enabled, the server asks each client on first contact, and after a change of its address, port or bonding link, to replay its complete current values snapshot. This rebuilds the server's state immediately after a restart instead of waiting for incremental deltas to arrive.",
   default: false
 };
 

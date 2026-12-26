@@ -10,7 +10,8 @@ import {
   SUPPORTED_PROTOCOL_VERSIONS,
   VALID_PACKET_TYPES,
   crc16,
-  getTypeName
+  getTypeName,
+  isBound
 } from "./constants";
 import type { ParsedPacket } from "./constants";
 import { verifyControlPacketAuthTag, CONTROL_AUTH_TAG_LENGTH } from "../crypto";
@@ -95,53 +96,49 @@ export function hasReliableHeader(data: Buffer): boolean {
   );
 }
 
+interface VerifyOptions {
+  secretKey?: string;
+  stretchAsciiKey?: boolean;
+  epoch?: number;
+}
+
+/** A packet of a version before 5.0.0: it does not say which client it is from, or for. */
+export class UnboundPacketError extends Error {
+  constructor() {
+    super("Packet of a version before 5.0.0: it is not bound to a client");
+  }
+}
+
 /**
  * Parses reliable-transport (v3) protocol packets
  */
 export class PacketParser {
   _secretKey: string | null;
   _stretchAsciiKey: boolean;
-  _authenticatedHeaders: boolean;
-  _epochBoundAuth: boolean;
 
-  constructor(
-    config: {
-      secretKey?: string;
-      stretchAsciiKey?: boolean;
-      authenticatedHeaders?: boolean;
-      epochBoundAuth?: boolean;
-    } = {}
-  ) {
+  constructor(config: { secretKey?: string; stretchAsciiKey?: boolean } = {}) {
     this._secretKey = config.secretKey || null;
     this._stretchAsciiKey = !!config.stretchAsciiKey;
-    this._authenticatedHeaders = !!config.authenticatedHeaders;
-    this._epochBoundAuth = !!config.epochBoundAuth;
   }
 
   /**
-   * Parse a packet header
+   * Parse a packet header, and verify the packet.
    * @param {Buffer} packet - Raw packet data
-   * @param {Object} [options]
-   * @param {string} [options.secretKey] - Required for v3 control packets
-   * @param {boolean} [options.stretchAsciiKey] - Override the parser's
-   *   constructor-time setting; both ends must agree
-   * @param {boolean} [options.epochBoundAuth] - Require the auth tag to be
-   *   bound to the peer's connection epoch; both ends must agree
-   * @param {number} [options.epoch] - The peer's established connection epoch,
-   *   used to verify an epoch-bound tag
-   * @returns {Object} Parsed packet information
-   * @throws {Error} If packet is invalid
+   * @param {Object} [options] - See {@link verify}
+   * @returns {Object} Parsed packet information, without the tag
+   * @throws {Error} If the packet is invalid, or of another client
    */
-  parseHeader(
-    packet: Buffer,
-    options: {
-      secretKey?: string;
-      stretchAsciiKey?: boolean;
-      authenticatedHeaders?: boolean;
-      epochBoundAuth?: boolean;
-      epoch?: number;
-    } = {}
-  ): ParsedPacket {
+  parseHeader(packet: Buffer, options: VerifyOptions = {}): ParsedPacket {
+    const parsed = this.readHeader(packet);
+    this.verify(packet, options);
+    return parsed;
+  }
+
+  /**
+   * Parse a packet header. Nothing in it can be trusted before {@link verify}.
+   * @throws {Error} If the packet is invalid
+   */
+  readHeader(packet: Buffer): ParsedPacket {
     if (!Buffer.isBuffer(packet)) {
       throw new Error("Packet must be a Buffer");
     }
@@ -152,22 +149,12 @@ export class PacketParser {
     const { version, type, flags, sequence, payloadLength } = parseHeaderFields(packet);
     validateHeaderIntegrity(packet, payloadLength);
 
-    let payload = packet.subarray(HEADER_SIZE);
-
-    // HELLO establishes the epoch, so it can never itself be epoch-bound: the
-    // receiver has no epoch for this peer until the HELLO is processed.
-    const authOptions = type === PacketType.HELLO ? { ...options, epochBoundAuth: false } : options;
-
-    const isDataOrMeta = type === PacketType.DATA || type === PacketType.METADATA;
-    if (isDataOrMeta) {
-      const requireAuthHeader = options.authenticatedHeaders ?? this._authenticatedHeaders;
-      if (requireAuthHeader) {
-        payload = this._stripDataMetaAuthTag(packet, payload, flags, authOptions);
-      }
-    } else {
-      payload = this._stripControlAuthTag(packet, payload, flags, authOptions);
+    if (isBound(type) && !flags.epochBoundAuth) {
+      throw new UnboundPacketError();
     }
-
+    if (payloadLength < CONTROL_AUTH_TAG_LENGTH) {
+      throw new Error("Packet authentication tag missing");
+    }
     return {
       version,
       type,
@@ -175,128 +162,37 @@ export class PacketParser {
       flags,
       sequence,
       payloadLength,
-      payload
+      payload: packet.subarray(HEADER_SIZE, -CONTROL_AUTH_TAG_LENGTH)
     };
   }
 
   /**
-   * Opt-in DATA/METADATA header authentication. When this parser is configured
-   * to require it (both peers must agree, like stretchAsciiKey), every
-   * DATA/METADATA packet must carry the AUTHENTICATED_HEADER flag and a valid
-   * trailing HMAC tag over header[0..13)+ciphertext. A missing flag is treated
-   * as a downgrade attempt and rejected; a bad tag fails authentication.
+   * Verify the HMAC tag at the end of a packet whose header has been read.
+   * @param {Buffer} packet - Raw packet data
+   * @param {Object} [options]
+   * @param {string} [options.secretKey] - Unless the parser has one
+   * @param {boolean} [options.stretchAsciiKey] - Override the parser's
+   *   constructor-time setting; both ends must agree
+   * @param {number} [options.epoch=0] - The epoch of the client that the packet has to be from,
+   *   or for. A HELLO tells it.
+   * @throws {DecryptError} If the packet was changed, or is of another client or key
    */
-  _stripDataMetaAuthTag(
-    packet: Buffer,
-    payload: Buffer,
-    flags: ParsedPacket["flags"],
-    options: {
-      secretKey?: string;
-      stretchAsciiKey?: boolean;
-      epochBoundAuth?: boolean;
-      epoch?: number;
-    }
-  ): Buffer {
-    if (!flags.authenticatedHeader) {
-      throw new Error("Authenticated header required but AUTHENTICATED_HEADER flag not set");
-    }
-    const epoch = this._resolveAuthEpoch(flags, options);
-    if (payload.length < CONTROL_AUTH_TAG_LENGTH) {
-      throw new Error("DATA/METADATA authentication tag missing");
-    }
-    const ciphertext = payload.subarray(0, payload.length - CONTROL_AUTH_TAG_LENGTH);
-    const authTag = payload.subarray(payload.length - CONTROL_AUTH_TAG_LENGTH);
+  verify(packet: Buffer, options: VerifyOptions = {}): void {
     const secretKey = options.secretKey || this._secretKey;
     if (!secretKey) {
-      throw new Error("DATA/METADATA authentication requires secretKey");
+      throw new Error("Packet authentication requires secretKey");
     }
-    const stretchAsciiKey = options.stretchAsciiKey ?? this._stretchAsciiKey;
-    verifyControlPacketAuthTag(packet.subarray(0, 13), ciphertext, authTag, secretKey, {
-      stretchAsciiKey,
-      epoch
-    });
-    return ciphertext;
-  }
-
-  /**
-   * Control packets (ACK/NAK/HEARTBEAT/HELLO/META_REQUEST/FULL_STATUS_REQUEST)
-   * are HMAC-authenticated: verify the trailing auth tag and strip it so the
-   * caller sees only the logical payload. DATA/METADATA are AEAD ciphertext.
-   */
-  _stripControlAuthTag(
-    packet: Buffer,
-    payload: Buffer,
-    flags: ParsedPacket["flags"],
-    options: {
-      secretKey?: string;
-      stretchAsciiKey?: boolean;
-      epochBoundAuth?: boolean;
-      epoch?: number;
-    }
-  ): Buffer {
-    if (payload.length < CONTROL_AUTH_TAG_LENGTH) {
-      throw new Error("Control packet authentication tag missing");
-    }
-    const epoch = this._resolveAuthEpoch(flags, options);
-    const payloadData = payload.subarray(0, payload.length - CONTROL_AUTH_TAG_LENGTH);
-    const authTag = payload.subarray(payload.length - CONTROL_AUTH_TAG_LENGTH);
-    const secretKey = options.secretKey || this._secretKey;
-    if (!secretKey) {
-      throw new Error("Control packet authentication requires secretKey");
-    }
-    const stretchAsciiKey = options.stretchAsciiKey ?? this._stretchAsciiKey;
-    verifyControlPacketAuthTag(packet.subarray(0, 13), payloadData, authTag, secretKey, {
-      stretchAsciiKey,
-      epoch
-    });
-    return payloadData;
-  }
-
-  /**
-   * Decide which epoch (if any) the auth tag must be bound to.
-   *
-   * When this parser requires epoch-bound auth, a packet without the
-   * EPOCH_BOUND_AUTH flag is a downgrade attempt and is rejected outright —
-   * mirroring how a missing AUTHENTICATED_HEADER flag is handled. A packet that
-   * sets the flag must be verified against an epoch the receiver actually
-   * knows: if we have none (a source address that never completed a handshake,
-   * which is exactly the replay case this closes), there is nothing valid to
-   * verify against, so reject rather than silently falling back to the
-   * epoch-independent tag.
-   */
-  _resolveAuthEpoch(
-    flags: ParsedPacket["flags"],
-    options: { epochBoundAuth?: boolean; epoch?: number }
-  ): number | undefined {
-    const require = options.epochBoundAuth ?? this._epochBoundAuth;
-    if (!require) {
-      // Legacy/interop mode: honour the sender's choice. A sender that bound the
-      // epoch still needs us to bind the same value, so use it when supplied.
-      if (!flags.epochBoundAuth) {
-        return undefined;
+    const end = packet.length - CONTROL_AUTH_TAG_LENGTH;
+    verifyControlPacketAuthTag(
+      packet.subarray(0, 13),
+      packet.subarray(HEADER_SIZE, end),
+      packet.subarray(end),
+      secretKey,
+      {
+        stretchAsciiKey: options.stretchAsciiKey ?? this._stretchAsciiKey,
+        epoch: isBound(packet[3]) ? (options.epoch ?? 0) : undefined
       }
-      // The sender bound an epoch we do not have — no completed handshake for
-      // this source yet. Falling through with `undefined` (or a 0) verifies the
-      // tag against the wrong value, which cannot match and surfaced as
-      // "Control packet authentication failed (possible stretchAsciiKey or
-      // key-format mismatch between peers)". The keys are fine and nothing is
-      // tampered with; the handshake simply has not happened. Fail with the
-      // same specific error the requiring path uses, so both routes report the
-      // real cause instead of blaming the key.
-      const senderEpoch = options.epoch;
-      if (typeof senderEpoch !== "number" || !Number.isFinite(senderEpoch) || senderEpoch <= 0) {
-        throw new Error("Epoch-bound authentication requires an established peer epoch");
-      }
-      return senderEpoch;
-    }
-    if (!flags.epochBoundAuth) {
-      throw new Error("Epoch-bound authentication required but EPOCH_BOUND_AUTH flag not set");
-    }
-    const epoch = options.epoch;
-    if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0) {
-      throw new Error("Epoch-bound authentication requires an established peer epoch");
-    }
-    return epoch;
+    );
   }
 
   /**
@@ -323,7 +219,7 @@ export class PacketParser {
   /**
    * Parse extended ACK payload: sequence, optional uint32 receive window
    * (bytes 4..7) and optional uint16 ackDelayMs (bytes 8..9), the time the
-   * server held the ACK before sending it. Older servers send 4 or 8 bytes.
+   * server held the ACK before sending it.
    * @param {Buffer} payload - ACK packet payload
    */
   parseACKPayloadFull(payload: Buffer): {

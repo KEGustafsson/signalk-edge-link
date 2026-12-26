@@ -100,7 +100,6 @@ describe("telemetry survives the real publish → ingest round trip", () => {
         secretKey: SECRET_KEY,
         udpPort: 12345,
         protocolVersion: 3,
-        authenticatedHeaders: false,
         useMsgpack: false,
         usePathDictionary: false,
         reliability: {}
@@ -134,7 +133,6 @@ describe("telemetry survives the real publish → ingest round trip", () => {
         secretKey: SECRET_KEY,
         udpPort: 12345,
         protocolVersion: 3,
-        authenticatedHeaders: false,
         useMsgpack: false,
         usePathDictionary: false,
         reliability: {}
@@ -150,11 +148,6 @@ describe("telemetry survives the real publish → ingest round trip", () => {
       SECRET_KEY,
       rinfo
     );
-    const b2 = new PacketBuilder({
-      protocolVersion: 3,
-      secretKey: SECRET_KEY,
-      initialSequence: 700
-    });
     await pipeline.receivePacket(
       await encrypted(
         [
@@ -169,7 +162,7 @@ describe("telemetry survives the real publish → ingest round trip", () => {
             ]
           }
         ],
-        b2
+        builder
       ),
       SECRET_KEY,
       rinfo
@@ -185,11 +178,6 @@ describe("telemetry survives the real publish → ingest round trip", () => {
       SECRET_KEY,
       rinfo
     );
-    const b2 = new PacketBuilder({
-      protocolVersion: 3,
-      secretKey: SECRET_KEY,
-      initialSequence: 500
-    });
     const delta = [
       {
         context: "vessels.self",
@@ -202,7 +190,7 @@ describe("telemetry survives the real publish → ingest round trip", () => {
         ]
       }
     ];
-    await pipeline.receivePacket(await encrypted(delta, b2), SECRET_KEY, rinfo);
+    await pipeline.receivePacket(await encrypted(delta, builder), SECRET_KEY, rinfo);
     return metricsApi.metrics.remoteNetworkQuality;
   }
 

@@ -86,6 +86,7 @@ function makeClient(
   const toHub = [];
   const state = {
     instanceId: `client-${port}`,
+    connectionEpoch: port,
     options: {
       secretKey,
       udpPort: HUB_PORT,
@@ -206,7 +207,7 @@ const typesSentTo = (hub, port) => {
     .filter((call) => call[1] === port)
     .map((call) => {
       try {
-        return parser.parseHeader(Buffer.from(call[0]), { epoch: 0 }).type;
+        return parser.parseHeader(Buffer.from(call[0]), { epoch: port }).type;
       } catch {
         return -1;
       }

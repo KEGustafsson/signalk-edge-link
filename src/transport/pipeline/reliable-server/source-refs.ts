@@ -21,21 +21,6 @@ import type { Delta } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
 import { sendFullStatusRequest } from "./sessions";
 
-/** The stable id a client's sources are filed under: its HELLO identity,
- *  else the id the delta carries, else "unknown". */
-function stableSourceClientId(session: ClientSession | null, delta: Delta): string {
-  const deltaRecord = delta as unknown as Record<string, unknown>;
-  const deltaSourceInstanceId =
-    typeof deltaRecord.sourceClientInstanceId === "string"
-      ? (deltaRecord.sourceClientInstanceId as string) || null
-      : null;
-  return (
-    (session && (session.sourceClientInstanceId || session.clientId)) ||
-    deltaSourceInstanceId ||
-    "unknown"
-  );
-}
-
 /**
  * Upsert a delta into the source registry under a stable source-client id.
  * Each update whose source reference could not be resolved is left out: its
@@ -46,7 +31,7 @@ function stableSourceClientId(session: ClientSession | null, delta: Delta): stri
 export function upsertSourceRegistry(
   ctx: ServerContext,
   deltaMessage: Delta,
-  session: ClientSession | null
+  { run }: ClientSession
 ): void {
   const { state } = ctx;
   if (!state.sourceRegistry || typeof state.sourceRegistry.upsertFromDelta !== "function") {
@@ -60,7 +45,7 @@ export function upsertSourceRegistry(
     }
     delta = { ...deltaMessage, updates };
   }
-  state.sourceRegistry.upsertFromDelta(delta, stableSourceClientId(session, deltaMessage));
+  state.sourceRegistry.upsertFromDelta(delta, run.sourceClientInstanceId);
 }
 
 /** Callbacks processDelta raises toward the sending client. */
@@ -76,14 +61,10 @@ export interface DeltaReceiveHooks {
 export function restoreSessionSources(
   ctx: ServerContext,
   delta: Delta,
-  session: ClientSession | null,
+  { run }: ClientSession,
   onUnknownSourceRef?: (count: number) => void
 ): RestoredSources {
-  const restored = restoreElidedSources(
-    delta,
-    ctx.sourceRefs,
-    stableSourceClientId(session, delta)
-  );
+  const restored = restoreElidedSources(delta, ctx.sourceRefs, run.sourceClientInstanceId);
   if (restored.unresolvedCount > 0) {
     onUnknownSourceRef?.(restored.unresolvedCount);
   }
@@ -99,13 +80,13 @@ export function restoreSessionSources(
  */
 export function makeUnknownSourceRefHandler(
   ctx: ServerContext,
-  session: ClientSession | null,
+  session: ClientSession,
   secretKey: string
 ): (count: number) => void {
   return (count: number) => {
     ctx.metrics.unknownSourceRefs = (ctx.metrics.unknownSourceRefs ?? 0) + count;
     const now = Date.now();
-    if (!session || now - session.lastSourceRefRequestAt < SOURCE_REF_RESEND_REQUEST_INTERVAL_MS) {
+    if (now - session.lastSourceRefRequestAt < SOURCE_REF_RESEND_REQUEST_INTERVAL_MS) {
       return;
     }
     session.lastSourceRefRequestAt = now;

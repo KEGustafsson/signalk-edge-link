@@ -23,10 +23,11 @@
 import { listSenders } from "./reliable-server/senders";
 import { METRICS_PUBLISH_INTERVAL } from "../../foundation/constants";
 import type { SignalKApp, MetricsApi, InstanceState } from "../../foundation/types";
-import { createServerContext, type ServerContext } from "./reliable-server/context";
+import { createServerContext, peerKeyOf, type ServerContext } from "./reliable-server/context";
 import {
   getFirstSessionTracker,
   expireIdleSessions,
+  removeSession,
   sendPeriodicACKs,
   sendFullStatusRequest
 } from "./reliable-server/sessions";
@@ -84,10 +85,11 @@ function stopMetricsPublishing(ctx: ServerContext): void {
 /** Get server pipeline metrics including per-session state. */
 function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
   const { clientSessions, metrics, state, mut } = ctx;
+  const owner = clientSessions.get(mut.telemetryOwnerSessionKey ?? "");
   const sessions = [...clientSessions.values()].map((s) => ({
-    address: s.key,
-    clientId: s.clientId,
-    instanceId: s.sourceClientInstanceId,
+    address: peerKeyOf(s.run),
+    clientId: s.run.clientId,
+    instanceId: s.run.sourceClientInstanceId,
     expectedSeq: s.sequenceTracker.expectedSeq,
     receivedCount: s.sequenceTracker.receivedSeqs.size,
     pendingNAKs: s.sequenceTracker.nakTimers.size,
@@ -104,9 +106,8 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
     // Session whose telemetry the single-slot fields (remoteNetworkQuality,
     // rtt, jitter, ...) currently describe; null when none is fresh.
     telemetryOwner:
-      mut.telemetryOwnerSessionKey &&
-      Date.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
-        ? mut.telemetryOwnerSessionKey
+      owner && Date.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
+        ? peerKeyOf(owner.run)
         : null,
     acksSent: metrics.acksSent,
     naksSent: metrics.naksSent,
@@ -141,18 +142,12 @@ function requestFullStatusFromAllClients(ctx: ServerContext): void {
 function stopServer(ctx: ServerContext): void {
   stopACKTimer(ctx);
   stopMetricsPublishing(ctx);
-  for (const session of ctx.clientSessions.values()) {
-    session.sequenceTracker.reset();
-    // A fleet flush still encoding checks session.fleet before it sends, so
-    // clearing it here keeps that packet off the socket a restart installs.
-    if (session.fleet) {
-      session.fleet.retransmitQueue.clear();
-      session.fleet = null;
-    }
+  // A fleet flush still encoding checks session.fleet before it sends, so
+  // removing the session keeps that packet off the socket a restart installs.
+  for (const key of [...ctx.clientSessions.keys()]) {
+    removeSession(ctx, key);
   }
-  ctx.clientSessions.clear();
-  ctx.replayGuards.clear();
-  ctx.fleet?.members.clear();
+  ctx.runs.clear();
 }
 
 /**
@@ -166,10 +161,9 @@ function createPipelineV2Server(app: SignalKApp, state: InstanceState, metricsAp
   const ctx = createServerContext({ app, state, metricsApi });
 
   return {
-    receivePacket: (packet: Buffer, secretKey: string, rinfo?: { address: string; port: number }) =>
+    receivePacket: (packet: Buffer, secretKey: string, rinfo: { address: string; port: number }) =>
       receivePacket(ctx, packet, secretKey, rinfo),
     getSequenceTracker: () => getFirstSessionTracker(ctx),
-    getPacketBuilder: () => ctx.packetBuilder,
     getMetrics: () => getServerMetrics(ctx),
     getMetricsPublisher: () => ctx.metricsPublisher,
     startACKTimer: () => startACKTimer(ctx),

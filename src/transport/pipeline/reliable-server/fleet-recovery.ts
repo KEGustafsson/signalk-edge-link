@@ -29,7 +29,7 @@ export async function sendFleetPacket(
   session: ClientSession,
   packet: Buffer
 ): Promise<void> {
-  await sendUDP(ctx, packet, { address: session.address, port: session.port });
+  await sendUDP(ctx, packet, session.run);
   ctx.metrics.bandwidth.bytesOut += packet.length;
   ctx.metrics.bandwidth.packetsOut++;
 }
@@ -143,40 +143,48 @@ export async function retransmitStale(
   await retransmit(ctx, session, stale);
 }
 
-function sessionFor(
+/**
+ * The fleet state of a session, if a packet names its stream. Then the client is in the fleet, and
+ * receives at its address.
+ */
+function confirmStream(
   ctx: ServerContext,
-  rinfo?: { address: string; port: number }
-): ClientSession | null {
-  return rinfo ? (ctx.clientSessions.get(`${rinfo.address}:${rinfo.port}`) ?? null) : null;
+  { fleet, run }: ClientSession,
+  stream: number
+): FleetSessionState | null {
+  if (!fleet) {
+    return null;
+  }
+  if (stream !== fleet.stream) {
+    ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
+    return null;
+  }
+  fleet.confirmed = true;
+  run.inFleetAt = performance.now();
+  return fleet;
 }
 
 /** FLEET_ACK from a client: release acknowledged packets. */
 export function handleFleetAck(
   ctx: ServerContext,
   parsed: ParsedPacket,
-  rinfo?: { address: string; port: number }
+  session: ClientSession
 ): void {
-  const session = sessionFor(ctx, rinfo);
-  if (!session?.fleet) {
-    return;
-  }
   const { stream, sequence } = ctx.packetParser.parseFleetAckPayload(parsed.payload);
-  if (stream !== session.fleet.stream) {
-    ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
+  const fleetSession = confirmStream(ctx, session, stream);
+  if (!fleetSession) {
     return;
   }
-  session.lastPacketTime = Date.now();
-  session.fleet.confirmed = true;
-  session.fleet.retransmitQueue.acknowledge(sequence);
+  fleetSession.retransmitQueue.acknowledge(sequence);
   // Optional bytes 8..11 (§15.5): bitmap of sequences received after the
   // cumulative one. A reordered older ACK does not replace a newer bitmap.
   // Two ACKs with the same cumulative sequence are merged: the client reports
   // only sequences it received, so whichever arrives last, both sets hold.
   if (parsed.payload.length >= 12) {
-    const sack = session.fleet.sack;
+    const { sack } = fleetSession;
     const bits = parsed.payload.readUInt32BE(8);
     if (!sack || serialAhead(sequence, sack.base)) {
-      session.fleet.sack = { base: sequence >>> 0, bits };
+      fleetSession.sack = { base: sequence >>> 0, bits };
     } else if (sack.base === sequence >>> 0) {
       sack.bits = (sack.bits | bits) >>> 0;
     }
@@ -187,20 +195,13 @@ export function handleFleetAck(
 export async function handleFleetNak(
   ctx: ServerContext,
   parsed: ParsedPacket,
-  rinfo?: { address: string; port: number }
+  session: ClientSession
 ): Promise<void> {
-  const session = sessionFor(ctx, rinfo);
-  if (!session?.fleet) {
-    return;
-  }
   const { stream, missing } = ctx.packetParser.parseFleetNakPayload(parsed.payload);
-  if (stream !== session.fleet.stream) {
-    ensureFleetMetrics(ctx.metrics).staleStreamPackets++;
+  const fleetSession = confirmStream(ctx, session, stream);
+  if (!fleetSession) {
     return;
   }
-  session.lastPacketTime = Date.now();
-  session.fleet.confirmed = true;
-  const fleetSession = session.fleet;
   const queue = fleetSession.retransmitQueue;
   const now = Date.now();
   // A NAK sent before a packet arrived can reach the server after an ACK

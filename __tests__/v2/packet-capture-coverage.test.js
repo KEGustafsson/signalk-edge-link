@@ -84,6 +84,8 @@ describe("client pipeline capture", () => {
         reliability: {},
         congestionControl: {}
       },
+      // The PacketBuilders here have the same, as a server has it from the HELLO.
+      connectionEpoch: 0,
       deltaTimerTime: 1000,
       instanceId: null,
       avgBytesPerDelta: 200,
@@ -104,9 +106,11 @@ describe("client pipeline capture", () => {
     await pipeline.sendDelta([delta], SECRET_KEY, "127.0.0.1", 12345);
     expect(packetCapture.packets.map((p) => p.direction)).toEqual(["send"]);
 
-    const nak = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY }).buildNAKPacket([
-      0
-    ]);
+    const nak = new PacketBuilder({
+      protocolVersion: 3,
+      secretKey: SECRET_KEY,
+      initialSequence: 1
+    }).buildNAKPacket([0]);
     await pipeline.handleControlPacket(nak, { address: "127.0.0.1", port: 12345 });
 
     const parser = new PacketParser({ secretKey: SECRET_KEY });

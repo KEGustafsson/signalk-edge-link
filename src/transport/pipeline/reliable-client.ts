@@ -50,13 +50,13 @@ import { sendMetadata } from "./reliable-client/metadata-sender";
 import { sendSourceSnapshot } from "./reliable-client/source-snapshot";
 import { receiveACK, receiveNAK, stopRecoveryBurst } from "./reliable-client/reliability";
 import { stopLocalSend } from "./reliable-client/local-send";
+import { nextEpoch } from "../reliability/connection-epoch";
 import { handleControlPacket } from "./reliable-client/control-packets";
 import { startMetricsPublishing, stopMetricsPublishing } from "./reliable-client/metrics";
 import {
   startCongestionControl,
   stopCongestionControl,
   sendHello,
-  stopHelloRepeat,
   stopHelloRetry,
   stopHeartbeat,
   startHeartbeat,
@@ -100,13 +100,6 @@ function buildPacketCodecs(
   stretchAsciiKey: boolean,
   connectionEpoch: number
 ): { packetBuilder: PacketBuilder; packetParser: PacketParser } {
-  // Default ON (v3): authenticate DATA/METADATA headers unless explicitly
-  // disabled. Both ends must agree (see connection schema).
-  const authenticatedHeaders = state.options?.authenticatedHeaders !== false;
-  // Opt-in: binds the auth tag to this connection's epoch. Both ends must
-  // agree — a peer that does not know the flag computes the tag without the
-  // epoch, so every packet would fail authentication.
-  const epochBoundAuth = state.options?.epochBoundAuth === true;
   const secretKey = state.options?.secretKey ?? undefined;
 
   // Randomize the initial DATA sequence number per session start (anti-replay
@@ -122,17 +115,10 @@ function buildPacketCodecs(
       protocolVersion,
       secretKey,
       stretchAsciiKey,
-      authenticatedHeaders,
-      epochBoundAuth,
       connectionEpoch,
       initialSequence
     }),
-    packetParser: new PacketParser({
-      secretKey,
-      stretchAsciiKey,
-      authenticatedHeaders,
-      epochBoundAuth
-    })
+    packetParser: new PacketParser({ secretKey, stretchAsciiKey })
   };
 }
 
@@ -161,12 +147,9 @@ function buildClientContext(
   const protocolVersion = 3;
   const stretchAsciiKey = !!state.options?.stretchAsciiKey;
 
-  // Resolved before the codecs so an epoch-bound auth tag can be computed from
-  // the same value the HELLO advertises to the peer.
-  const connectionEpoch =
-    typeof state.connectionEpoch === "number" && Number.isFinite(state.connectionEpoch)
-      ? state.connectionEpoch
-      : Date.now();
+  // Resolved at client start. Callers that build the context without going
+  // through that (e.g. unit tests) get one here.
+  const connectionEpoch = state.connectionEpoch ?? nextEpoch();
 
   const { packetBuilder, packetParser } = buildPacketCodecs(
     state,
@@ -236,9 +219,6 @@ function buildClientContext(
     dedupState,
     protocolVersion,
     stretchAsciiKey,
-    // Persisted monotonic epoch resolved at client start (survives an RTC-less
-    // reboot). Falls back to Date.now() for callers that build the context
-    // without going through the start path (e.g. unit tests).
     connectionEpoch,
     clientTelemetrySource: "signalk-edge-link-client-telemetry",
     packetBuilder,
@@ -284,8 +264,8 @@ function buildSendApi(ctx: ClientContext) {
     setFullStatusRequestHandler(handler: (() => void) | null) {
       ctx.mut.fullStatusRequestHandler = handler;
     },
-    sendHello(udpAddress: string, udpPort: number, options?: { resync?: boolean }) {
-      return sendHello(ctx, udpAddress, udpPort, options);
+    sendHello(udpAddress: string, udpPort: number) {
+      return sendHello(ctx, udpAddress, udpPort);
     },
     resyncAfterLinkSwitch(udpAddress: string, udpPort: number) {
       return resyncAfterLinkSwitch(ctx, udpAddress, udpPort);
@@ -352,7 +332,6 @@ function buildControlApi(ctx: ClientContext) {
       stopLocalSend(ctx);
       stopRecoveryBurst(ctx, "pipeline stop");
       stopHelloRetry(ctx);
-      stopHelloRepeat(ctx);
       stopHeartbeat(ctx);
       stopMetricsPublishing(ctx);
       stopCongestionControl(ctx);
