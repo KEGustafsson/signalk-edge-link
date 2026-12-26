@@ -28,7 +28,7 @@ Data payloads (v1 packets; v3 DATA, METADATA and FLEET_DATA) are encrypted with 
 
 v3 control packets are not encrypted: their payload is plaintext with a 16-byte HMAC-SHA256 tag. HELLO's JSON, including protocol version and client ID, is readable on the path; HEARTBEAT carries only the tag. The HELLO fields `fleet` and `vessel`, which hold the vessel identity, are each AES-256-GCM encrypted.
 
-The GCM auth tag detects any change to the IV, ciphertext or tag. It does not cover the cleartext v3 packet header; the HMAC tag at the end of every v3 packet does. Packets that fail authentication are dropped. On an Advanced server, a HELLO that fails counts in `encryptionErrors`, a bonding probe in `malformedPackets`, and any other packet in `stats.epochAuthPending`: it belongs to no client that the server knows there. On the client, a packet that fails counts in `malformedPackets`.
+The GCM auth tag detects any change to the IV, ciphertext or tag. It does not cover the cleartext v3 packet header; the HMAC tag at the end of every v3 packet does. Packets that fail authentication are dropped. On an Advanced server, a HELLO that fails counts in `encryptionErrors`, a bonding probe in `malformedPackets`, and any other packet in `stats.epochAuthPending`: it belongs to no client that the server knows there. On the client, a packet that fails counts in `malformedPackets`; an answer to a bonding probe is only dropped.
 
 ---
 
