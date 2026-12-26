@@ -8,7 +8,8 @@
 
 const {
   onFleetDelta,
-  requeuePending
+  requeuePending,
+  serverSelf
 } = require("../../src/transport/pipeline/reliable-server/fleet");
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { handleFleetNak } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
@@ -213,7 +214,7 @@ describe("fleet HELLO hardening", () => {
     for (const packet of recorded) {
       await receive(packet);
     }
-    expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
     expect(metrics.fleet.identityRejected).toBe(0);
     // A newer HELLO without the request is the client turning sharing off.
     await receive(client.hello());
@@ -227,37 +228,44 @@ describe("fleet HELLO hardening", () => {
     // The epoch is persisted and raised on every restart; the clock is not.
     now -= 900_000;
     await receive(startClient(EPOCH + 1, { vessel }).hello(asks()), THERE);
-    const restarted = ctx.fleet.members.get("vessels.me");
-    expect(ctx.clientSessions.get(restarted).run.epoch).toBe(EPOCH + 1);
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH + 1);
     expect(helloAcks(server, EPOCH + 1)).toMatchObject([
       { to: "10.0.0.6:7000", accepted: [FLEET_CAPABILITY] }
     ]);
     // A HELLO of its last start that the server has not had yet.
     now += 1_800_000;
     await receive(server.client.hello(asks()));
-    expect(ctx.fleet.members.get("vessels.me")).toBe(restarted);
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH + 1);
     expect(metrics.fleet.replayedHellos).toBe(1);
   });
 
-  test("a late HELLO of its last start, from the same address, does not disturb a member", async () => {
-    const { ctx, receive, metrics, client, session } = await makeServer({});
-    const { stream } = session.fleet;
-    // The server has been restarted, or has not had it: it does not know that start.
-    const last = startClient(EPOCH - 1, { vessel });
-    await receive(last.hello(asks()));
-    expect(metrics.fleet.replayedHellos).toBe(1);
-    expect(ctx.fleet.members.get("vessels.me")).toBe(session.key);
-    expect(ctx.clientSessions.get(session.key)).toBe(session);
-    expect(session.fleet).toMatchObject({ stream, confirmed: true });
-    // The address can have got another client. That one takes its place.
-    await receive(startClient(EPOCH + 1, { name: "other" }).hello());
-    expect(ctx.clientSessions.has(session.key)).toBe(false);
-    await receive(client.heartbeat());
-    expect(ctx.clientSessions.has(session.key)).toBe(true);
-  });
+  // The connection can have got another name since.
+  test.each(["c", "old name"])(
+    "a late HELLO of its last start as %s, from the same address, does not disturb a member",
+    async (name) => {
+      const { ctx, receive, metrics, client, session } = await makeServer({});
+      const { stream } = session.fleet;
+      // The server has been restarted, or has not had it: it does not know that start.
+      await receive(startClient(EPOCH - 1, { name, vessel }).hello(asks()));
+      expect(metrics.fleet.replayedHellos).toBe(1);
+      expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
+      expect(ctx.clientSessions.get(session.key)).toBe(session);
+      expect(session.fleet).toMatchObject({ stream, confirmed: true });
+      // The address can have got another client. That one takes its place, but not its vessel.
+      await receive(startClient(EPOCH + 1, { name: "other" }).hello());
+      expect(ctx.clientSessions.has(session.key)).toBe(false);
+      expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
+      await receive(client.heartbeat());
+      expect(ctx.clientSessions.has(session.key)).toBe(true);
+    }
+  );
 
-  test("a client that pushes a member out cannot speak for its vessel with that packet", async () => {
-    const { app, ctx, receive, metrics, session } = await makeServer({});
+  test.each([
+    ["nothing has come from it for 5 minutes", ({ later }) => later(5 * 60_000 + 1)],
+    ["the server has forgotten it", ({ ctx }) => ctx.runs.delete(EPOCH)]
+  ])("a member that has to make room keeps its vessel until %s", async (_, end) => {
+    const { app, ctx, receive, metrics, session, client } = await makeServer({});
+    const about = (from, value) => from.data(value, { context: "vessels.me" });
     const other = startClient(2000, { name: "other" });
     await receive(other.hello(), THERE);
     removeSession(ctx, `${THERE.address}:${THERE.port}`);
@@ -265,11 +273,45 @@ describe("fleet HELLO hardening", () => {
     for (let i = 1; i < MAX_CLIENT_SESSIONS; i++) {
       await receive(startClient(3000 + i).hello(), { address: `10.1.0.${i}`, port: 1 });
     }
-    await receive(other.data("1", { context: "vessels.me" }), THERE);
+    await receive(about(other, "1"), THERE);
     expect(ctx.clientSessions.has(session.key)).toBe(false);
     expect(ctx.clientSessions.size).toBe(MAX_CLIENT_SESSIONS);
-    expect(metrics.fleet.originDrops).toBe(1);
+    await fleetTick(ctx);
+    await receive(about(other, "2"), THERE);
+    expect(metrics.fleet.originDrops).toBe(2);
     expect(app.handleMessage).not.toHaveBeenCalled();
+    // The member itself goes on.
+    await receive(about(client, "3"));
+    expect(app.handleMessage).toHaveBeenCalledTimes(1);
+
+    removeSession(ctx, session.key, { keepsVessel: true });
+    const time = performance.now();
+    end({ ctx, later: (ms) => jest.spyOn(performance, "now").mockReturnValue(time + ms) });
+    await fleetTick(ctx);
+    expect(ctx.fleet.members.size).toBe(0);
+    await receive(about(other, "4"), THERE);
+    expect(app.handleMessage).toHaveBeenCalledTimes(2);
+  });
+
+  test("a claim on the server's own vessel ends when the server learns that it is its own", async () => {
+    const own = "vessels.urn:mrn:imo:mmsi:999000999";
+    const identity = {};
+    const { app, ctx, receive, metrics } = startServer(
+      { fleetSharing: { enabled: true, includeServerVessel: true } },
+      { getSelfPath: (path) => identity[path] }
+    );
+    await receive(startClient(EPOCH).hello(asks(own)));
+    expect(ctx.fleet.members.get(own)).toBe(EPOCH);
+    identity.mmsi = "999000999";
+    now += 6000;
+    expect(serverSelf(ctx)).toBe(own);
+    expect(metrics.fleet.identityRejected).toBe(1);
+    // It belongs to no client now, so what others report about it counts, as before the claim.
+    const other = startClient(2000, { name: "other" });
+    await receive(other.hello(), THERE);
+    await receive(other.data("1", { context: own }), THERE);
+    expect(metrics.fleet.originDrops).toBe(0);
+    expect(app.handleMessage).toHaveBeenCalledTimes(1);
   });
 
   test("a client cannot declare the server's own vessel, and is told so", async () => {

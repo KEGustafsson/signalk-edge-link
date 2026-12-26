@@ -73,7 +73,7 @@ function addMember(ctx, port, self) {
   const hello = { epoch: port, timestamp: 0, oldest: 0 };
   const session = sessionOf(ctx, runOfHello(ctx, { address: "10.0.0.1", port }, hello).run);
   session.fleet = fleet.createSessionState(ctx, { self, nonce: "00" });
-  ctx.fleet.members.set(self, session.key);
+  ctx.fleet.members.set(self, session.run.epoch);
   return session;
 }
 

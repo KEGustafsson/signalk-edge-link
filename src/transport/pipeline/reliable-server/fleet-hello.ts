@@ -17,7 +17,7 @@ import type { ServerContext, ClientSession } from "./context";
 import {
   createSessionState,
   leaveFleet,
-  memberSession,
+  ownerOf,
   queueJoinSnapshots,
   refreshMemberCount,
   secretKeyOf,
@@ -61,11 +61,14 @@ function claimMembership(
   session: ClientSession,
   identity: FleetIdentity
 ): boolean {
-  const owner = memberSession(ctx, identity.self);
-  if (owner && owner !== session) {
+  const owner = ownerOf(ctx, identity.self);
+  if (owner && owner !== session.run) {
     ensureFleetMetrics(ctx.metrics).identityConflicts++;
     ctx.app.debug(`[fleet] ${identity.self} moved from ${owner.key} to ${session.key}`);
-    leaveFleet(ctx, owner);
+    const theirs = ctx.clientSessions.get(owner.key);
+    if (theirs) {
+      leaveFleet(ctx, theirs);
+    }
   }
   const existing = session.fleet;
   const keepStream = existing?.self === identity.self;
@@ -79,7 +82,7 @@ function claimMembership(
     leaveFleet(ctx, session);
     session.fleet = createSessionState(ctx, identity);
   }
-  ctx.fleet!.members.set(identity.self, session.key);
+  ctx.fleet!.members.set(identity.self, session.run.epoch);
   refreshMemberCount(ctx);
   return !keepStream;
 }
@@ -153,8 +156,8 @@ export function handleFleetHello(
     void answer(false);
     return;
   }
-  const owner = memberSession(ctx, identity.self);
-  if (owner && owner.run.epoch > session.run.epoch) {
+  const owner = ownerOf(ctx, identity.self);
+  if (owner && owner.epoch > session.run.epoch) {
     // Of an earlier start of this client, or of another one on the vessel: somebody can have
     // recorded it. The origin check would then drop what the vessel itself sends.
     ensureFleetMetrics(ctx.metrics).replayedHellos++;

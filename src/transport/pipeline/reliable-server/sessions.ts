@@ -10,7 +10,7 @@
 
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
-import { leaveFleet } from "./fleet";
+import { endStream, leaveFleet } from "./fleet";
 import { rememberDeparted } from "./senders";
 import { releaseSlot } from "./telemetry";
 import { serialAhead } from "../../../foundation/serial";
@@ -26,8 +26,9 @@ import {
  * If there are too many sessions, the most silent one goes. But if one IP address has more than
  * half of them, it is one of those. So clients at one address cannot push out all the others.
  *
- * It goes after a packet has been handled, not before. So a client cannot push out the owner of a
- * vessel with the very packet that says something about this vessel.
+ * If its client is still there, it goes on in a new session with its next packet.
+ *
+ * To be called after a packet, which can have started a session.
  */
 export function evictIfTooMany(ctx: ServerContext): void {
   const { app, clientSessions } = ctx;
@@ -37,9 +38,9 @@ export function evictIfTooMany(ctx: ServerContext): void {
   for (const { run } of all) counts.set(run.address, (counts.get(run.address) ?? 0) + 1);
   const crowd = all.filter(({ run }) => counts.get(run.address)! > MAX_CLIENT_SESSIONS / 2);
   const { key } = (crowd.length > 0 ? crowd : all).reduce((a, b) =>
-    b.heardAt < a.heardAt ? b : a
+    b.run.heardAt < a.run.heardAt ? b : a
   );
-  removeSession(ctx, key);
+  removeSession(ctx, key, { keepsVessel: true });
   app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${key}`);
 }
 
@@ -49,7 +50,7 @@ const NEVER = 0x7fffffff;
 /** The session of a client that is there: something has just come from it, which is no copy. */
 export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
   const session = ctx.clientSessions.get(run.key) ?? createSession(ctx, run);
-  session.heardAt = ctx.metrics.lastHeardAt = performance.now();
+  run.heardAt = ctx.metrics.lastHeardAt = performance.now();
   session.lastPacketTime = Date.now();
   return session;
 }
@@ -67,7 +68,7 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
       // Re-NAK at growing intervals scaled by the client's reported RTT, so a
       // gap is not abandoned while the retransmit is still on its way.
       nakBackoff: true,
-      heardWithin: (ms) => performance.now() - session.heardAt <= ms,
+      heardWithin: (ms) => performance.now() - run.heardAt <= ms,
       onLossDetected: (missing: number[]) => {
         app.debug(`[v2-server] packet loss from ${key}: seqs ${missing.join(", ")}`);
         void sendNAK(ctx, missing, run);
@@ -89,7 +90,6 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
     lastAckSentAt: 0,
     hasReceivedData: false,
     lastPacketTime: 0,
-    heardAt: 0,
     // per-session loss window counters
     lossBaseSeq: null,
     lossHighestSeq: null,
@@ -117,12 +117,13 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
   return session;
 }
 
-/** Remove a session. */
-export function removeSession(ctx: ServerContext, key: string): void {
+/** Remove a session. The client gives up its vessel, unless only its session has to go. */
+export function removeSession(ctx: ServerContext, key: string, { keepsVessel = false } = {}): void {
   const session = ctx.clientSessions.get(key);
   if (!session) return;
   session.sequenceTracker.reset();
-  leaveFleet(ctx, session);
+  if (keepsVessel) endStream(ctx, session);
+  else leaveFleet(ctx, session);
   releaseSlot(ctx, session);
   ctx.clientSessions.delete(key);
   rememberDeparted(ctx, session);

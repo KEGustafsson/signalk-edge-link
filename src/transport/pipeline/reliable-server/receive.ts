@@ -28,7 +28,14 @@ import { handleDataPacket } from "./data-handler";
 import { handleFleetHello } from "./fleet-hello";
 import { handleFleetAck, handleFleetNak } from "./fleet-recovery";
 import { peerKeyOf, preAuthRateLimited, verifyHbProbe } from "./context";
-import { endPredecessors, isComplete, runOfHello, runsAt, startAnewThere } from "./runs";
+import {
+  endPredecessors,
+  isComplete,
+  runOfHello,
+  runsAt,
+  startAnewThere,
+  type Hello
+} from "./runs";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
 
 import { HELLO_PAYLOAD_MAX_BYTES } from "../../../foundation/constants";
@@ -134,6 +141,21 @@ function primeSessionRequests(ctx: ServerContext, session: ClientSession, secret
   }
 }
 
+/** Go on with the DATA of a client where its HELLO says. */
+function resumeData(session: ClientSession, { oldest, resync }: Hello): void {
+  const { run, sequenceTracker } = session;
+  // After a switch of bonding links. The other one can end at another server connection. So this
+  // one does not know what is lost, and asks for the full state again if it is to do so.
+  const wasElsewhere = resync === true;
+  if (wasElsewhere) {
+    session.lossBaseSeq = null;
+    session.statusRequested = false;
+  }
+  // The client does not send again what comes before that: it has arrived, or is lost for good.
+  run.data.startAt(oldest);
+  sequenceTracker.resume(run.data, wasElsewhere);
+}
+
 /** Handle a HELLO (0x05) packet: from now on, the server knows the client and where it is. */
 function handleHelloPacket(
   ctx: ServerContext,
@@ -171,12 +193,7 @@ function handleHelloPacket(
     endPredecessors(ctx, run);
     startAnewThere(ctx, session);
   }
-  // After a switch of bonding links. The other one can end at another server connection.
-  const wasElsewhere = info.resync === true;
-  if (wasElsewhere) session.lossBaseSeq = null;
-  // The client does not send again what comes before that: it has arrived, or is lost for good.
-  run.data.startAt(info.oldest);
-  session.sequenceTracker.resume(run.data, wasElsewhere);
+  resumeData(session, info);
   checkPathDictionary(ctx, session, info);
   // The answer. If the client has waited for it, it sends again what is not acknowledged.
   void sendAck(ctx, session);

@@ -329,6 +329,19 @@ describe("sessions", () => {
     expect(asked()).toEqual(["10.0.0.5:7000", "10.0.0.5:6000"]);
   });
 
+  test("the server asks for the full state once, and again after a switch of bonding links", async () => {
+    const { client, receive, answers } = await connect({ requestFullStatusOnRestart: true });
+    for (const [info, requests] of [
+      [{}, 0],
+      [{ resync: true }, 1],
+      [{}, 1]
+    ]) {
+      jest.advanceTimersByTime(1);
+      await receive(client.hello(info));
+      expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(requests);
+    }
+  });
+
   test("what the server could not ask for goes out with the next HELLO", async () => {
     const server = startServer({ requestFullStatusOnRestart: true });
     const { ctx, receive, answers } = server;
@@ -409,20 +422,30 @@ describe("sessions", () => {
     expect(epochs()).toEqual([...range(102, 10), ...range(411, 80), ...range(112, 10)]);
   });
 
-  test("recorded HELLOs of many clients from one address do not make its packets costly", async () => {
+  test("recorded HELLOs from its address do not shut a client out, or make its packets costly", async () => {
     const { ctx, client, receive, values } = await connect();
-    for (let epoch = 1; epoch <= 100; epoch++) {
+    // Of clients that have started before it, for example of its own last starts.
+    for (let epoch = EPOCH - 100; epoch < EPOCH; epoch++) {
+      await receive(startClient(epoch).hello());
+    }
+    const verify = jest.spyOn(ctx.packetParser, "verify");
+    await receive(client.data("A"));
+    expect(values()).toEqual(["A"]);
+    expect(verify).toHaveBeenCalledTimes(2);
+    // Of others: with its next HELLO, it is the last one there.
+    for (let epoch = EPOCH + 1; epoch < EPOCH + 100; epoch++) {
       await receive(startClient(epoch).hello());
     }
     jest.advanceTimersByTime(1);
     await receive(client.hello());
-    const verify = jest.spyOn(ctx.packetParser, "verify");
-    await receive(client.data("A"));
-    expect(values()).toEqual(["A"]);
+    verify.mockClear();
+    await receive(client.data("B"));
+    expect(values()).toEqual(["A", "B"]);
     expect(verify).toHaveBeenCalledTimes(1);
     // Nobody has introduced this one, so all have to be tried.
-    await receive(startClient(5000).data("B"));
-    expect(verify.mock.calls.length).toBeLessThan(10);
+    verify.mockClear();
+    await receive(startClient(5000).data("C"));
+    expect(verify).toHaveBeenCalledTimes(8);
   });
 
   test("one ends when nothing has come for a while, and asks for nothing any more", async () => {

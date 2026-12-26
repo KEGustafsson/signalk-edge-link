@@ -101,7 +101,7 @@ Settings are in [configuration-reference.md](configuration-reference.md); send-r
 
 ### Authentication
 
-Every packet ends with a 16-byte truncated HMAC-SHA256 tag, keyed by `secretKey`, over its header, its payload and the epoch that names one run of one client. So a host without the key can neither forge nor change a packet, nor pass it off as one of another client. DATA, METADATA and FLEET_DATA are encrypted as well; the payload of the control packets is plaintext. How it works: [spec §5](protocol-v3-spec.md#5-crc16-checksum-and-packet-authentication). What recorded packets can and cannot do: [security.md](security.md#replayed-packets).
+Every packet ends with a 16-byte truncated HMAC-SHA256 tag, keyed by `secretKey`, over its header, its payload and the epoch that names one run of one client (HELLO has it in its payload). So a host without the key can neither forge nor change a packet, nor pass it off as one of another client. DATA, METADATA and FLEET_DATA are encrypted as well; the payload of the control packets is plaintext. How it works: [spec §5](protocol-v3-spec.md#5-crc16-checksum-and-packet-authentication). What recorded packets can and cannot do: [security.md](security.md#replayed-packets).
 
 ### Settings both peers must match
 

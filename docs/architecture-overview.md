@@ -70,7 +70,7 @@ Entry point: [`receive.ts`](../src/transport/pipeline/reliable-server/receive.ts
 
 1. Bonding probes: an `HBPROBE` is rate limited per source IP and HMAC-verified before it is echoed; it never reaches the header parser.
 2. Parse header: check magic `SK`, version and CRC16. Then the HMAC tag shows which client the packet is of. HELLO tells the server of a client; packets of a client that it does not know at their address and port are refused ([`runs.ts`](../src/transport/pipeline/reliable-server/runs.ts)).
-3. Replay window: what has arrived before is refused ([`replay-window.ts`](../src/transport/reliability/replay-window.ts)).
+3. Replay window: DATA and METADATA that have arrived before are refused ([`replay-window.ts`](../src/transport/reliability/replay-window.ts)). What copies of other packets can do: [security.md](security.md#replayed-packets).
 4. Session: each client in contact has one. When a packet brings more than 100, the server ends the most silent one, or, if one IP address has more than half of them, the most silent one there. Each session accepts 200 DATA and METADATA packets/s ([`sessions.ts`](../src/transport/pipeline/reliable-server/sessions.ts)).
 5. Decrypt DATA: the AES-GCM tag authenticates the payload ([`data-handler.ts`](../src/transport/pipeline/reliable-server/data-handler.ts)).
 6. Sequence: gap detection, NAK for missing sequences, cumulative ACK every `ackInterval`.

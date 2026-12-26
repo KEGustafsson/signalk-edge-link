@@ -27,7 +27,7 @@ import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
 import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
-  memberSession,
+  ownerOf,
   onFleetDelta,
   queueJoinSnapshots,
   refreshMemberCount,
@@ -345,7 +345,7 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
     }
   }
   for (const context of [...ctx.fleet.members.keys()]) {
-    memberSession(ctx, context);
+    ownerOf(ctx, context);
   }
   refreshMemberCount(ctx);
   const factors = acceptedSessions(ctx).map((s) => s.fleet!.rateFactor);

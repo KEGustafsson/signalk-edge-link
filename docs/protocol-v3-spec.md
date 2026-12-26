@@ -207,10 +207,10 @@ The server refuses a HELLO without one of these: it is of a version before 5.0.0
 **What the server does with it:**
 
 1. It takes a HELLO only if it has a higher `timestamp` than the last one of the same run. So a copy does nothing (`replayedPackets`).
-2. The client is now at the address and port that the HELLO came from. The server takes its other packets only from there, and sends everything for it there. Other clients can have said HELLO from the same address and port: the epoch that a packet is bound to tells whose it is.
+2. The client is now at the address and port that the HELLO came from. The server takes its other packets only from there, and sends everything for it there. Other clients can have said HELLO from the same address and port: the epoch that a packet is bound to tells whose it is. The server tries at most 8 of them: the last one to say HELLO, and those that started last.
 3. DATA before `oldest` is refused from now on and not asked for: it has arrived, or the client no longer has it. From `oldest` on, the server asks for what is missing, also for the first packet.
 4. It answers at once with an ACK, and the first time also with a META_REQUEST. By an ACK that names this HELLO, the client knows that the server takes its packets from now on. It then sends again what has waited for an ACK for long, or what has gone over the last bonding link. An older ACK does not count: it can be repeated to an address that the client had before, or be a recorded one.
-5. If the client has just started, or was elsewhere before, the server ends the sessions of all others at this address and port, and those of its earlier runs anywhere: they have the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. Should one of them still be there, it goes on in a new session with its next packet. The session of a later run of the client never ends by this: then the HELLO is late, or a recorded one.
+5. If the client has just started, or was elsewhere before, the server ends the sessions of its earlier runs anywhere: they have the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. It also ends those of other clients at this address and port, if their `epoch` is lower. Should one of all these still be there, it goes on in a new session with its next packet. A session with a higher `epoch` does not end by this, because the HELLO can be late, or a recorded one.
 
 A packet that belongs to no client at the address and port that it comes from is refused without an answer (`epochAuthPending`). This happens after a restart of the server, and when a router gives the client another address or port. The client notices the silence and says HELLO.
 
@@ -318,10 +318,10 @@ seconds to protect against malformed or hostile receivers spamming requests.
 
 Control packet. Server → Client. Payload: a 16-byte HMAC-SHA256 tag (see §5).
 
-Sent by the server, with separate limits, on either trigger: **at most once
-per session** when the operator enabled `requestFullStatusOnRestart` and a
-HELLO from a client arrives, and — independent of that option
-— **at most once per 30 s per session** when a value-dedup sentinel cannot be
+Sent by the server, with separate limits, on either trigger: when a HELLO
+arrives and the operator enabled `requestFullStatusOnRestart`, **once per
+session and once more for each HELLO with `resync`**; and — independent of that
+option — **at most once per 30 s per session** when a value-dedup sentinel cannot be
 expanded (see [DATA plaintext](#data-plaintext)): the session has no cached baseline for its
 path, which is the signature of a receiver that lost its dedup cache (server
 restart, session expiry/eviction) while the sender kept deduping, or a packet
@@ -425,6 +425,7 @@ META_REQUEST, FULL_STATUS_REQUEST) consist of the header and the tag.
 tag = HMAC-SHA256(secretKey, header[0..12] ‖ payload ‖ uint64(epoch))[0..15]
 ```
 
+A HELLO has the epoch in its payload, so its tag leaves it out here (§5.1).
 `payload` is what comes before the tag; for DATA and METADATA, that is the
 AES-GCM output. So nobody can change the header (type, flags, sequence, length)
 either. The header CRC16 remains in place for fast corruption detection.
@@ -629,7 +630,7 @@ All DATA payloads are encrypted with AES-256-GCM:
 - **Confidentiality**: AES-256-GCM encryption
 - **Integrity**: GCM authentication tag (16 bytes)
 - **Packet authentication**: HMAC-SHA256 on every packet, bound to one run of one client (§5)
-- **Replay protection**: Each packet counts once (§6)
+- **Replay protection**: DATA, METADATA and HELLO count once (§6)
 - **Header integrity**: CRC16 checksum on packet headers
 - **Outbound-only**: No open inbound ports required on the vessel
 
@@ -812,7 +813,7 @@ The server retransmits on FLEET_NAK any sequence `received` does not report, and
 For an accepted session `s` the server sends a context `C` when all of these hold:
 
 1. `C` is not `s.self`.
-2. Scope `fleet` (default): `C` is the `self` of another accepted session on the same server instance, or `C` is the server's own vessel and `includeServerVessel` is true. Scope `all`: in addition, any other context, including AIS targets, except contexts that `s`'s vessel uplinked itself, as DATA or METADATA, in the last 24 h (its AIS targets, or vessels it relays from a fleet of its own). Sending a client its own uplink back would make the client treat those contexts as fleet data and stop uplinking them (§15.7). Members' vessels are always sent, in both scopes, even if `s` once uplinked a copy of them: their data enters the hub only from their owner. The server's own vessel is sent only when `includeServerVessel` is true, in either scope. While the server cannot yet resolve its own vessel ID and `includeServerVessel` is false, it leaves fleet HELLOs unanswered and scope `all` sends no other context, since any of them could be the server's own vessel; clients ask again every 60 s (§15.1) and join once the ID resolves.
+2. Scope `fleet` (default): `C` is the `self` of another client in the fleet of the same server instance, or `C` is the server's own vessel and `includeServerVessel` is true. Scope `all`: in addition, any other context, including AIS targets, except contexts that `s`'s vessel uplinked itself, as DATA or METADATA, in the last 24 h (its AIS targets, or vessels it relays from a fleet of its own). Sending a client its own uplink back would make the client treat those contexts as fleet data and stop uplinking them (§15.7). Members' vessels are always sent, in both scopes, even if `s` once uplinked a copy of them: their data enters the hub only from their owner. The server's own vessel is sent only when `includeServerVessel` is true, in either scope. While the server cannot yet resolve its own vessel ID and `includeServerVessel` is false, it leaves fleet HELLOs unanswered and scope `all` sends no other context, since any of them could be the server's own vessel; clients ask again every 60 s (§15.1) and join once the ID resolves.
 3. The path does not start with `networking.edgeLink.`.
 4. The path passes the server's `fleetSharing.pathFilter` and the client's requested `pathFilter`.
 
@@ -824,9 +825,9 @@ At most 20000 values wait per session. When a new live value arrives at the limi
 
 ### 15.7 Identity and loop rules
 
-- **One owner per vessel.** If two clients declare the same `self`, the one that started last (with the higher `epoch`) has the vessel, and the session of the other one leaves the fleet (`fleet.identityConflicts`). HELLOs of that other one are then ignored here (`fleet.replayedHellos`), so nobody can take a vessel with a recorded HELLO. Once the owner has no session any more, the next client that declares the vessel has it. A client that has restarted is no conflict, since its earlier session has ended (§3, HELLO). Ownership is a claim by a holder of the key, not a proof of vessel identity.
+- **One owner per vessel.** If two clients declare the same `self`, the one that started last (with the higher `epoch`) has the vessel, and the other one leaves the fleet (`fleet.identityConflicts`). HELLOs of that other one are then ignored here (`fleet.replayedHellos`), so nobody can take a vessel with a recorded HELLO. When nothing has come from the owner for 5 minutes, the next client that declares the vessel has it. The end of its session alone, because the server is full, does not take the vessel from it. A client that has restarted is no conflict, since its earlier session has ended (§3, HELLO). Ownership is a claim by a holder of the key, not a proof of vessel identity.
 - **The server's own vessel is not a member.** A HELLO declaring the server's own vessel context is refused (`fleet.identityRejected`); otherwise a member could make that vessel shareable while `includeServerVessel` is `false`. With `includeServerVessel` `true`, HELLOs are accepted while the server cannot yet resolve its own vessel ID; once it resolves, a member already declaring that vessel leaves the fleet and is counted the same way, so the hub's vessel enters the fleet only from the hub. Refusing a claim affects fleet membership only: the session's uplink is then handled like that of any client without fleet sharing, as before the feature, so origin authority covers members' vessels, not the server's own.
-- **Origin authority on the server.** While fleet sharing is enabled, the server drops uplink DATA deltas and METADATA entries from session `X` whose context is the declared `self` of another accepted session (`fleet.originDrops`). Vessel B's data and metadata enter the hub only from B. A session of an earlier run of `X` itself does not count: a late HELLO can have brought it back.
+- **Origin authority on the server.** While fleet sharing is enabled, the server drops uplink DATA deltas and METADATA entries from client `X` whose context is the declared `self` of another client in the fleet (`fleet.originDrops`). Vessel B's data and metadata enter the hub only from B. An earlier run of `X` itself does not count: a late HELLO can have brought it back.
 - **No echo on the client.** The client records every context it received in FLEET_DATA and drops those contexts from its own uplink (`fleet.loopDrops`), live deltas and the values snapshot replayed after a restart alike. Its periodic metadata snapshot leaves them out as well. Its own `self` is never recorded. This holds with `subscription.json` `context: "*"`.
 - **Own uplink is not learned back.** The client also remembers, in memory, each `(context, $source)` it uplinked in the last 10 minutes. A FLEET_DATA update with that context and `$source` is its own data coming back, for example an AIS target in the join snapshot of a hub that restarted and forgot which member relays it (§15.6). The client drops such updates without recording the context (`fleet.ownUplinkDrops`); updates of the same context from other sources are applied and recorded as before.
 - **The record survives restarts.** The local Signal K tree keeps fleet vessels after a socket recovery or a plugin restart, so the recorded set is carried over to the next pipeline of the same connection and saved to `instances/<id>/fleet-learned.json` in the plugin data directory, at most once a minute and when the connection stops. A context not received for 24 h is forgotten, and the set keeps at most 10000 contexts, dropping the least recently received first. A missing or unreadable file starts an empty set.

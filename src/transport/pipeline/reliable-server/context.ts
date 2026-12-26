@@ -83,6 +83,8 @@ export interface ClientRun extends Place {
   readonly key: string;
   /** The timestamp of its last HELLO. That of the next one is higher. */
   greetedAt: number;
+  /** The performance.now() of its last packet that was no copy. */
+  heardAt: number;
   clientId: string | null;
   /** The name of its connection, made unique, for the source registry. */
   sourceClientInstanceId: string;
@@ -108,8 +110,6 @@ export interface ClientSession {
   hasReceivedData: boolean;
   /** Date.now() of its last packet. */
   lastPacketTime: number;
-  /** The performance.now() of the same. */
-  heardAt: number;
   lossBaseSeq: number | null;
   lossHighestSeq: number | null;
   lossReceivedCount: number;

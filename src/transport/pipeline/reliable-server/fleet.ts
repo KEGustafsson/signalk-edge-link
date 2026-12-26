@@ -37,7 +37,7 @@ import {
   type ResolvedFleetConfig
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
-import { isEarlierStart, type ServerContext, type ClientSession } from "./context";
+import { isEarlierStart, type ClientRun, type ClientSession, type ServerContext } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
 import {
@@ -118,8 +118,8 @@ export interface FleetSessionState {
 /** Server-wide fleet state, present only when `fleetSharing.enabled`. */
 export interface FleetServerState {
   config: ResolvedFleetConfig;
-  /** Declared vessel context → session key of its current owner. */
-  members: Map<string, string>;
+  /** Declared vessel context → epoch of the run that it belongs to, see {@link ownerOf}. */
+  members: Map<string, number>;
   /** Context → member vessels that uplink it → when last seen (fleet-relay). */
   relays: Map<string, Map<string, number>>;
   /** Tree snapshot reused by joins within SNAPSHOT_REUSE_MS of each other,
@@ -188,19 +188,17 @@ export function secretKeyOf(ctx: ServerContext): string {
   return ctx.state.options?.secretKey ?? "";
 }
 
-/** The accepted session owning `context`, or null. Prunes stale entries. */
-export function memberSession(ctx: ServerContext, context: string): ClientSession | null {
-  const key = ctx.fleet?.members.get(context);
-  if (!key) {
-    return null;
+/**
+ * The client that a vessel belongs to, or null. It keeps the vessel as long as it is in contact:
+ * also when its session had to end because the server is full.
+ */
+export function ownerOf(ctx: ServerContext, context: string): ClientRun | null {
+  const run = ctx.runs.get(ctx.fleet?.members.get(context) ?? -1);
+  if (run && performance.now() - run.heardAt <= ctx.SESSION_IDLE_TTL_MS) {
+    return run;
   }
-  const session = ctx.clientSessions.get(key);
-  if (!session || session.fleet?.self !== context) {
-    // Session expired, was evicted, or left the fleet.
-    ctx.fleet!.members.delete(context);
-    return null;
-  }
-  return session;
+  ctx.fleet?.members.delete(context);
+  return null;
 }
 
 export function acceptedSessions(ctx: ServerContext): ClientSession[] {
@@ -239,17 +237,24 @@ export function serverSelf(ctx: ServerContext): string | null {
   return fleet.serverSelf;
 }
 
-/** Take `session` out of the fleet, releasing its vessel claim. */
-export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
+/** End the fleet stream of a session. Its client keeps the vessel. */
+export function endStream(ctx: ServerContext, session: ClientSession): void {
   if (!session.fleet) {
     return;
-  }
-  if (ctx.fleet?.members.get(session.fleet.self) === session.key) {
-    ctx.fleet.members.delete(session.fleet.self);
   }
   session.fleet.retransmitQueue.clear();
   session.fleet = null;
   refreshMemberCount(ctx);
+}
+
+/** Take a client out of the fleet: its stream ends, and its vessel is free. */
+export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
+  endStream(ctx, session);
+  for (const [context, epoch] of ctx.fleet?.members ?? []) {
+    if (epoch === session.run.epoch) {
+      ctx.fleet!.members.delete(context);
+    }
+  }
 }
 
 /**
@@ -259,13 +264,17 @@ export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
  * next HELLO is answered with a refusal.
  */
 function dropServerSelfClaim(ctx: ServerContext, self: string): void {
-  const claimant = memberSession(ctx, self);
+  const claimant = ownerOf(ctx, self);
   if (!claimant) {
     return;
   }
   ensureFleetMetrics(ctx.metrics).identityRejected++;
   ctx.app.debug(`[fleet] ${claimant.key} declared the server's own vessel; removed from the fleet`);
-  leaveFleet(ctx, claimant);
+  ctx.fleet!.members.delete(self);
+  const session = ctx.clientSessions.get(claimant.key);
+  if (session) {
+    endStream(ctx, session);
+  }
 }
 
 /** §15.6 rules 1-2: may `context` be sent to `session`? */
@@ -286,7 +295,7 @@ function contextInScope(ctx: ServerContext, session: ClientSession, context: str
   // A member's own vessel always goes out: its data enters the hub only from
   // its owner (origin authority), so a copy this session once uplinked (an
   // AIS target, say) is not its own data.
-  if (memberSession(ctx, context)) {
+  if (ownerOf(ctx, context)) {
     return true;
   }
   // Scope `all` adds every other context, except those this session's vessel
@@ -523,9 +532,9 @@ export function fleetOriginRejected(
   if (!ctx.fleet || typeof delta.context !== "string") {
     return false;
   }
-  const owner = memberSession(ctx, delta.context);
+  const owner = ownerOf(ctx, delta.context);
   // A late or recorded HELLO can have made an earlier start of this client the owner.
-  if (!owner || owner === session || isEarlierStart(owner.run, session.run)) {
+  if (!owner || owner === session.run || isEarlierStart(owner, session.run)) {
     return false;
   }
   ensureFleetMetrics(ctx.metrics).originDrops++;

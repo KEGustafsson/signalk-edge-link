@@ -38,7 +38,7 @@ _Runtime defects are tracked as issues and fixed in the commit that finds them; 
 **Replay protection is kept in memory:**
 
 - Risk: After a server restart, packets captured together with a HELLO of a client are accepted once more. A HELLO that never reached the server can divert a client's answers to another address until then.
-- Current mitigation: Every packet is bound to one run of one client, and what has arrived is refused, also after the session has ended and after a restart of the client (`reliable-server/runs.ts`, `reliability/replay-window.ts`).
+- Current mitigation: Every packet is bound to one run of one client. DATA, METADATA and HELLO that have arrived are refused as long as the server remembers the run (`MAX_CLIENT_RUNS`), also after the session has ended and after a restart of the client (`reliable-server/runs.ts`, `reliability/replay-window.ts`).
 - Residual: `docs/security.md` (Replayed packets) lists what remains possible. Closing it needs state that survives a restart, or a challenge from the server.
 
 **Management API can remain open by default for backward compatibility:**

@@ -56,9 +56,9 @@ All notable changes to signalk-edge-link are documented here.
 - When a server restarted, or a router gave a client another address or port, an
   Advanced (v3) connection lost data for 30 seconds or more, and the server could
   take 5 minutes to learn who the client was. The client now introduces itself again
-  when nothing has answered for 5 seconds, and sends again what the server has not
-  got. After a longer outage, that is at least what it has sent in the last 10
-  seconds (`retransmitMinAge`).
+  when its data has not been acknowledged for 5 seconds. Then it sends again what is
+  still in its queue: with the default settings, at least what it has sent in the last
+  10 seconds (`docs/configuration-reference.md`, Reliability).
 - After an outage of a few seconds, or of more than 5 minutes, a value that had
   changed only once could stay old at an Advanced (v3) server.
 - With more than five boats behind one router, an Advanced (v3) server closed their
@@ -82,7 +82,7 @@ All notable changes to signalk-edge-link are documented here.
   client, could make the server refuse all data of that client until the client was
   restarted. The same could happen without an attacker, when a network gave a
   client an address that another one had used before. Every packet is now bound to
-  one run of one client, and counts once. What recorded packets can still do is in
+  one run of one client, and data counts once. What recorded packets can still do is in
   `docs/security.md`. Servers from 3.0.0 to 4.5.0 are affected.
 
 ## [4.5.0] - 2026-12-09

@@ -12,7 +12,7 @@
 import { PacketBuilder } from "../../../codec/packet-codec";
 import { DATA_REPLAY_WINDOW_SIZE, MAX_CLIENT_RUNS } from "../../../foundation/constants";
 import { ReplayWindow } from "../../reliability/replay-window";
-import { leaveFleet } from "./fleet";
+import { endStream } from "./fleet";
 import { removeSession } from "./sessions";
 import {
   isEarlierStart,
@@ -27,12 +27,16 @@ import {
 /** Each one costs a check for every packet that comes from there, so there is a limit. */
 const MAX_RUNS_AT_A_PLACE = 8;
 
-/** The runs whose last HELLO came from a place, the last one first. */
-export const runsAt = ({ runs }: ServerContext, place: Place): ClientRun[] =>
-  [...runs.values()]
-    .filter((run) => isSamePlace(run, place))
-    .slice(-MAX_RUNS_AT_A_PLACE)
-    .reverse();
+/**
+ * The runs whose last HELLO came from a place. If there are too many: the last one to say HELLO,
+ * and those that started last. So late or recorded HELLOs of earlier starts do not count.
+ */
+export function runsAt({ runs }: ServerContext, place: Place): ClientRun[] {
+  const [last, ...others] = [...runs.values()].filter((run) => isSamePlace(run, place)).reverse();
+  if (!last) return [];
+  others.sort((a, b) => b.epoch - a.epoch);
+  return [last, ...others.slice(0, MAX_RUNS_AT_A_PLACE - 1)];
+}
 
 /** Make room for another run: forget the one without a session that said HELLO first. */
 function forgetOne({ runs, clientSessions }: ServerContext): void {
@@ -53,6 +57,7 @@ function addRun(ctx: ServerContext, epoch: number, { address, port }: Place): Cl
     address,
     port,
     greetedAt: 0,
+    heardAt: performance.now(),
     clientId: null,
     sourceClientInstanceId: key,
     sender: { name: null, vessel: null },
@@ -75,6 +80,8 @@ export interface Hello {
   timestamp: number;
   /** The sequence of the oldest DATA that the client still has, or else of the next one. */
   oldest: number;
+  /** True after a switch of bonding links. */
+  resync?: unknown;
 }
 
 /** Whether a HELLO says all that. Those of versions before 5.0.0 do not. */
@@ -117,15 +124,15 @@ export function runOfHello(
  * A client has started, or has come to another address. So its last start has ended, and whoever
  * had the address before is gone: their sessions end now, and not only when they expire.
  *
- * If one of them is still there, because somebody has sent a recorded HELLO from its address,
- * it goes on in a new session with its next packet.
+ * But not that of a client that started later: then this HELLO is late, or a recorded one. If one
+ * of the others is still there, it goes on in a new session with its next packet.
  */
 export function endPredecessors(ctx: ServerContext, run: ClientRun): void {
   for (const { key, run: other } of [...ctx.clientSessions.values()]) {
-    // Unless this HELLO is late, or a recorded one, and the client has started again since.
-    if (other === run || isEarlierStart(run, other)) continue;
-    if (isSamePlace(other, run) || isEarlierStart(other, run)) {
+    if (isEarlierStart(other, run)) {
       removeSession(ctx, key);
+    } else if (other.epoch < run.epoch && isSamePlace(other, run)) {
+      removeSession(ctx, key, { keepsVessel: true });
     }
   }
 }
@@ -135,5 +142,5 @@ export function startAnewThere(ctx: ServerContext, session: ClientSession): void
   // The metadata that it has sent on the way was refused.
   session.metaRequested = false;
   // Its fleet stream has to be confirmed at the new address.
-  leaveFleet(ctx, session);
+  endStream(ctx, session);
 }

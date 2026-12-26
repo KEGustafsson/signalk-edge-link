@@ -41,7 +41,7 @@ function merge(a: ListedSender, b: ListedSender): ListedSender {
 /** Keep a vessel as it was last, so the operator can still see it once the session is gone. */
 export function rememberDeparted(
   { departedVessels }: ServerContext,
-  { run: { sender }, heardAt, readings }: ClientSession
+  { run: { sender, heardAt }, readings }: ClientSession
 ): void {
   const context = sender.vessel?.context;
   if (!context) return;
@@ -62,11 +62,11 @@ export function listSenders(ctx: ServerContext): ListedSender[] {
     const other = listed.get(id);
     listed.set(id, other ? merge(other, entry) : entry);
   };
-  for (const { key, run, heardAt, readings } of ctx.clientSessions.values()) {
+  for (const { key, run, readings } of ctx.clientSessions.values()) {
     const { sender } = run;
     add(sender.vessel?.context ?? key, {
       name: displayName(sender),
-      heardAt,
+      heardAt: run.heardAt,
       ...readings
     });
   }
