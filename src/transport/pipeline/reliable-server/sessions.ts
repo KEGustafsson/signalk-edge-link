@@ -10,7 +10,7 @@
 
 import { SequenceTracker } from "../../reliability/sequence";
 import type { ServerContext, ClientRun, ClientSession, Place } from "./context";
-import { endStream, leaveFleet } from "./fleet";
+import { endStream } from "./fleet";
 import { rememberDeparted } from "./senders";
 import { releaseSlot } from "./telemetry";
 import { serialAhead } from "../../../foundation/serial";
@@ -40,7 +40,7 @@ export function evictIfTooMany(ctx: ServerContext): void {
   const { key } = (crowd.length > 0 ? crowd : all).reduce((a, b) =>
     b.run.heardAt < a.run.heardAt ? b : a
   );
-  removeSession(ctx, key, { keepsVessel: true });
+  removeSession(ctx, key);
   app.error(`[v2-server] Session evicted (at capacity ${MAX_CLIENT_SESSIONS}): ${key}`);
 }
 
@@ -117,13 +117,12 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
   return session;
 }
 
-/** Remove a session. The client gives up its vessel, unless only its session has to go. */
-export function removeSession(ctx: ServerContext, key: string, { keepsVessel = false } = {}): void {
+/** Remove a session. Its client keeps the vessel, as long as fleet.ts, ownerOf() says. */
+export function removeSession(ctx: ServerContext, key: string): void {
   const session = ctx.clientSessions.get(key);
   if (!session) return;
   session.sequenceTracker.reset();
-  if (keepsVessel) endStream(ctx, session);
-  else leaveFleet(ctx, session);
+  endStream(ctx, session);
   releaseSlot(ctx, session);
   ctx.clientSessions.delete(key);
   rememberDeparted(ctx, session);

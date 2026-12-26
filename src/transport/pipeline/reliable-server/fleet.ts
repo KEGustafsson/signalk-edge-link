@@ -247,14 +247,17 @@ export function endStream(ctx: ServerContext, session: ClientSession): void {
   refreshMemberCount(ctx);
 }
 
+/** The vessel of a client belongs to nobody any more. */
+export function freeVessel(ctx: ServerContext, { epoch }: ClientRun): void {
+  for (const [context, owner] of ctx.fleet?.members ?? []) {
+    if (owner === epoch) ctx.fleet!.members.delete(context);
+  }
+}
+
 /** Take a client out of the fleet: its stream ends, and its vessel is free. */
 export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
   endStream(ctx, session);
-  for (const [context, epoch] of ctx.fleet?.members ?? []) {
-    if (epoch === session.run.epoch) {
-      ctx.fleet!.members.delete(context);
-    }
-  }
+  freeVessel(ctx, session.run);
 }
 
 /**

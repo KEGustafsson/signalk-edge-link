@@ -22,6 +22,7 @@ const {
   FLEET_CAPABILITY,
   FLEET_KEEPALIVE_MS,
   FLEET_MAX_RETRANSMITS,
+  MAX_CLIENT_RUNS,
   MAX_CLIENT_SESSIONS
 } = require("../../src/foundation/constants");
 const { PacketParser, PacketType } = require("../../src/codec/packet-codec");
@@ -349,13 +350,26 @@ describe("fleet HELLO hardening", () => {
     await receive(about(client, "3"));
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
 
-    removeSession(ctx, session.key, { keepsVessel: true });
+    removeSession(ctx, session.key);
     const time = performance.now();
     end({ ctx, later: (ms) => jest.spyOn(performance, "now").mockReturnValue(time + ms) });
     await fleetTick(ctx);
     expect(ctx.fleet.members.size).toBe(0);
     await receive(about(other, "4"), THERE);
     expect(app.handleMessage).toHaveBeenCalledTimes(2);
+  });
+
+  test("a client that the server had to forget has no vessel until it declares one again", async () => {
+    const { ctx, receive, client } = await makeServer({});
+    for (let i = 0; i < MAX_CLIENT_RUNS; i++) {
+      await receive(startClient(2000 + i).hello(), { address: `10.1.0.${i}`, port: 1 });
+    }
+    expect(ctx.runs.has(EPOCH)).toBe(false);
+    const { fleet, ...rest } = asks();
+    await receive(client.hello(rest));
+    expect(ctx.fleet.members.size).toBe(0);
+    await receive(client.hello({ ...rest, fleet }));
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
   });
 
   test("a claim on the server's own vessel ends when the server learns that it is its own", async () => {
@@ -428,6 +442,30 @@ describe("the data of a vessel in the fleet", () => {
     expect(ctx.clientSessions.size).toBe(1);
     expect(metrics.fleet.originDrops ?? 0).toBe(0);
   });
+
+  test.each([
+    ["is in contact", async () => {}],
+    // The server knows it, and has no session for it.
+    ["is not, as another client has its address", (receive) => receive(startClient(3000).hello())]
+  ])(
+    "does not go to the fleet once its client restarts without it: the last start %s",
+    async (_, before) => {
+      const { ctx, receive } = await makeServer({});
+      const other = startClient(2000, { name: "other", vessel: ["vessels.other", "Borealis"] });
+      await receive(other.hello(asks("vessels.other")), THERE);
+      const member = [...ctx.clientSessions.values()].at(-1);
+      await before(receive);
+      const isShared = () => {
+        member.fleet.pending.clear();
+        const values = [{ path: "navigation.speedOverGround", value: 1 }];
+        onFleetDelta(ctx, { context: "vessels.me", updates: [{ $source: "gps", values }] });
+        return member.fleet.pending.size > 0;
+      };
+      expect(isShared()).toBe(true);
+      await receive(startClient(EPOCH + 1, { vessel }).hello(), { address: "10.0.0.7", port: 1 });
+      expect(isShared()).toBe(false);
+    }
+  );
 });
 
 describe("an earlier start of a client", () => {

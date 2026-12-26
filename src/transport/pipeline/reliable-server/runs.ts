@@ -12,7 +12,7 @@
 import { PacketBuilder } from "../../../codec/packet-codec";
 import { DATA_REPLAY_WINDOW_SIZE, MAX_CLIENT_RUNS } from "../../../foundation/constants";
 import { ReplayWindow } from "../../reliability/replay-window";
-import { endStream } from "./fleet";
+import { endStream, freeVessel } from "./fleet";
 import { removeSession } from "./sessions";
 import {
   isEarlierStart,
@@ -39,11 +39,14 @@ export function runsAt({ runs }: ServerContext, place: Place): ClientRun[] {
 }
 
 /** Make room for another run: forget the one without a session that was silent for longest. */
-function forgetOne({ runs, clientSessions }: ServerContext): void {
+function forgetOne(ctx: ServerContext): void {
+  const { runs, clientSessions } = ctx;
   const [forgotten] = [...runs.values()]
     .filter(({ key }) => !clientSessions.has(key))
     .sort((a, b) => a.heardAt - b.heardAt);
-  if (forgotten) runs.delete(forgotten.epoch);
+  if (!forgotten) return;
+  runs.delete(forgotten.epoch);
+  freeVessel(ctx, forgotten);
 }
 
 function addRun(ctx: ServerContext, epoch: number, { address, port }: Place): ClientRun {
@@ -124,17 +127,19 @@ export function runOfHello(
 
 /**
  * A client has started, or has come to another address. So its last start has ended, and whoever
- * had the address before is gone: their sessions end now, and not only when they expire.
+ * had the address before is gone: their sessions end now, and not only when they expire. The last
+ * start also gives up the vessel, as this one can have fleet sharing switched off.
  *
  * But not that of a client that started later, because this HELLO can be late, or a recorded one.
  * If one of the others is still there, its next DATA or HELLO starts a new session.
  */
 export function endPredecessors(ctx: ServerContext, run: ClientRun): void {
-  for (const { key, run: other } of [...ctx.clientSessions.values()]) {
+  for (const other of ctx.runs.values()) {
     if (isEarlierStart(other, run)) {
-      removeSession(ctx, key);
+      removeSession(ctx, other.key);
+      freeVessel(ctx, other);
     } else if (other.epoch < run.epoch && isSamePlace(other, run)) {
-      removeSession(ctx, key, { keepsVessel: true });
+      removeSession(ctx, other.key);
     }
   }
 }
