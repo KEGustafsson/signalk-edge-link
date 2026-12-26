@@ -111,12 +111,14 @@ test("heartbeats keep an idle sender's session", async () => {
   expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
 });
 
-test("they show it again when its session has ended", async () => {
+test("they do not bring it back when its session has ended: they can be recorded ones", async () => {
   const boat = client(1);
   await boat.hello("alpha");
   wait(6 * MINUTE);
-  expect(peers()).toEqual([]);
   await boat.heartbeat();
+  expect(peers()).toEqual([]);
+  // An idle client says this at least every 5 minutes.
+  await boat.hello("alpha");
   expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
 });
 

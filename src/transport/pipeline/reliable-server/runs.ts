@@ -38,9 +38,11 @@ export function runsAt({ runs }: ServerContext, place: Place): ClientRun[] {
   return [last, ...others.slice(0, MAX_RUNS_AT_A_PLACE - 1)];
 }
 
-/** Make room for another run: forget the one without a session that said HELLO first. */
+/** Make room for another run: forget the one without a session that was silent for longest. */
 function forgetOne({ runs, clientSessions }: ServerContext): void {
-  const forgotten = [...runs.values()].find(({ key }) => !clientSessions.has(key));
+  const [forgotten] = [...runs.values()]
+    .filter(({ key }) => !clientSessions.has(key))
+    .sort((a, b) => a.heardAt - b.heardAt);
   if (forgotten) runs.delete(forgotten.epoch);
 }
 
@@ -124,8 +126,8 @@ export function runOfHello(
  * A client has started, or has come to another address. So its last start has ended, and whoever
  * had the address before is gone: their sessions end now, and not only when they expire.
  *
- * But not that of a client that started later: then this HELLO is late, or a recorded one. If one
- * of the others is still there, it goes on in a new session with its next packet.
+ * But not that of a client that started later, because this HELLO can be late, or a recorded one.
+ * If one of the others is still there, its next DATA, METADATA or HELLO starts a new session.
  */
 export function endPredecessors(ctx: ServerContext, run: ClientRun): void {
   for (const { key, run: other } of [...ctx.clientSessions.values()]) {
@@ -139,8 +141,9 @@ export function endPredecessors(ctx: ServerContext, run: ClientRun): void {
 
 /** The client of a session is somewhere else now, where nothing has been sent to yet. */
 export function startAnewThere(ctx: ServerContext, session: ClientSession): void {
-  // The metadata that it has sent on the way was refused.
+  // What it has sent on the way was refused, and what was asked for can have got lost there.
   session.metaRequested = false;
+  session.statusRequested = false;
   // Its fleet stream has to be confirmed at the new address.
   endStream(ctx, session);
 }

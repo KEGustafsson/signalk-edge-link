@@ -168,11 +168,13 @@ describe("H3 anti-replay", () => {
   });
 
   test("the server remembers clients for longer than their sessions, but not without end", async () => {
+    let time = performance.now();
+    jest.spyOn(performance, "now").mockImplementation(() => (time += 1));
     const { receive, ctx, endSessions } = startServer();
     const [first, second, present] = [1, 2, 3].map((epoch) => startClient(epoch));
     await receive(first.hello(), ELSEWHERE);
     await receive(second.hello(), ELSEWHERE);
-    await receive(first.hello(), ELSEWHERE);
+    await receive(first.data("still there"), ELSEWHERE);
     endSessions();
     await receive(present.hello());
     for (let epoch = 4; epoch <= MAX_CLIENT_RUNS + 1; epoch++) {
@@ -181,7 +183,7 @@ describe("H3 anti-replay", () => {
       removeSession(ctx, `${at.address}:${at.port}`);
     }
     expect(ctx.runs.size).toBe(MAX_CLIENT_RUNS);
-    // The one has made room that has not said HELLO for longest.
+    // The one has made room that was silent for longest, not the one that said HELLO first.
     expect([1, 2, 3, 4].map((epoch) => ctx.runs.has(epoch))).toEqual([true, false, true, true]);
     // Never one that is there.
     await receive(startClient(1000).hello(), ELSEWHERE);

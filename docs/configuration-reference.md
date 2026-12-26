@@ -166,9 +166,9 @@ Under `alertThresholds`, one object per metric with `warning` and `critical`. `w
 
 ## Server-Specific Fields
 
-| Field                        | Type    | Default | Range | Notes                                                                                                                                                                                                                                          |
-| ---------------------------- | ------- | ------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requestFullStatusOnRestart` | boolean | `false` | —     | v3. On first contact, for example after a server restart, and after a switch of bonding links, the server sends the client a FULL_STATUS_REQUEST, and the client replays its current Signal K state. The client replays at most once per 10 s. |
+| Field                        | Type    | Default | Range | Notes                                                                                                                                                                                                                                                         |
+| ---------------------------- | ------- | ------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requestFullStatusOnRestart` | boolean | `false` | —     | v3. On first contact, for example after a server restart, and after a change of the client's address or bonding link, the server sends it a FULL_STATUS_REQUEST, and the client replays its current Signal K state. The client replays at most once per 10 s. |
 
 Server connections reject `congestionControl`, `bonding`, `alertThresholds` and `skipOwnData`, and drop the client-only fields above when the config is loaded.
 

@@ -225,6 +225,13 @@ function senderOf(
   });
 }
 
+/** Nothing tells a copy of one of these from a new one. So they only keep a session that exists. */
+const CAN_BE_COPIES: readonly number[] = [
+  PacketType.HEARTBEAT,
+  PacketType.FLEET_ACK,
+  PacketType.FLEET_NAK
+];
+
 /** Route a packet to its type's handler. */
 async function dispatchByType(
   ctx: ServerContext,
@@ -233,6 +240,10 @@ async function dispatchByType(
   secretKey: string,
   run: ClientRun
 ): Promise<void> {
+  if (CAN_BE_COPIES.includes(parsed.type) && !ctx.clientSessions.has(run.key)) {
+    ctx.app.debug(`v2 ${parsed.typeName} ignored: ${run.key} has no session`);
+    return;
+  }
   switch (parsed.type) {
     case PacketType.HEARTBEAT:
       ctx.app.debug("v2 heartbeat received");

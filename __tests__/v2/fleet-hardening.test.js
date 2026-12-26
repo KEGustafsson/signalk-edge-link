@@ -255,10 +255,35 @@ describe("fleet HELLO hardening", () => {
       await receive(startClient(EPOCH + 1, { name: "other" }).hello());
       expect(ctx.clientSessions.has(session.key)).toBe(false);
       expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
-      await receive(client.heartbeat());
+      await receive(client.data("1"));
       expect(ctx.clientSessions.has(session.key)).toBe(true);
     }
   );
+
+  test("recorded packets do not keep the vessel of a client whose address another one has", async () => {
+    const { ctx, receive, client, session } = await makeServer({});
+    const { stream } = session.fleet;
+    const recorded = [
+      client.heartbeat(),
+      client.builder.buildFleetAckPacket(stream, NOTHING_YET),
+      client.builder.buildFleetNakPacket(stream, [0])
+    ];
+    await receive(startClient(EPOCH + 1, { name: "other" }).hello());
+    const time = performance.now();
+    const clock = jest.spyOn(performance, "now");
+    for (const [ms, vessels] of [
+      [4 * 60_000, 1],
+      [5 * 60_000 + 1, 0]
+    ]) {
+      clock.mockReturnValue(time + ms);
+      for (const packet of recorded) {
+        await receive(packet);
+      }
+      await fleetTick(ctx);
+      expect(ctx.clientSessions.has(session.key)).toBe(false);
+      expect(ctx.fleet.members.size).toBe(vessels);
+    }
+  });
 
   test.each([
     ["nothing has come from it for 5 minutes", ({ later }) => later(5 * 60_000 + 1)],

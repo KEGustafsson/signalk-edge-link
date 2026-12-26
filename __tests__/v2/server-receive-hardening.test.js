@@ -329,15 +329,17 @@ describe("sessions", () => {
     expect(asked()).toEqual(["10.0.0.5:7000", "10.0.0.5:6000"]);
   });
 
-  test("the server asks for the full state once, and again after a switch of bonding links", async () => {
+  test("the server asks for the full state once, and again after a change of address or bonding link", async () => {
     const { client, receive, answers } = await connect({ requestFullStatusOnRestart: true });
-    for (const [info, requests] of [
-      [{}, 0],
-      [{ resync: true }, 1],
-      [{}, 1]
+    for (const [info, port, requests] of [
+      [{}, HERE.port, 0],
+      [{ resync: true }, HERE.port, 1],
+      [{}, HERE.port, 1],
+      [{}, 7000, 2],
+      [{}, 7000, 2]
     ]) {
       jest.advanceTimersByTime(1);
-      await receive(client.hello(info));
+      await receive(client.hello(info), { ...HERE, port });
       expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(requests);
     }
   });
@@ -392,9 +394,14 @@ describe("sessions", () => {
     await receive(startClient(1000).hello(), { ...HERE, port: 1000 });
     const epochs = [...ctx.clientSessions.values()].map(({ run }) => run.epoch);
     expect(epochs).toEqual([1, ...range(3, MAX_CLIENT_SESSIONS - 2), 1000]);
-    // That one only has to go on.
-    await receive(clients[1].heartbeat(), { ...HERE, port: 2 });
-    expect(ctx.clientSessions.has(`${HERE.address}:2`)).toBe(true);
+    // That one only has to go on. A heartbeat can be a recorded one, so it does not count.
+    for (const [packet, counts] of [
+      [clients[1].heartbeat(), false],
+      [clients[1].data(1), true]
+    ]) {
+      await receive(packet, { ...HERE, port: 2 });
+      expect(ctx.clientSessions.has(`${HERE.address}:2`)).toBe(counts);
+    }
   });
 
   test("clients at one address cannot take more than half of the places from others", async () => {
