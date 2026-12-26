@@ -88,7 +88,7 @@ This remains possible:
 - **At another server connection with the same key.** It does not know what has arrived at the first one, so a recorded HELLO and the packets recorded after it count there once. Give each server connection its own key. Only the two of a [bonded](bonding.md) client need the same one.
 - **A HELLO that has not arrived,** because it got lost or was held back, can be sent from another address. Then the server looks for the client there, until the client's next HELLO: after about 5 seconds if it sends data, else within about 5 minutes. Then the client sends again what was not acknowledged and is still in its queue. Sent from the address of another client that started earlier, such a HELLO interrupts that one's fleet data for up to a minute, and eight of them keep its packets out until its next HELLO.
 - **Somebody who is always faster than the client** with a copy of each packet gets the server's answers instead of the client, for as long as they go on. The data still counts, but what gets lost is not sent again. The client reports that nothing answers, and gets no fleet data.
-- **Nothing tells a recorded HEARTBEAT, FLEET_ACK or FLEET_NAK** from a new one. Sent from the client's address, it shows the client as connected.
+- **Nothing tells a recorded HEARTBEAT, FLEET_ACK or FLEET_NAK** from a new one. Sent from the client's address, it shows the client as connected, and the vessel stays with that client.
 
 ### Fleet sharing (`fleetSharing`)
 
