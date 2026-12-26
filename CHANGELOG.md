@@ -86,7 +86,7 @@ All notable changes to signalk-edge-link are documented here.
   `pathThrottle`, raised and cleared no link alarms, and did not answer when a server
   asked for all values or metadata. The other boats also refused the data of a boat
   whose clock was set back. Now they take it again after about a minute. A value that
-  changes rarely can stay old there until it changes again.
+  changes rarely can stay old there for longer.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

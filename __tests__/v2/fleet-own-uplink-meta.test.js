@@ -98,6 +98,19 @@ describe("a value older than the last one", () => {
     expect(applied(values)).toEqual(["12:00:00", "11:00:58", "11:01:02"]);
   });
 
+  test("is applied a minute after the clock was set back for the second time", () => {
+    const values = [
+      [1, "12:00:00"],
+      [10, "11:00:00"],
+      [50, "11:00:40"],
+      [60, "11:00:10"],
+      [100, "11:00:50"],
+      [119, "11:01:09"],
+      [120, "11:01:10"]
+    ];
+    expect(applied(values)).toEqual(["12:00:00", "11:01:10"]);
+  });
+
   test("is applied then with the next change after a minute if the value changes rarely", () => {
     const values = [
       [1, "12:00:00"],
@@ -111,23 +124,23 @@ describe("a value older than the last one", () => {
     expect(applied(values)).toEqual(["12:00:00", "11:10:00"]);
   });
 
-  test("goes on like the real time if it differs from that by up to 30 seconds", () => {
-    const late = [
-      [1, "12:00:00"],
-      [100, "11:00:00"],
-      [191, "11:01:00"],
-      [221, "11:01:31"]
-    ];
-    expect(applied(late)).toEqual(["12:00:00", "11:01:31"]);
-    const early = [
-      [1, "12:00:00"],
-      [100, "11:00:00"],
-      [170, "11:01:41"],
-      [229, "11:02:40"],
-      [230, "11:02:41"]
-    ];
-    expect(applied(early)).toEqual(["12:00:00", "11:02:41"]);
-  });
+  test.each([
+    // [when the second one arrives in s, its time of day, whether it is applied]
+    [190, "11:01:00", true],
+    [191, "11:01:00", false],
+    [170, "11:01:40", true],
+    [170, "11:01:41", false]
+  ])(
+    "goes on like the real time if it differs by up to 30 s: at %i s, %s",
+    (at, time, isApplied) => {
+      const values = [
+        [1, "12:00:00"],
+        [100, "11:00:00"],
+        [at, time]
+      ];
+      expect(applied(values)).toEqual(["12:00:00", ...(isApplied ? [time] : [])]);
+    }
+  );
 });
 
 describe("own uplink with first-sight metadata", () => {

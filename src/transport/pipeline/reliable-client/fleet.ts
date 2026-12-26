@@ -54,8 +54,9 @@ const RECENT_NONCES = 4;
 /** The time of the newest value that was applied. */
 export interface AppliedTime {
   at: number;
-  /** The time of an older one that came after it, and the performance.now() of that. */
-  older?: { at: number; since: number };
+  /** The time of an older one that came after it, the performance.now() of that, and the time of
+   *  the last older one. */
+  older?: { at: number; since: number; last: number };
 }
 
 /** Client fleet runtime; null on the context when fleet sharing is off. */
