@@ -305,11 +305,14 @@ describe("fleet test vectors (protocol-v3-spec §15.11)", () => {
   };
 
   test("builders produce the specified bytes", () => {
-    const builder = new PacketBuilder({ secretKey: VECTOR_KEY, connectionEpoch: EPOCH });
-    expect(builder.buildFleetAckPacket(0x01020304, 16).toString("hex")).toBe(VECTORS.FLEET_ACK);
-    expect(builder.buildFleetNakPacket(0x01020304, [5, 7]).toString("hex")).toBe(VECTORS.FLEET_NAK);
+    // Each one is the first of its kind.
+    const builder = () => new PacketBuilder({ secretKey: VECTOR_KEY, connectionEpoch: EPOCH });
+    expect(builder().buildFleetAckPacket(0x01020304, 16).toString("hex")).toBe(VECTORS.FLEET_ACK);
+    expect(builder().buildFleetNakPacket(0x01020304, [5, 7]).toString("hex")).toBe(
+      VECTORS.FLEET_NAK
+    );
     expect(
-      builder
+      builder()
         .buildHelloAckPacket({
           v: 1,
           accepted: ["fleet-v1"],
@@ -319,7 +322,7 @@ describe("fleet test vectors (protocol-v3-spec §15.11)", () => {
         .toString("hex")
     ).toBe(VECTORS.HELLO_ACK);
     expect(
-      builder.buildFleetDataPacket(0x01020304, 7, Buffer.alloc(16, 0xaa)).toString("hex")
+      builder().buildFleetDataPacket(0x01020304, 7, Buffer.alloc(16, 0xaa)).toString("hex")
     ).toBe(VECTORS.FLEET_DATA);
   });
 

@@ -44,7 +44,8 @@ function client(epoch, at = alpha) {
         ...(vessel && { vessel: encodeSenderIdentity(vessel.context, vessel.name, SECRET_KEY) })
       }),
     hello: (...sender) => own.receive(own.helloPacket(...sender)),
-    heartbeat: () => own.receive(builder.buildHeartbeatPacket()),
+    heartbeatPacket: () => builder.buildHeartbeatPacket(),
+    heartbeat: () => own.receive(own.heartbeatPacket()),
     dataPacket: (payload = brotliCompressSync(Buffer.from("[]"))) =>
       builder.buildDataPacket(encryptBinary(payload, SECRET_KEY), {
         compressed: true,
@@ -111,14 +112,15 @@ test("heartbeats keep an idle sender's session", async () => {
   expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
 });
 
-test("they do not bring it back when its session has ended: they can be recorded ones", async () => {
+test("they show it again when its session has ended, but a recorded one does not", async () => {
   const boat = client(1);
   await boat.hello("alpha");
+  const recorded = boat.heartbeatPacket();
+  await boat.receive(recorded);
   wait(6 * MINUTE);
-  await boat.heartbeat();
+  await boat.receive(recorded);
   expect(peers()).toEqual([]);
-  // An idle client says this at least every 5 minutes.
-  await boat.hello("alpha");
+  await boat.heartbeat();
   expect(peers()).toEqual([{ name: "alpha", lastSeenMs: 0 }]);
 });
 

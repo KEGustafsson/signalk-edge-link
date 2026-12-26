@@ -394,14 +394,9 @@ describe("sessions", () => {
     await receive(startClient(1000).hello(), { ...HERE, port: 1000 });
     const epochs = [...ctx.clientSessions.values()].map(({ run }) => run.epoch);
     expect(epochs).toEqual([1, ...range(3, MAX_CLIENT_SESSIONS - 2), 1000]);
-    // That one only has to go on. A heartbeat can be a recorded one, so it does not count.
-    for (const [packet, counts] of [
-      [clients[1].heartbeat(), false],
-      [clients[1].data(1), true]
-    ]) {
-      await receive(packet, { ...HERE, port: 2 });
-      expect(ctx.clientSessions.has(`${HERE.address}:2`)).toBe(counts);
-    }
+    // That one only has to go on.
+    await receive(clients[1].heartbeat(), { ...HERE, port: 2 });
+    expect(ctx.clientSessions.has(`${HERE.address}:2`)).toBe(true);
   });
 
   test("clients at one address cannot take more than half of the places from others", async () => {

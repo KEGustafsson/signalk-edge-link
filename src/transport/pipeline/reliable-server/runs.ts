@@ -64,7 +64,7 @@ function addRun(ctx: ServerContext, epoch: number, { address, port }: Place): Cl
     sourceClientInstanceId: key,
     sender: { name: null, vessel: null },
     data: new ReplayWindow(DATA_REPLAY_WINDOW_SIZE),
-    metadata: new ReplayWindow(),
+    others: new ReplayWindow(),
     metaOrder: { newest: null, chunks: new Map() },
     sourceOrder: { newest: null, chunks: new Map() },
     packetBuilder: new PacketBuilder({
@@ -127,7 +127,7 @@ export function runOfHello(
  * had the address before is gone: their sessions end now, and not only when they expire.
  *
  * But not that of a client that started later, because this HELLO can be late, or a recorded one.
- * If one of the others is still there, its next DATA, METADATA or HELLO starts a new session.
+ * If one of the others is still there, it goes on in a new session with its next packet.
  */
 export function endPredecessors(ctx: ServerContext, run: ClientRun): void {
   for (const { key, run: other } of [...ctx.clientSessions.values()]) {

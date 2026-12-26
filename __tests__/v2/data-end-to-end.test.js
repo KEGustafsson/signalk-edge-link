@@ -282,9 +282,9 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
 
         // Five NAK rounds backed off from nakTimeout 10 ms (10, 20, 40, 80,
         // 160 ms apart), then the gap is abandoned. The client is in contact.
-        const heartbeat = client.getPacketBuilder().buildHeartbeatPacket();
         for (let round = 0; round < 40; round++) {
           jest.advanceTimersByTime(10);
+          const heartbeat = client.getPacketBuilder().buildHeartbeatPacket();
           await server.receivePacket(heartbeat, secretKey, rinfo);
           await flush();
         }

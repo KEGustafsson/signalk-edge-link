@@ -225,8 +225,9 @@ function senderOf(
   });
 }
 
-/** Nothing tells a copy of one of these from a new one. So they only keep a session that exists. */
-const CAN_BE_COPIES: readonly number[] = [
+/** What comes from a client besides DATA and HELLO. By the sequence of these, each counts once. */
+const OTHERS: readonly number[] = [
+  PacketType.METADATA,
   PacketType.HEARTBEAT,
   PacketType.FLEET_ACK,
   PacketType.FLEET_NAK
@@ -240,29 +241,34 @@ async function dispatchByType(
   secretKey: string,
   run: ClientRun
 ): Promise<void> {
-  if (CAN_BE_COPIES.includes(parsed.type) && !ctx.clientSessions.has(run.key)) {
-    ctx.app.debug(`v2 ${parsed.typeName} ignored: ${run.key} has no session`);
+  const { app, metrics } = ctx;
+  if (parsed.type === PacketType.DATA) {
+    handleDataPacket(ctx, packet, parsed, secretKey, run);
     return;
   }
+  // Somebody can send the server its own packets back. Their numbers must not count here.
+  if (!OTHERS.includes(parsed.type)) {
+    app.debug(`v2 unhandled packet type: ${parsed.typeName}`);
+    return;
+  }
+  if (!run.others.accept(parsed.sequence)) {
+    app.debug(`v2 replayed or late ${parsed.typeName} ignored from ${run.key}`);
+    metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
+    return;
+  }
+  const session = sessionOf(ctx, run);
   switch (parsed.type) {
-    case PacketType.HEARTBEAT:
-      ctx.app.debug("v2 heartbeat received");
-      sessionOf(ctx, run);
-      return;
     case PacketType.METADATA:
-      handleMetadataPacket(ctx, parsed, secretKey, run);
+      handleMetadataPacket(ctx, parsed, secretKey, session);
       return;
     case PacketType.FLEET_ACK:
-      handleFleetAck(ctx, parsed, sessionOf(ctx, run));
+      handleFleetAck(ctx, parsed, session);
       return;
     case PacketType.FLEET_NAK:
-      await handleFleetNak(ctx, parsed, sessionOf(ctx, run));
-      return;
-    case PacketType.DATA:
-      handleDataPacket(ctx, packet, parsed, secretKey, run);
+      await handleFleetNak(ctx, parsed, session);
       return;
     default:
-      ctx.app.debug(`v2 unhandled packet type: ${parsed.typeName}`);
+      app.debug("v2 heartbeat received");
   }
 }
 

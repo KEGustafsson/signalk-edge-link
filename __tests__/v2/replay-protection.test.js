@@ -6,6 +6,7 @@
  */
 
 const { MAX_CLIENT_RUNS } = require("../../lib/foundation/constants");
+const { PacketType } = require("../../lib/packet");
 const { removeSession } = require("../../lib/transport/pipeline/reliable-server/sessions");
 const { HERE, startClient, startServer, stopServers } = require("../helpers/reliable-server");
 
@@ -45,6 +46,53 @@ describe("H3 anti-replay", () => {
     expect(metrics.replayedPackets).toBe(3);
     // A copy is no sign that the client is there.
     expect(ctx.clientSessions.size).toBe(0);
+  });
+
+  test("so does each one that carries no data", async () => {
+    const { receive, metrics, endSessions, ctx } = startServer();
+    const { hello, heartbeat, metadata, builder } = startClient(1000);
+    await receive(hello());
+    const packets = [
+      heartbeat(),
+      metadata(1, []),
+      builder.buildFleetAckPacket(7, 1),
+      builder.buildFleetNakPacket(7, [2]),
+      heartbeat()
+    ];
+    for (const packet of packets) {
+      endSessions();
+      await receive(packet);
+      expect(ctx.clientSessions.size).toBe(1);
+      endSessions();
+      await receive(packet);
+      expect(ctx.clientSessions.size).toBe(0);
+    }
+    expect(metrics.replayedPackets).toBe(packets.length);
+  });
+
+  test("the server does not take its own packets for those of the client, if it gets them back", async () => {
+    const { receive, sent, endSessions, ctx } = startServer({ requestFullStatusOnRestart: true });
+    const boat = startClient(1000);
+    await receive(boat.hello());
+    await receive(boat.data(1));
+    await receive(boat.data(2, { sequence: 502 }));
+    ctx.clientSessions.forEach(({ sequenceTracker }) => sequenceTracker.onLossDetected([501]));
+    endSessions();
+    expect(new Set(sent.map(({ packet }) => packet[3]))).toEqual(
+      new Set([
+        PacketType.ACK,
+        PacketType.NAK,
+        PacketType.META_REQUEST,
+        PacketType.FULL_STATUS_REQUEST
+      ])
+    );
+    for (const { packet } of [...sent]) {
+      await receive(packet);
+    }
+    expect(ctx.clientSessions.size).toBe(0);
+    // Their numbers are far ahead of its own.
+    await receive(boat.heartbeat());
+    expect(ctx.clientSessions.size).toBe(1);
   });
 
   test.each([

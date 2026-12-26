@@ -13,7 +13,10 @@ const {
 } = require("../../src/transport/pipeline/reliable-server/fleet");
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { handleFleetNak } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
-const { removeSession } = require("../../src/transport/pipeline/reliable-server/sessions");
+const {
+  expireIdleSessions,
+  removeSession
+} = require("../../src/transport/pipeline/reliable-server/sessions");
 const { encodeFleetIdentity } = require("../../src/codec/fleet-identity");
 const {
   FLEET_CAPABILITY,
@@ -260,7 +263,20 @@ describe("fleet HELLO hardening", () => {
     }
   );
 
-  test("recorded packets do not keep the vessel of a client whose address another one has", async () => {
+  test("a member that has nothing to send keeps its session by its heartbeats", async () => {
+    const { ctx, receive, client, session } = await makeServer({});
+    const [date, time] = [now, performance.now()];
+    const clock = jest.spyOn(performance, "now");
+    for (let ms = 60_000; ms <= 10 * 60_000; ms += 60_000) {
+      now = date + ms;
+      clock.mockReturnValue(time + ms);
+      await receive(client.heartbeat());
+      expireIdleSessions(ctx);
+    }
+    expect(ctx.clientSessions.get(session.key)).toBe(session);
+  });
+
+  test("recorded packets keep neither the session nor the vessel of a client that is gone", async () => {
     const { ctx, receive, client, session } = await makeServer({});
     const { stream } = session.fleet;
     const recorded = [
@@ -268,20 +284,24 @@ describe("fleet HELLO hardening", () => {
       client.builder.buildFleetAckPacket(stream, NOTHING_YET),
       client.builder.buildFleetNakPacket(stream, [0])
     ];
-    await receive(startClient(EPOCH + 1, { name: "other" }).hello());
-    const time = performance.now();
-    const clock = jest.spyOn(performance, "now");
-    for (const [ms, vessels] of [
-      [4 * 60_000, 1],
-      [5 * 60_000 + 1, 0]
-    ]) {
-      clock.mockReturnValue(time + ms);
+    const arrive = async () => {
       for (const packet of recorded) {
         await receive(packet);
       }
+    };
+    await arrive();
+    const [date, time] = [now, performance.now()];
+    const clock = jest.spyOn(performance, "now");
+    for (const [ms, count] of [
+      [4 * 60_000, 1],
+      [5 * 60_000 + 1, 0]
+    ]) {
+      now = date + ms;
+      clock.mockReturnValue(time + ms);
+      await arrive();
+      expireIdleSessions(ctx);
       await fleetTick(ctx);
-      expect(ctx.clientSessions.has(session.key)).toBe(false);
-      expect(ctx.fleet.members.size).toBe(vessels);
+      expect([ctx.clientSessions.size, ctx.fleet.members.size]).toEqual([count, count]);
     }
   });
 
@@ -402,6 +422,17 @@ describe("an earlier start of a client", () => {
     // That of another client still does.
     await receive(other.hello(), THERE);
     await receive(other.data("copy", { context: "vessels.me" }), THERE);
+    expect(values()).toEqual(["own"]);
+  });
+
+  test("does not stop it either when only that one is in the fleet, by a late HELLO", async () => {
+    const { ctx, receive, client, values } = await makeServer({});
+    const late = client.hello(asks());
+    const restarted = startClient(EPOCH + 1, { vessel });
+    await receive(restarted.hello());
+    await receive(late);
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
+    await receive(restarted.data("own", { context: "vessels.me" }));
     expect(values()).toEqual(["own"]);
   });
 });

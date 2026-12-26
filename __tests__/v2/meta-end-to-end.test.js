@@ -409,7 +409,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
     // that for a stale one of A.
 
     // Two independent client pipelines that emit through their own wires —
-    // each one has its own _metaSequence counter, so each starts at 0.
+    // each one counts its packets and its envelopes from 0.
     function makeIndependentClient(label) {
       const wire = [];
       const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
@@ -489,8 +489,7 @@ describe("v2 metadata end-to-end (client → server)", () => {
     expect(serverApp.handleMessage).toHaveBeenCalledTimes(12);
 
     // Client A "dies"; client B starts fresh and sends its first snapshot
-    // — its envSeq is 0 because _metaSequence initialises to 0 at process
-    // start.
+    // — its envSeq is 0 again.
     serverApp.handleMessage.mockClear();
     await clientB.sendMetadata(
       [

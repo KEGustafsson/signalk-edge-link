@@ -199,6 +199,21 @@ describe("PacketBuilder", () => {
     });
   });
 
+  test("what is not DATA shares a sequence, apart from that of the DATA", () => {
+    const client = new PacketBuilder({ secretKey: SECRET_KEY, initialSequence: 500 });
+    const numbers = [
+      client.buildDataPacket(Buffer.from("a")),
+      client.buildHeartbeatPacket(),
+      client.buildMetadataPacket(Buffer.from("b")),
+      client.buildDataPacket(Buffer.from("c")),
+      client.buildFleetAckPacket(1, 1),
+      client.buildFleetNakPacket(1, [1]),
+      client.buildHeartbeatPacket(),
+      client.buildDataPacket(Buffer.from("d"))
+    ].map((packet) => packet.readUInt32BE(5));
+    expect(numbers).toEqual([500, 0, 1, 501, 2, 3, 4, 502]);
+  });
+
   describe("buildHelloPacket", () => {
     test("builds hello with correct type", () => {
       const packet = builder.buildHelloPacket();

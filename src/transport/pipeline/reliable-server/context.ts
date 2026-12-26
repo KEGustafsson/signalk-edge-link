@@ -83,15 +83,15 @@ export interface ClientRun extends Place {
   readonly key: string;
   /** The timestamp of its last HELLO. That of the next one is higher. */
   greetedAt: number;
-  /** The performance.now() of its last packet. Known copies do not count. */
+  /** The performance.now() of its last packet that was no copy. */
   heardAt: number;
   clientId: string | null;
   /** The name of its connection, made unique, for the source registry. */
   sourceClientInstanceId: string;
   sender: SenderId;
-  /** The DATA and the METADATA that have arrived. */
+  /** The DATA that has arrived, and what else has, by its own sequence. */
   readonly data: ReplayWindow;
-  readonly metadata: ReplayWindow;
+  readonly others: ReplayWindow;
   /** Apart, so a resend of the sources does not make metadata look stale that is on its way. */
   readonly metaOrder: EnvelopeOrder;
   readonly sourceOrder: EnvelopeOrder;

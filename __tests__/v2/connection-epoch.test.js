@@ -18,7 +18,7 @@ describe("resolveMonotonicEpoch", () => {
   let file;
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "edge-epoch-"));
-    file = path.join(dir, "replay_epoch.json");
+    file = path.join(dir, "connection_epoch.json");
   });
   afterEach(() => {
     jest.restoreAllMocks();
@@ -49,12 +49,6 @@ describe("resolveMonotonicEpoch", () => {
     const e = await resolveMonotonicEpoch(file);
     expect(e).toBeGreaterThan(future);
     expect(secondsOf(e)).toBe(secondsOf(future) + 1);
-  });
-
-  test("goes up from the epoch of a version before 5.0.0, which was in milliseconds", async () => {
-    fs.writeFileSync(file, JSON.stringify({ epoch: Date.now() }));
-    const before = now();
-    expect(secondsOf(await resolveMonotonicEpoch(file))).toBeGreaterThanOrEqual(before);
   });
 
   test("two devices that are copies of each other get different ones, by chance", async () => {

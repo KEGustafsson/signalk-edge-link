@@ -171,7 +171,7 @@ Retransmission limits:
 
 ### HEARTBEAT Packet
 
-Payload: a 16-byte HMAC-SHA256 authentication tag only. The client sends HEARTBEAT every `heartbeatInterval` (default 25,000 ms, range 5,000-120,000 ms) to keep NAT mappings on the path open. The server does not reply to it; RTT is measured from ACKs of DATA packets that were not retransmitted. It keeps the session of its client for another 5 minutes, but does not start one, because nothing tells whether it is a recorded one. The same goes for FLEET_ACK and FLEET_NAK (§15.5).
+Payload: a 16-byte HMAC-SHA256 authentication tag only. The client sends HEARTBEAT every `heartbeatInterval` (default 25,000 ms, range 5,000-120,000 ms) to keep NAT mappings on the path open. The server does not reply to it; RTT is measured from ACKs of DATA packets that were not retransmitted. It shows the server that the client is still there: a session ends when nothing has come from its client for 5 minutes.
 
 ### HELLO Packet
 
@@ -210,7 +210,7 @@ The server refuses a HELLO without one of these: it is of a version before 5.0.0
 2. The client is now at the address and port that the HELLO came from. The server takes its other packets only from there, and sends everything for it there. Other clients can have said HELLO from the same address and port: the epoch that a packet is bound to tells whose it is. The server tries at most 8 of them: the last one to say HELLO, and those that started last.
 3. DATA before `oldest` is refused from now on and not asked for: it has arrived, or the client no longer has it. From `oldest` on, the server asks for what is missing, also for the first packet.
 4. It answers at once with an ACK, and with the requests that are due (META_REQUEST, FULL_STATUS_REQUEST). By an ACK that names this HELLO, the client knows that the server takes its packets from now on. It then sends again what has waited for an ACK for long, or what has gone over the last bonding link. An older ACK does not count: it can be repeated to an address that the client had before, or be a recorded one.
-5. If the client has just started, or was elsewhere before, the server ends the sessions of its earlier runs anywhere: they have the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. It also ends those of other clients at this address and port, if their `epoch` is lower. Should one of all these still be there, its next DATA, METADATA or HELLO starts a new session. A session with a higher `epoch` does not end by this, because the HELLO can be late, or a recorded one.
+5. If the client has just started, or was elsewhere before, the server ends the sessions of its earlier runs anywhere: they have the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. It also ends those of other clients at this address and port, if their `epoch` is lower. Should one of all these still be there, it goes on in a new session with its next packet. A session with a higher `epoch` does not end by this, because the HELLO can be late, or a recorded one.
 
 A packet that belongs to no client at the address and port that it comes from is refused without an answer (`epochAuthPending`). This happens after a restart of the server, and when a router gives the client another address or port. The client notices the silence and says HELLO.
 
@@ -227,10 +227,9 @@ Optional packet type carrying Signal K path metadata (`units`, `description`,
 `zones`, `displayName`, ...) so the server can populate `updates[].meta[]` for
 the local Signal K instance.
 
-**Sequence space.** METADATA carries an independent uint32 sequence number
-that does not advance the DATA sequence counter. METADATA is therefore outside
-the cumulative ACK/NAK stream — losing or reordering METADATA never generates
-spurious DATA NAKs.
+**Sequence space.** METADATA has no part in the sequence of the DATA, but in that
+of a client's other packets (§6). METADATA is therefore outside the cumulative
+ACK/NAK stream — losing or reordering METADATA never generates spurious DATA NAKs.
 
 **Reliability.** METADATA is **not** ACK/NAK'd. Loss is recovered at the
 application level by:
@@ -239,8 +238,6 @@ application level by:
 - Server-initiated `META_REQUEST` (0x07) after a HELLO
 - A restarted client starts `seq` at 0 again. It has another run, so the
   server does not take its envelopes for old ones.
-
-A METADATA packet counts once, by its header sequence (§6, Replay window).
 
 **Payload pipeline** (mirrors DATA):
 
@@ -468,16 +465,16 @@ frame. Use v1 (Basic, no reliability layer) only on trusted/private links.
 ## 6. Sequence Numbers
 
 - Sequence numbers are unsigned 32-bit integers (0 to 4,294,967,295), compared in serial-number arithmetic
-- A client starts each pipeline at a random sequence in [1, 2^31)
-- DATA packets increment the sequence by 1 after each send
-- HELLO, HEARTBEAT, FLEET_ACK and FLEET_NAK carry the sequence of the next DATA
-- All that the server sends to a client, except FLEET_DATA, carries the low 32 bits of the `timestamp` of the last HELLO that it has had from this client
-- METADATA and FLEET_DATA have their own sequence spaces, starting at 0
+- The DATA of a run starts at a random sequence in [1, 2^31), and goes up by 1 with each packet
+- HELLO carries the sequence of the next DATA
+- METADATA, HEARTBEAT, FLEET_ACK and FLEET_NAK share another sequence, which starts at 0
+- FLEET_DATA has one for each stream, which starts at 0
+- What else the server sends to a client carries the low 32 bits of the `timestamp` of the last HELLO that it has had from this client
 - Sequence wraparound occurs from 0xFFFFFFFF back to 0x00000000
 
 ### Replay Window
 
-For each run of a client, the server knows which DATA and which METADATA packets have arrived. These windows go along with the newest packet, as those of IPsec and DTLS do: 65,536 sequences back for DATA, 1024 for METADATA. A packet that has arrived before, that is from further back, or from before `oldest` in the last HELLO, is refused: it counts as `duplicatePackets` if the session has a record of it, else as `replayedPackets`.
+For each run of a client, the server knows which packets have arrived. It has one window for the DATA and one for the packets of the other sequence. They go along with the newest packet, as those of IPsec and DTLS do: 65,536 sequences back for DATA, 1024 for the others. A packet that has arrived before, that is from further back, or DATA from before `oldest` in the last HELLO, is refused. It counts as `duplicatePackets` if it is DATA that the session has a record of, else as `replayedPackets`. A HELLO counts by its `timestamp` (§3). What the server itself has sent must not get into these windows: somebody can send it back.
 
 The windows outlive the session. The server remembers 256 runs. If there is another one, it forgets the one without a session from which nothing has come for longest.
 
@@ -634,7 +631,7 @@ All DATA payloads are encrypted with AES-256-GCM:
 - **Confidentiality**: AES-256-GCM encryption
 - **Integrity**: GCM authentication tag (16 bytes)
 - **Packet authentication**: HMAC-SHA256 on every packet, bound to one run of one client (§5)
-- **Replay protection**: DATA, METADATA and HELLO count once (§6)
+- **Replay protection**: the server takes each packet of a client once (§6)
 - **Header integrity**: CRC16 checksum on packet headers
 - **Outbound-only**: No open inbound ports required on the vessel
 
@@ -790,7 +787,7 @@ Server → Client.
 ```
 
 - Plaintext before encryption: Brotli-compressed delta array, JSON or MessagePack (`MESSAGEPACK` flag), optionally path-dictionary encoded (`PATH_DICTIONARY` flag). Same encoding as DATA; no compact deltas, no value-dedup sentinels.
-- Header sequence: the FLEET_DATA sequence of this stream, starting at 0, independent of DATA and METADATA sequence spaces.
+- Header sequence: the FLEET_DATA sequence of this stream, starting at 0.
 - The client drops FLEET_DATA whose stream is not the stream of its accepted HELLO_ACK, and FLEET_DATA rejected by its replay window for that stream. It checks both from the authenticated header before decrypting, so a replayed packet costs no decryption and does not count toward the inbound limit (§15.10).
 - FLEET_DATA on the current stream sets the client state to `active`.
 - Each delta keeps its `context`, `$source` and `timestamp`. The client writes them into its Signal K tree the way the server writes DATA.

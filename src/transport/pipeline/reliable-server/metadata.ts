@@ -20,7 +20,7 @@ import { decodeMetaEntry } from "../../../codec/path-dictionary";
 import { EDGE_LINK_PROVIDER_ID } from "../../../codec/source-dispatch";
 import { mergeSourceSnapshot } from "../../../codec/source-snapshot";
 import { ParsedPacket } from "../../../codec/packet-codec";
-import { isRateLimited, sessionOf } from "./sessions";
+import { isRateLimited } from "./sessions";
 import { fleetOriginRejected } from "./fleet";
 import { noteUplink } from "./fleet-relay";
 import { metaEntryWithinBounds } from "./meta-bounds";
@@ -384,21 +384,11 @@ export function handleMetadataPacket(
   ctx: ServerContext,
   parsed: ParsedPacket,
   secretKey: string,
-  run: ClientRun
+  session: ClientSession
 ): void {
-  const { app, metrics } = ctx;
-  const { sequence } = parsed;
-  const { metadata } = run;
-  if (!metadata.wouldAccept(sequence)) {
-    app.debug(`v2 replay/too-old META rejected: seq=${sequence}`);
-    metrics.replayedPackets = (metrics.replayedPackets ?? 0) + 1;
-    return;
-  }
-  const session = sessionOf(ctx, run);
   if (isRateLimited(ctx, session, "META")) {
     return;
   }
-  metadata.accept(sequence);
   try {
     const env = decodeMetaEnvelope(ctx, parsed, secretKey);
     if (env) {

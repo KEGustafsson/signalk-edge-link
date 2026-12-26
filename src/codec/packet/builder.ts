@@ -53,7 +53,7 @@ function buildFlagByte(
  */
 export class PacketBuilder {
   _sequence: number;
-  _metaSequence: number;
+  _otherSequence: number;
   _protocolVersion: number;
   _secretKey: string | null;
   _stretchAsciiKey: boolean;
@@ -78,11 +78,10 @@ export class PacketBuilder {
     } = {}
   ) {
     this._sequence = config.initialSequence ?? 0;
-    // METADATA lives in its own sequence space. DATA sequencing drives the
-    // cumulative ACK/NAK protocol on the server; mixing METADATA into it
-    // would create apparent gaps (receivers don't track METADATA sequences)
-    // and trigger spurious NAKs / retransmit churn for real data traffic.
-    this._metaSequence = 0;
+    // METADATA, HEARTBEAT, FLEET_ACK and FLEET_NAK share a sequence of their own, by which each
+    // one counts once. In that of the DATA they would look like gaps, and the server would ask
+    // for them.
+    this._otherSequence = 0;
     this._protocolVersion = normalizeProtocolVersion(config.protocolVersion);
     this._secretKey = config.secretKey || null;
     this._stretchAsciiKey = !!config.stretchAsciiKey;
@@ -116,13 +115,10 @@ export class PacketBuilder {
 
   /**
    * Build a METADATA packet. Shares the flag set and the build/encrypt
-   * pipeline with buildDataPacket but uses packet type 0x06 and its own
-   * sequence space so that METADATA never steals DATA sequence numbers.
+   * pipeline with buildDataPacket but uses packet type 0x06.
    *
    * METADATA is not ACKed/NAKed on the wire — recovery is handled by the
-   * application-level periodic snapshot and by META_REQUEST (0x07). The
-   * separate sequence counter exists purely so a receiver can detect
-   * duplicate or reordered METADATA packets within a single snapshot burst.
+   * application-level periodic snapshot and by META_REQUEST (0x07).
    */
   buildMetadataPacket(
     payload: Buffer,
@@ -133,11 +129,19 @@ export class PacketBuilder {
       pathDictionary?: boolean;
     } = {}
   ): Buffer {
-    const packet = this._buildPacket(PacketType.METADATA, payload, flags, {
-      sequence: this._metaSequence
-    });
-    this._metaSequence = (this._metaSequence + 1) >>> 0;
-    return packet;
+    return this._buildOther(PacketType.METADATA, payload, flags);
+  }
+
+  /** Build a packet of a client that is neither DATA nor HELLO. */
+  _buildOther(
+    type: number,
+    payload: Buffer,
+    flags: Parameters<PacketBuilder["_buildPacket"]>[2] = {},
+    options: { secretKey?: string; protocolVersion?: number } = {}
+  ): Buffer {
+    const sequence = this._otherSequence;
+    this._otherSequence = (sequence + 1) >>> 0;
+    return this._buildPacket(type, payload, flags, { ...options, sequence });
   }
 
   /**
@@ -213,7 +217,7 @@ export class PacketBuilder {
    * @returns {Buffer} Heartbeat packet (no payload)
    */
   buildHeartbeatPacket(options: { secretKey?: string; protocolVersion?: number } = {}): Buffer {
-    return this._buildPacket(PacketType.HEARTBEAT, Buffer.alloc(0), {}, options);
+    return this._buildOther(PacketType.HEARTBEAT, Buffer.alloc(0), {}, options);
   }
 
   /**
@@ -344,7 +348,7 @@ export class PacketBuilder {
     if (hasReceived) {
       payload.writeUInt32BE(options.received! >>> 0, 8);
     }
-    return this._buildPacket(PacketType.FLEET_ACK, payload, {}, options);
+    return this._buildOther(PacketType.FLEET_ACK, payload, {}, options);
   }
 
   /** Build a FLEET_NAK control packet (client → server). */
@@ -358,7 +362,7 @@ export class PacketBuilder {
     for (let i = 0; i < missingSequences.length; i++) {
       payload.writeUInt32BE(missingSequences[i] >>> 0, 4 + i * 4);
     }
-    return this._buildPacket(PacketType.FLEET_NAK, payload, {}, options);
+    return this._buildOther(PacketType.FLEET_NAK, payload, {}, options);
   }
 
   /**
@@ -403,10 +407,7 @@ export class PacketBuilder {
     options: {
       secretKey?: string | null;
       protocolVersion?: number;
-      /** Explicit sequence number to write into the header. Defaults to
-       *  `this._sequence` for DATA/ACK/NAK/HEARTBEAT/HELLO. METADATA passes
-       *  `this._metaSequence` so it draws from its own sequence space
-       *  without mutating the DATA counter. */
+      /** The number for the header, if it is not `this._sequence`. */
       sequence?: number;
     } = {}
   ): Buffer {
@@ -428,8 +429,7 @@ export class PacketBuilder {
     packet[3] = type;
     packet[4] = buildFlagByte(flags, type);
 
-    // Sequence number (uint32 big-endian) — DATA uses this._sequence, METADATA
-    // uses this._metaSequence, control packets inherit this._sequence.
+    // Sequence number (uint32 big-endian).
     packet.writeUInt32BE(sequence, 5);
 
     // Payload length (uint32 big-endian). Written before the HMAC because the

@@ -26,7 +26,7 @@ import {
  * If there are too many sessions, the most silent one goes. But if one IP address has more than
  * half of them, it is one of those. So clients at one address cannot push out all the others.
  *
- * If its client is still there, its next DATA, METADATA or HELLO starts a new one.
+ * If its client is still there, it goes on in a new session with its next packet.
  *
  * To be called after a packet, which can have started a session.
  */
@@ -47,11 +47,7 @@ export function evictIfTooMany(ctx: ServerContext): void {
 /** A client never goes back in its sequence: that only happens with another run. */
 const NEVER = 0x7fffffff;
 
-/**
- * The session of a client that is there: something has just come from it. If it has none, a new one.
- * A copy must not bring back a client that is gone. So do not call this for a packet that can be
- * one, unless there is a session.
- */
+/** The session of a client that is there: something has just come from it, which is no copy. */
 export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {
   const session = ctx.clientSessions.get(run.key) ?? createSession(ctx, run);
   run.heardAt = ctx.metrics.lastHeardAt = performance.now();

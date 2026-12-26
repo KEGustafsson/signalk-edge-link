@@ -32,10 +32,13 @@ import { resolveMonotonicEpoch } from "../../transport/reliability/connection-ep
 import { createWatcherWithRecovery, initializePersistentStorage } from "../config/watcher";
 import type { ConnectionContext } from "./context";
 
-/** Persisted-epoch file path for a connection, beside its other runtime files. */
+/**
+ * The file for the epoch of a connection, beside its other runtime files. Versions before 5.0.0
+ * have theirs in `replay_epoch.json`. It is smaller, and they go on from it after a way back.
+ */
 function epochFilePath(ctx: ConnectionContext): string | null {
   return ctx.state.deltaTimerFile
-    ? join(dirname(ctx.state.deltaTimerFile), "replay_epoch.json")
+    ? join(dirname(ctx.state.deltaTimerFile), "connection_epoch.json")
     : null;
 }
 

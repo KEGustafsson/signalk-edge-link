@@ -163,8 +163,8 @@ export interface Metrics {
   naksSent?: number;
   duplicatePackets?: number;
   dataPacketsReceived?: number;
-  /** DATA, METADATA and HELLO packets refused because they have arrived before, or may have
-   *  (H3). DATA that its session has a record of counts in `duplicatePackets` instead. */
+  /** Packets refused because they have arrived before, or may have (H3). DATA that its session
+   *  has a record of counts in `duplicatePackets` instead. */
   replayedPackets?: number;
   /** Packets refused because their client runs a version before 5.0.0. */
   epochAuthMismatches?: number;
