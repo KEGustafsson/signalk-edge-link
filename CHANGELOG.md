@@ -14,9 +14,9 @@ All notable changes to signalk-edge-link are documented here.
   Nothing has to be changed in the configuration. Basic (v1) connections are not
   affected.
 - The options `authenticatedHeaders` and `epochBoundAuth` are gone. Every Advanced
-  packet is now authenticated as a whole and bound to its client, with no more bytes
-  than with the defaults before (a HELLO has about 20 more). A configuration that
-  still has the options works; they are ignored.
+  packet is now authenticated as a whole and, except for bonding probes, bound to its
+  client, with no more bytes than with the defaults before (a HELLO has about 20
+  more). A configuration that still has the options works; they are ignored.
 
 ### Added
 

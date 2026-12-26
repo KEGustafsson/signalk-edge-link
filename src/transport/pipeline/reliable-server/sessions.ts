@@ -307,22 +307,6 @@ export async function sendPeriodicACKs(ctx: ServerContext): Promise<void> {
   }
 }
 
-/** Send a request to a client. If it does not leave this host, it is due again at the next HELLO. */
-async function sendRequest(
-  ctx: ServerContext,
-  session: ClientSession,
-  packet: Buffer,
-  made: "metaRequested" | "statusRequested"
-): Promise<void> {
-  session[made] = true;
-  try {
-    await sendUDP(ctx, packet, session.run);
-  } catch (err: unknown) {
-    session[made] = false;
-    throw err;
-  }
-}
-
 /**
  * Build and send a FULL_STATUS_REQUEST (0x08) control packet to a client.
  */
@@ -332,7 +316,7 @@ export async function sendFullStatusRequest(
   secretKey: string
 ): Promise<void> {
   const packet = session.run.packetBuilder.buildFullStatusRequestPacket({ secretKey });
-  await sendRequest(ctx, session, packet, "statusRequested");
+  await sendUDP(ctx, packet, session.run);
   ctx.app.debug(`[v2-server] FULL_STATUS_REQUEST sent to ${session.key}`);
 }
 
@@ -380,7 +364,7 @@ export async function sendMetaRequest(
 ): Promise<void> {
   // Errors propagate to the caller's .catch() so they are recorded once.
   const packet = session.run.packetBuilder.buildMetaRequestPacket({ secretKey });
-  await sendRequest(ctx, session, packet, "metaRequested");
+  await sendUDP(ctx, packet, session.run);
   ctx.app.debug(`[v2-server] META_REQUEST sent to ${session.key}`);
 }
 

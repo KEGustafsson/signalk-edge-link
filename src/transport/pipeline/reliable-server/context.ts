@@ -121,7 +121,7 @@ export interface ClientSession {
   rateLimitWindowStart: number;
   /** True once we have emitted a META_REQUEST to this client where it is now. */
   metaRequested: boolean;
-  /** The same for a FULL_STATUS_REQUEST. A switch of bonding links makes it due again, too. */
+  /** The same for the one FULL_STATUS_REQUEST after a HELLO. A switch of bonding links makes it due again, too. */
   statusRequested: boolean;
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */

@@ -38,7 +38,7 @@ Before implementation, a design must specify replay protection, peer authenticat
 
 Migration docs must list the peer-matching settings that can break a link: `protocolVersion`, `secretKey`, `stretchAsciiKey`, `useMsgpack` (v1 only; a v3 receiver reads the MessagePack flag in each packet), UDP address and UDP port; see [configuration-reference.md](configuration-reference.md). `usePathDictionary` is not one: the receiver decodes numeric and plain paths alike.
 
-v3 DATA carries the same encrypted payload as v2 DATA. The v3 header has version byte `0x03`, and v3 appends a 16-byte HMAC tag to every packet. A protocol-v4 handshake must keep a clear boundary between existing v1/v3 behavior and new opt-in behavior.
+v3 DATA carries the same encrypted payload as v2 DATA. The v3 header has version byte `0x03`, and v3 appends a 16-byte HMAC tag to every packet except bonding probes. A protocol-v4 handshake must keep a clear boundary between existing v1/v3 behavior and new opt-in behavior.
 
 ## Scaling Limits and External Controls
 

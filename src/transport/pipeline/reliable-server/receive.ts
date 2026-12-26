@@ -122,22 +122,29 @@ function parseHelloInfo(ctx: ServerContext, parsed: ParsedPacket): Record<string
 
 /**
  * After a HELLO, ask the client for its metadata and, if enabled, for its full state. Once, until
- * {@link startAnewThere} or {@link resumeData} makes it due again.
+ * {@link startAnewThere} or {@link resumeData} makes it due again. Requests for another reason do
+ * not count.
  */
 function primeSessionRequests(ctx: ServerContext, session: ClientSession, secretKey: string): void {
   const { app, state } = ctx;
-  const send = (label: string, sending: Promise<void>) => {
-    sending.catch((err: unknown) => {
+  const request = (
+    label: string,
+    made: "metaRequested" | "statusRequested",
+    send: typeof sendMetaRequest
+  ) => {
+    if (session[made]) return;
+    session[made] = true;
+    send(ctx, session, secretKey).catch((err: unknown) => {
+      // It has not left this host. So it is due again at the next HELLO.
+      session[made] = false;
       app.debug(
         `[v2-server] ${label} send failed: ${err instanceof Error ? err.message : String(err)}`
       );
     });
   };
-  if (!session.metaRequested) {
-    send("META_REQUEST", sendMetaRequest(ctx, session, secretKey));
-  }
-  if (!session.statusRequested && state.options?.requestFullStatusOnRestart) {
-    send("FULL_STATUS_REQUEST", sendFullStatusRequest(ctx, session, secretKey));
+  request("META_REQUEST", "metaRequested", sendMetaRequest);
+  if (state.options?.requestFullStatusOnRestart) {
+    request("FULL_STATUS_REQUEST", "statusRequested", sendFullStatusRequest);
   }
 }
 

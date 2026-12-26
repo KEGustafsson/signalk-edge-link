@@ -10,7 +10,7 @@ The v3 protocol adds a binary packet header layer to the v1 (Basic) encryption/c
 - **Packet type differentiation** (DATA, ACK, NAK, HEARTBEAT, HELLO)
 - **Flag-based feature negotiation** (compression, encryption, msgpack, path dictionary)
 - **CRC16 integrity checking** at the header level
-- **HMAC-SHA256 authentication** of every packet, bound to one run of one client
+- **HMAC-SHA256 authentication** of every packet, bound (except for bonding probes) to one run of one client
 - **ACK/NAK retransmission** for reliable delivery (target >99.9% at 5% loss; measured >99% in the Phase 7 tests)
 - **Dynamic congestion control** of the send interval from RTT and packet loss
 - **Connection bonding** with automatic failover between primary/backup links
@@ -324,11 +324,12 @@ each HELLO with `resync`**; and — independent of that option — **at most onc
 path, which is the signature of a receiver that lost its dedup cache (server
 restart, session expiry/eviction) while the sender kept deduping, or a packet
 before it was lost. Without the replay those paths would stay absent until
-their values actually changed. The sentinel has its own limit, so losing the
-eager request does not stop it from asking. A request for any other reason
-counts as the eager one, too. The eager request
+their values actually changed. The limits are separate, so losing one of these
+requests does not stop the other. The eager request
 and META_REQUEST count only if the server could send them; otherwise they are
-due again at the next HELLO.
+due again at the next HELLO. When DATA starts a session again (§6), both wait for
+the next HELLO. No value gets lost by that: Signal K keeps what it has, and the run
+knows which DATA is missing.
 
 The server also sends it, independent of those options and of their limits:
 
@@ -421,7 +422,7 @@ Packets with invalid CRC16 are dropped, logged and counted in `malformedPackets`
 
 ### Packet authentication — HMAC-SHA256
 
-Every packet ends with a **16-byte truncated HMAC-SHA256 tag** (the first 16
+Every packet except a [bonding probe](bonding.md) ends with a **16-byte truncated HMAC-SHA256 tag** (the first 16
 bytes of the 32-byte HMAC output), keyed by the shared `secretKey`. The header
 Length field counts it. Packets without a payload of their own (HEARTBEAT,
 META_REQUEST, FULL_STATUS_REQUEST) consist of the header and the tag.
@@ -638,7 +639,7 @@ All DATA payloads are encrypted with AES-256-GCM:
 
 - **Confidentiality**: AES-256-GCM encryption
 - **Integrity**: GCM authentication tag (16 bytes)
-- **Packet authentication**: HMAC-SHA256 on every packet, bound to one run of one client (§5)
+- **Packet authentication**: HMAC-SHA256 on every packet, bound (except for bonding probes) to one run of one client (§5)
 - **Replay protection**: the server takes each packet of a client once (§6)
 - **Header integrity**: CRC16 checksum on packet headers
 - **Outbound-only**: No open inbound ports required on the vessel

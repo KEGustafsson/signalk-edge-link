@@ -443,6 +443,20 @@ describe("sessions", () => {
     }
   });
 
+  // That one can have got lost. What the operator has switched on goes out all the same.
+  test("a request for the full state for another reason does not replace the one after a HELLO", async () => {
+    const { client, receive, answers, endSessions } = await connect({
+      requestFullStatusOnRestart: true
+    });
+    const requests = () => answers(PacketType.FULL_STATUS_REQUEST, EPOCH).length;
+    endSessions();
+    await receive(client.data({ $$: "dup" }));
+    expect(requests()).toBe(1);
+    jest.advanceTimersByTime(1);
+    await receive(client.hello());
+    expect(requests()).toBe(2);
+  });
+
   test("a restarted client ends the one of its last start, not the other way round", async () => {
     const vessel = ["vessels.me", "Aurora"];
     const { ctx, receive } = startServer();
