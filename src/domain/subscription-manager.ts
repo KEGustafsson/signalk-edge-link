@@ -88,8 +88,8 @@ interface SubscriptionContext {
   /** Error-callback-driven retry attempts within the current escalation
    *  window; escalates the backoff when async errors keep recurring. */
   errorRetryAttempt: number;
-  /** Timestamp (ms) of the last error-driven retry scheduling; used for the
-   *  quiet-period escalation reset. */
+  /** The performance.now() of the last error-driven retry scheduling; used for
+   *  the quiet-period escalation reset. */
   lastErrorRetryAt: number;
   /** True from a failed loadInitial() until a load succeeds. */
   initialLoadPending: boolean;

@@ -9,7 +9,7 @@
  * @module transport/pipeline/reliable-server/metrics-publish
  */
 
-import { currentReadings } from "../../../foundation/remote-quality";
+import { isFreshRemoteTelemetry } from "./telemetry";
 import type { ServerContext } from "./context";
 
 /**
@@ -85,26 +85,29 @@ interface NetworkQuality {
 }
 
 /**
- * Blend the published network-quality scalars: a current reading of the client wins
- * when present, otherwise it falls back to a neutral default (with the locally
+ * Blend the published network-quality scalars: fresh remote telemetry wins when
+ * present, otherwise everything falls back to neutral defaults (with the locally
  * measured packet loss).
  */
 function resolveEffectiveQuality(
   remote: NetworkQuality,
+  hasRemoteTelemetry: boolean,
   packetLoss: number
 ): NetworkQuality & { packetLoss: number; activeLink: string } {
   // A server measures no latency of its own — rtt and jitter are whatever the
   // client last reported. Left undefined when the client has reported none, so
   // an unmeasured link is not published as a 0 ms one (which scores a perfect
   // 100 and outranks every real measurement).
+  const remoteRtt = hasRemoteTelemetry && typeof remote.rtt === "number" ? remote.rtt : undefined;
   return {
-    rtt: remote.rtt,
-    jitter: remote.rtt !== undefined ? remote.jitter : undefined,
-    packetLoss: remote.packetLoss ?? packetLoss,
-    retransmissions: remote.retransmissions ?? 0,
-    queueDepth: remote.queueDepth ?? 0,
-    retransmitRate: remote.retransmitRate ?? 0,
-    activeLink: remote.activeLink ?? "primary"
+    rtt: remoteRtt,
+    jitter:
+      remoteRtt !== undefined && typeof remote.jitter === "number" ? remote.jitter : undefined,
+    packetLoss: hasRemoteTelemetry ? remote.packetLoss || 0 : packetLoss,
+    retransmissions: hasRemoteTelemetry ? remote.retransmissions || 0 : 0,
+    queueDepth: hasRemoteTelemetry ? remote.queueDepth || 0 : 0,
+    retransmitRate: hasRemoteTelemetry ? remote.retransmitRate || 0 : 0,
+    activeLink: hasRemoteTelemetry ? remote.activeLink || "primary" : "primary"
   };
 }
 
@@ -130,8 +133,12 @@ export function publishServerMetrics(ctx: ServerContext): void {
 
   const packetLoss = aggregatePacketLoss(ctx);
 
-  const remote = currentReadings(metrics.remoteNetworkQuality, now);
-  const effective = resolveEffectiveQuality(remote, packetLoss);
+  const hasRemoteTelemetry = isFreshRemoteTelemetry(ctx);
+  const effective = resolveEffectiveQuality(
+    metrics.remoteNetworkQuality || {},
+    hasRemoteTelemetry,
+    packetLoss
+  );
   const sourceReplicationMetrics = state.sourceRegistry
     ? state.sourceRegistry.getMetrics()
     : { upserts: 0, noops: 0, missingIdentity: 0, conflicts: 0 };

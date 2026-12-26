@@ -111,12 +111,6 @@ function getMetrics(bundle) {
   return callRoute(bundle, "/metrics");
 }
 
-/** As a server keeps what its client has reported: with the time of each reading. */
-function reported(readings, at = performance.now(), lastUpdate = Date.now()) {
-  const receivedAt = Object.fromEntries(Object.keys(readings).map((name) => [name, at]));
-  return { ...readings, lastUpdate, receivedAt };
-}
-
 describe("network quality measurement basis", () => {
   test("a client that has never timed an ACK reports no link quality", () => {
     // Traffic is going out and piling up unacknowledged — the exact state in
@@ -160,15 +154,17 @@ describe("network quality measurement basis", () => {
       makeBundle({
         isServerMode: true,
         metrics: {
-          remoteNetworkQuality: reported({
+          remoteNetworkQuality: {
             rtt: 80,
             jitter: 12,
             packetLoss: 0.02,
             retransmissions: 3,
             queueDepth: 7,
             retransmitRate: 0.01,
-            activeLink: "primary"
-          })
+            activeLink: "primary",
+            lastUpdate: Date.now(),
+            receivedAt: performance.now()
+          }
         }
       })
     );
@@ -177,14 +173,13 @@ describe("network quality measurement basis", () => {
     expect(body.networkQuality.jitter).toBe(12);
     expect(typeof body.networkQuality.linkQuality).toBe("number");
     expect(body.networkQuality.dataSource).toBe("remote-client");
-    expect(body.networkQuality.lastRemoteUpdate).toBeGreaterThan(0);
   });
 
   test("a server reports what a client has said for 15 seconds, whatever the clock says", () => {
     const rttAfter = (seconds, offset) => {
       const lastUpdate = Date.now() + offset * 1000;
       const receivedAt = performance.now() - seconds * 1000;
-      const remoteNetworkQuality = reported({ rtt: 80 }, receivedAt, lastUpdate);
+      const remoteNetworkQuality = { rtt: 80, lastUpdate, receivedAt };
       return getMetrics(makeBundle({ isServerMode: true, metrics: { remoteNetworkQuality } }))
         .networkQuality.rtt;
     };
@@ -309,15 +304,17 @@ describe("prometheus network quality basis", () => {
 // receiver turned the resulting silence into a confident measurement of zero.
 describe("a peer that reports RTT but not jitter", () => {
   function freshRemote(extra) {
-    return reported({
+    return {
       rtt: 42,
       packetLoss: 0,
       retransmissions: 0,
       queueDepth: 0,
       retransmitRate: 0,
       activeLink: "primary",
+      lastUpdate: Date.now(),
+      receivedAt: performance.now(),
       ...extra
-    });
+    };
   }
 
   test("jitter reads as absent, never as a measured 0", () => {
@@ -372,10 +369,12 @@ describe("fields the peer never reported stay absent", () => {
       retransmissions: 9,
       queueDepth: 4,
       retransmitRate: 0.02,
-      activeLink: "backup"
+      activeLink: "backup",
+      lastUpdate: Date.now(),
+      receivedAt: performance.now()
     };
     delete full[missing];
-    return reported(full);
+    return full;
   }
 
   test.each(OMITTABLE)("%s reads as absent, never as a measured 0", (field) => {
@@ -457,10 +456,12 @@ describe("the other surfaces apply the same guard", () => {
       rtt: 42,
       jitter: 6,
       packetLoss: 0.05,
-      retransmitRate: 0.02
+      retransmitRate: 0.02,
+      lastUpdate: Date.now(),
+      receivedAt: performance.now()
     };
     delete remote[field];
-    return makeBundle({ isServerMode: true, metrics: { remoteNetworkQuality: reported(remote) } });
+    return makeBundle({ isServerMode: true, metrics: { remoteNetworkQuality: remote } });
   }
 
   test.each(["jitter", "packetLoss", "retransmitRate"])(

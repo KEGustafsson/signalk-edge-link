@@ -113,7 +113,7 @@ export class RetransmitQueue {
   constructor(config: RetransmitQueueConfig = {}) {
     this.maxSize = config.maxSize ?? 5000;
     this.maxRetransmits = config.maxRetransmits ?? 3;
-    this.queue = new Map(); // sequence -> {packet, timestamp, attempts}
+    this.queue = new Map(); // sequence -> {packet, lastSentAt, attempts}
     this.abandonedCount = 0;
     this.lastAbandonedSeq = null;
     this.onPacketDropped = config.onPacketDropped;

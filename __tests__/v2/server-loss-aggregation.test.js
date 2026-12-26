@@ -152,42 +152,21 @@ describe("server packet-loss aggregation", () => {
     expect(publish.mock.calls.map(([values]) => values.downloadBandwidth)).toEqual([0, 500, 500]);
   });
 
-  test("each reading of a client is published for 15 seconds, whatever the clock says", () => {
+  test("what a client has reported is published for 15 seconds, whatever the clock says", () => {
     const ctx = makeCtx();
     const publish = jest.spyOn(ctx.metricsPublisher, "publish");
-    const readings = {
-      rtt: 80,
-      jitter: 5,
-      packetLoss: 0.2,
-      retransmissions: 3,
-      queueDepth: 2,
-      retransmitRate: 0.1,
-      activeLink: "backup"
-    };
-    /** What is published if the readings are that many seconds old. */
-    const published = (age, ageOfRtt = age) => {
-      const at = performance.now() - age * 1000;
-      const receivedAt = Object.fromEntries(Object.keys(readings).map((name) => [name, at]));
-      receivedAt.rtt = performance.now() - ageOfRtt * 1000;
-      const lastUpdate = Date.now() + 3600_000;
-      Object.assign(ctx.metrics.remoteNetworkQuality, readings, { lastUpdate, receivedAt });
+    for (const [seconds, offset] of [
+      [14, 3600],
+      // The clock was set back by 16 seconds since then.
+      [16, 0]
+    ]) {
+      const lastUpdate = Date.now() + offset * 1000;
+      const receivedAt = performance.now() - seconds * 1000;
+      Object.assign(ctx.metrics.remoteNetworkQuality, { rtt: 80, lastUpdate, receivedAt });
       ctx.mut.lastMetricsTime = 0;
       publishServerMetrics(ctx);
-      return publish.mock.lastCall[0];
-    };
-    expect(published(14)).toMatchObject(readings);
-    // The jitter belongs to the round-trip time.
-    const noRtt = { rtt: undefined, jitter: undefined };
-    expect(published(14, 16)).toMatchObject({ ...readings, ...noRtt });
-    ctx.metrics.packetLoss = 0.4;
-    expect(published(16)).toMatchObject({
-      ...noRtt,
-      packetLoss: 0.4,
-      retransmissions: 0,
-      queueDepth: 0,
-      retransmitRate: 0,
-      activeLink: "primary"
-    });
+    }
+    expect(publish.mock.calls.map(([{ rtt }]) => rtt)).toEqual([80, undefined]);
   });
 
   test("keeps the previous value when nothing was expected this period", () => {

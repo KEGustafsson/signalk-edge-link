@@ -318,6 +318,9 @@ describe("learned fleet contexts", () => {
     expect(await savedAt(60_000)).toBe("vessels.a,vessels.b");
     learned.touch("vessels.c", 300_000);
     expect(await savedAt(60_001, true)).toBe("vessels.a,vessels.b,vessels.c");
+    fs.rmSync(file);
+    await learned.save(true); // nothing has changed
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   test("a missing, garbled or hand-edited file leaves the set usable", () => {
