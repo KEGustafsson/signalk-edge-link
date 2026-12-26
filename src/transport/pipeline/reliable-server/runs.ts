@@ -116,7 +116,7 @@ export function runOfHello(
   run.packetBuilder.setSequence(timestamp);
   const isNewThere = !known || !isSamePlace(known, place);
   Object.assign(run, { address: place.address, port: place.port });
-  // The last one to say HELLO is the last one to be forgotten.
+  // In the order of their last HELLO, for runsAt().
   runs.delete(epoch);
   runs.set(epoch, run);
   return { run, isNewThere };

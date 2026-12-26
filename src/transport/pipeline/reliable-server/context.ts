@@ -83,7 +83,7 @@ export interface ClientRun extends Place {
   readonly key: string;
   /** The timestamp of its last HELLO. That of the next one is higher. */
   greetedAt: number;
-  /** The performance.now() of its last packet that was no copy. */
+  /** The performance.now() of its last packet. Known copies do not count. */
   heardAt: number;
   clientId: string | null;
   /** The name of its connection, made unique, for the source registry. */
@@ -119,8 +119,7 @@ export interface ClientSession {
   rateLimitWindowStart: number;
   /** True once we have emitted a META_REQUEST to this client where it is now. */
   metaRequested: boolean;
-  /** True once we have emitted a FULL_STATUS_REQUEST to this client. Used to
-   *  cap outbound requests at exactly one per session lifetime. */
+  /** The same for a FULL_STATUS_REQUEST. A switch of bonding links makes it due again, too. */
   statusRequested: boolean;
   /** Per-(context, path) cache for same-as-last value dedup expansion.
    *  Created lazily on first sentinel/absolute-value receipt. */

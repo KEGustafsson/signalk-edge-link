@@ -119,8 +119,8 @@ function parseHelloInfo(ctx: ServerContext, parsed: ParsedPacket): Record<string
 }
 
 /**
- * Prime the one-per-session control requests off the back of a HELLO: demand a
- * fresh metadata snapshot, and (when enabled) a full values snapshot.
+ * After a HELLO, ask the client for its metadata and, if enabled, for its full state. Once, until
+ * {@link startAnewThere} or {@link resumeData} makes it due again.
  */
 function primeSessionRequests(ctx: ServerContext, session: ClientSession, secretKey: string): void {
   const { app, state } = ctx;
