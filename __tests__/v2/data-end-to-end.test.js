@@ -252,8 +252,8 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
 
   describe("abandoned gaps", () => {
     // NAK rounds run on fake timers so the test does not depend on how long
-    // the process sleeps. setImmediate stays real: the request is sent once
-    // the turn of the event loop that gave up on the gap ends.
+    // the process sleeps. setImmediate stays real: there is one request for
+    // each turn of the event loop that gives up on something.
     const flush = async () => {
       for (let i = 0; i < 5; i++) {
         await new Promise((resolve) => setImmediate(resolve));

@@ -194,6 +194,9 @@ describe("F2: a HELLO says where the client goes on", () => {
       expect(acked(EPOCH)).toEqual([oldest - 1, oldest + 1]);
       expect(missed(EPOCH)).toEqual([]);
       expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(1);
+      // And once more for the next gap.
+      await receive(client.hello({ oldest: oldest + 3 }));
+      expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(2);
     }
   );
 
@@ -443,15 +446,23 @@ describe("sessions", () => {
     }
   });
 
-  // The server is full, for example. The next session does not know of a gap that is far back.
-  test("what is given up is asked for, also if the session ends at the same time", async () => {
-    const { client, receive, send, answers, endSessions } = await connect();
-    await send([10, 12]);
+  // The server is full, for example, or another client has started with the same epoch.
+  test.each([
+    ["the session ends", ({ endSessions }) => endSessions()],
+    [
+      "a HELLO comes from elsewhere",
+      ({ receive }) => receive(startClient(EPOCH).hello(), { address: "10.0.0.9", port: 9 })
+    ]
+  ])("what is given up is asked for at once, so also if %s right after", async (_, next) => {
+    const server = await connect();
+    await server.send([10, 12]);
     jest.advanceTimersByTime(1);
-    await receive(client.hello({ oldest: 12 }));
-    endSessions();
+    await server.receive(server.client.hello({ oldest: 12 }));
+    jest.advanceTimersByTime(1);
+    await next(server);
     await new Promise(setImmediate);
-    expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(1);
+    const requests = server.answers(PacketType.FULL_STATUS_REQUEST, EPOCH);
+    expect(requests.map(({ to }) => to)).toEqual([`${HERE.address}:${HERE.port}`]);
   });
 
   // That one can have got lost. What the operator has switched on goes out all the same.
