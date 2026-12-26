@@ -210,7 +210,7 @@ The server refuses a HELLO without one of these: it is of a version before 5.0.0
 2. The client is now at the address and port that the HELLO came from. The server takes its other packets only from there, and sends everything for it there. Other clients can have said HELLO from the same address and port: the epoch that a packet is bound to tells whose it is.
 3. DATA before `oldest` is refused from now on and not asked for: it has arrived, or the client no longer has it. From `oldest` on, the server asks for what is missing, also for the first packet.
 4. It answers at once with an ACK, and the first time also with a META_REQUEST. By an ACK that names this HELLO, the client knows that the server takes its packets from now on. It then sends again what has waited for an ACK for long, or what has gone over the last bonding link. An older ACK does not count: it can be repeated to an address that the client had before, or be a recorded one.
-5. If the client has just started, or was elsewhere before, the server ends the sessions of all others at this address and port, and those of its earlier runs: of clients with the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. Should one of them still be there, it goes on in a new session with its next packet.
+5. If the client has just started, or was elsewhere before, the server ends the sessions of all others at this address and port, and those of its earlier runs anywhere: they have the same `instanceId` (else `clientId`) and `vessel`, and a lower `epoch`. Should one of them still be there, it goes on in a new session with its next packet. The session of a later run of the client never ends by this: then the HELLO is late, or a recorded one.
 
 A packet that belongs to no client at the address and port that it comes from is refused without an answer (`epochAuthPending`). This happens after a restart of the server, and when a router gives the client another address or port. The client notices the silence and says HELLO.
 
@@ -327,7 +327,9 @@ path, which is the signature of a receiver that lost its dedup cache (server
 restart, session expiry/eviction) while the sender kept deduping, or a packet
 before it was lost. Without the replay those paths would stay absent until
 their values actually changed. Because the limits are separate, losing the
-eager request does not stop the sentinel trigger from asking.
+eager request does not stop the sentinel trigger from asking. The eager request
+and META_REQUEST count only if the server could send them; otherwise they are
+due again at the next HELLO.
 
 The server also sends it, independent of those options and of their limits:
 
@@ -441,6 +443,7 @@ An epoch is `seconds since 1970 × 2^21 + a random number below 2^21`. The clien
 keeps the last one in a file; if the new one would not be of a later second, it
 takes the second after that. So its epochs rise with every start, also if its
 clock was set back, and clients that start in the same second have different ones.
+The seconds are below 2^32, so an epoch is below 2^53, and JSON carries it exactly.
 
 ### Why HMAC matters
 
