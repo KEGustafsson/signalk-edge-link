@@ -704,7 +704,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     const now = performance.now();
     const clientData = rateLimitMap.get(key);
 
-    // Compare against the stored resetTime (an absolute timestamp) rather than
+    // Compare against the stored resetTime (performance.now()) rather than
     // relying on interval alignment.  This prevents a 2× burst that would
     // otherwise be possible when two requests straddle the cleanup boundary.
     if (!clientData || now >= clientData.resetTime) {

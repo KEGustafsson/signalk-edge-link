@@ -110,7 +110,7 @@ export class AlertManager {
 
     // Track active alerts and last alert time for cooldown
     this.activeAlerts = new Map(); // metricName -> { level, timestamp, value }
-    this._lastAlertTime = new Map(); // metricName -> timestamp
+    this._lastAlertTime = new Map(); // metricName -> performance.now()
     this._notifiedLevel = new Map(); // metricName -> last announced level
     this._windowPeakLevel = new Map(); // metricName -> peak level this window
   }

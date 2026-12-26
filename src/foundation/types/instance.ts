@@ -72,7 +72,7 @@ export interface InstanceState {
   runtimeDir?: string | null;
   /** NMEA sentence types excluded from forwarding. */
   excludedSentences: string[];
-  /** The performance.now() of the last packet that was sent (-Infinity: none yet). */
+  /** The performance.now() of the last data, HELLO or heartbeat sent (-Infinity: none yet). */
   lastPacketTime: number;
   /** Cleanup callbacks registered by Signal K subscriptions. */
   unsubscribes: Array<() => void>;

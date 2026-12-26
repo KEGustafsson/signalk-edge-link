@@ -8,7 +8,7 @@
  * per session in the pipeline metrics). The single-slot fields
  * (`remoteNetworkQuality` and the top-level rtt/jitter/retransmissions/
  * queueDepth) describe one owner: the first session to report,
- * held until it has been silent for REMOTE_TELEMETRY_TTL_MS.
+ * held until it ends or has been silent for REMOTE_TELEMETRY_TTL_MS.
  *
  * @module transport/pipeline/reliable-server/telemetry
  */
@@ -115,8 +115,8 @@ const TELEMETRY_PREFIX = "networking.edgeLink.";
  * link quality forever. Single-connection deployments matched and worked,
  * which is why this only showed up in proxy setups.
  *
- * Exact match is tried first so a nested metric name (`bandwidth.upload`) is
- * never mistaken for an instance segment.
+ * Exact match is tried first. A nested metric name such as `bandwidth.upload`
+ * is no telemetry path in either form, so it is ignored.
  */
 function canonicalTelemetryPath(ctx: ServerContext, path: string): string | undefined {
   if (ctx.CLIENT_TELEMETRY_PATHS.has(path)) {
@@ -282,7 +282,7 @@ function consumeTelemetryUpdate(
   if (claim === "taken") {
     // The session's record already holds this update's values. A round-trip time
     // that is not among them can be old, so none is shown until the next one. The
-    // other values stay: without them, the server would show 0.
+    // other values stay: without them, the server would publish 0.
     adoptOwnerRecord(remote, ctx.metrics, { ...own, rtt: report.rtt, jitter: report.jitter });
     return { changed: true, sessionChanged, forward: null };
   }

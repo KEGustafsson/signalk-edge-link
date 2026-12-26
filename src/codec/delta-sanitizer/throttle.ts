@@ -29,8 +29,8 @@ export interface PathThrottleRule {
 }
 
 /**
- * Per-path throttle state. Holds the last sent timestamp and value for each
- * path so the next throttle decision can be made. Pass the same state
+ * Per-path throttle state. Holds the time (performance.now()) and value last sent
+ * for each path so the next throttle decision can be made. Pass the same state
  * object across successive throttleDelta() calls on a given connection.
  */
 export interface PathThrottleState {
