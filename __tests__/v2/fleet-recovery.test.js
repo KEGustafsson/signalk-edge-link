@@ -148,6 +148,26 @@ describe("fleet client recovery", () => {
     hellos.forEach(({ capabilities }) => expect(capabilities).toContain("fleet-v1"));
   });
 
+  // The network can take long to look up the name of the server.
+  test("and nothing of it is left to send after the client has stopped", async () => {
+    const allow = Array.from({ length: 24 }, (_, i) => `environment.sensor${i}.pressure`);
+    const boat = makeClient("230000001", 40001, { enabled: true, pathFilter: { allow } });
+    clients = [boat];
+    await boat.client.sendHello(HUB_ADDR, HUB_PORT);
+    const waiting = [];
+    const { send } = boat.state.socketUdp;
+    boat.state.socketUdp.send = (packet, port, address, done) => {
+      send(packet, port, address, () => {});
+      waiting.push(done);
+    };
+    await wait(1100);
+    expect(boat.toHub).toHaveLength(3);
+    boat.client.stop();
+    waiting.forEach((done) => done(null));
+    await wait(20);
+    expect(boat.toHub).toHaveLength(3);
+  });
+
   test("a keepalive for the current stream is acknowledged, so a lost confirmation is repeated", async () => {
     const { a } = await connect();
     const acks = a.metricsApi.metrics.fleet.acksSent;

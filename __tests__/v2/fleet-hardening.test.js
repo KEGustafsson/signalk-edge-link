@@ -300,7 +300,9 @@ describe("fleet HELLO hardening", () => {
   });
 
   test("a client that has not shown for 5 minutes that it is in the fleet is not, though it sends", async () => {
-    const { ctx, receive, metrics, client, session } = await makeServer({});
+    const server = await makeServer({ scope: "all" });
+    const { ctx, receive, metrics, client, session, packets } = server;
+    enqueueValues(ctx, 1, now);
     const time = performance.now();
     jest.spyOn(performance, "now").mockReturnValue(time + 5 * 60_000 + 1);
     await receive(client.data("1"));
@@ -308,6 +310,7 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.clientSessions.get(session.key)).toBe(session);
     expect(ctx.fleet.members.size).toBe(0);
     // So it gets nothing either, and says HELLO when it misses that.
+    expect(fleetPackets(packets)).toEqual([]);
     expect(session.fleet).toBeNull();
     expect(metrics.fleet.members).toBe(0);
     await receive(client.hello(asks()));

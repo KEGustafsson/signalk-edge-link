@@ -267,8 +267,10 @@ function scheduleHelloRetry(
       try {
         // The long one can have got lost by chance, and only that one brings fleet data. If the
         // network never lets it through, the short one before it is enough for the rest.
-        if (isLong) await udpSendAsync(ctx, buildHello(ctx, true), udpAddress, udpPort);
-        await udpSendAsync(ctx, buildHello(ctx, false), udpAddress, udpPort);
+        const forms = isLong ? [true, false] : [false];
+        await Promise.all(
+          forms.map((isShort) => udpSendAsync(ctx, buildHello(ctx, isShort), udpAddress, udpPort))
+        );
         state.lastPacketTime = Date.now();
         mut.lastHelloSentAt = performance.now();
         app.debug(`v3 HELLO retried (backoff ${mut.helloRetryDelay}ms)`);

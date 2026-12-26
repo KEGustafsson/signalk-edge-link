@@ -53,7 +53,7 @@ export interface SourceSnapshotServiceDeps {
 
 /** Public API returned by `createSourceSnapshotService`. */
 export interface SourceSnapshotService {
-  handleFullStatusRequest(): void;
+  handleFullStatusRequest(again: () => void): void;
   sendSourceSnapshot(): Promise<void>;
   replayValuesSnapshot(reason: string): void;
   restartSourceSnapshotTimer(): void;
@@ -69,8 +69,9 @@ interface SnapshotServiceContext {
 /** Server asked for a full values snapshot (FULL_STATUS_REQUEST control
  *  packet). Replays the entire current Signal K tree to the server.
  *  Rate-limited to prevent replay floods across rapid server restarts: one
- *  that comes too soon is answered later, as it can be about a newer loss. */
-function handleFullStatusRequest(ctx: SnapshotServiceContext): void {
+ *  that comes too soon is handled `again` later, as it can be about a newer
+ *  loss. */
+function handleFullStatusRequest(ctx: SnapshotServiceContext, again: () => void): void {
   const { state, app, instanceId, metrics, getFullStatusCascadeHandler } = ctx.deps;
   // The server lost its state; it needs each structured source again even
   // when the replay below is rate-limited.
@@ -81,7 +82,7 @@ function handleFullStatusRequest(ctx: SnapshotServiceContext): void {
     app.debug(`[${instanceId}] FULL_STATUS_REQUEST rate-limited, answered in ${wait} ms`);
     state.fullStatusTimer ??= setTimeout(() => {
       state.fullStatusTimer = null;
-      handleFullStatusRequest(ctx);
+      again();
     }, wait);
     return;
   }
@@ -243,7 +244,7 @@ export function createSourceSnapshotService(
   };
 
   return {
-    handleFullStatusRequest: () => handleFullStatusRequest(ctx),
+    handleFullStatusRequest: (again) => handleFullStatusRequest(ctx, again),
     sendSourceSnapshot: ctx.sendSourceSnapshot,
     replayValuesSnapshot: ctx.replayValuesSnapshot,
     restartSourceSnapshotTimer: () => restartSourceSnapshotTimer(ctx)

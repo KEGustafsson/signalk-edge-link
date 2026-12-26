@@ -283,6 +283,32 @@ describe("client control-request dispatch", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  // While the handler puts it off, values go out. pathThrottle counts them as sent.
+  test("a FULL_STATUS_REQUEST that is put off is handled later as if it had come then", async () => {
+    const { app, state, pipeline } = makeClient();
+    state.options.pathThrottle = { "a.b": { minIntervalMs: 60_000 } };
+    const handler = jest.fn();
+    pipeline.setFullStatusRequestHandler(handler);
+    let value = 0;
+    const packetsAfterNextValue = async () => {
+      const values = [{ path: "a.b", value: ++value }];
+      const delta = { context: "vessels.self", updates: [{ values }] };
+      await pipeline.sendDelta([delta], SECRET, PEER.address, PEER.port);
+      return state.socketUdp.send.mock.calls.length;
+    };
+    await pipeline.handleControlPacket(builder().buildFullStatusRequestPacket(), PEER);
+    expect(await packetsAfterNextValue()).toBe(1);
+    expect(await packetsAfterNextValue()).toBe(1);
+    const [again] = handler.mock.calls[0];
+    handler.mockImplementation(() => {
+      throw new Error("later");
+    });
+    again();
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(app.debug).toHaveBeenCalledWith("FULL_STATUS_REQUEST handler error: later");
+    expect(await packetsAfterNextValue()).toBe(2);
+  });
+
   test("a request signed with the wrong key does not invoke the handler", async () => {
     const { pipeline } = makeClient();
     const handler = jest.fn();

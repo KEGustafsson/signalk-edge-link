@@ -316,6 +316,10 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
     return;
   }
   const now = Date.now();
+  // First of all, so that nothing goes to a client that is not in the fleet any more.
+  for (const context of [...ctx.fleet.members.keys()]) {
+    ownerOf(ctx, context);
+  }
   for (const session of acceptedSessions(ctx)) {
     try {
       await retransmitStale(ctx, session, now);
@@ -343,9 +347,6 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
         `[fleet] tick for ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
       );
     }
-  }
-  for (const context of [...ctx.fleet.members.keys()]) {
-    ownerOf(ctx, context);
   }
   refreshMemberCount(ctx);
   const factors = acceptedSessions(ctx).map((s) => s.fleet!.rateFactor);

@@ -9,10 +9,8 @@
  * serialization. The receiver maintains the same per-(context, path)
  * cache and restores the value before injecting into Signal K.
  *
- * Wire-format flag: `useValueDedup` — both peers must agree, exactly like
- * `useMsgpack` and `usePathDictionary`. When the flag is enabled, the
- * receiver MUST run this module before injecting deltas into Signal K,
- * or downstream consumers will see the sentinel object as the value.
+ * `useValueDedup` is a setting of the sender. A v3 server runs this module on all
+ * deltas before injecting them into Signal K, so it needs no setting.
  *
  * Cache is per-(context, path) so two vessels publishing the same path
  * do not interfere. Cache state persists for the lifetime of the

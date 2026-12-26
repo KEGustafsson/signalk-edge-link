@@ -261,7 +261,7 @@ function buildSendApi(ctx: ClientContext) {
     setMetaRequestHandler(handler: (() => void) | null) {
       ctx.mut.metaRequestHandler = handler;
     },
-    setFullStatusRequestHandler(handler: (() => void) | null) {
+    setFullStatusRequestHandler(handler: ((again: () => void) => void) | null) {
       ctx.mut.fullStatusRequestHandler = handler;
     },
     sendHello(udpAddress: string, udpPort: number) {
