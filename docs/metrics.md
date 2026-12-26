@@ -112,7 +112,9 @@ Alerts fire when a value reaches the threshold (`>=`).
 
 Other fields: `activeLink`, `dataSource` (`local`, or `remote-client` when a server uses client telemetry received within the last 15 s), and on a server `lastRemoteUpdate`. `/network-metrics` adds `timestamp`.
 
-On a server with several clients, the client-reported fields (`rtt`, `jitter`, `packetLoss`, `retransmissions`, `queueDepth`, `retransmitRate`, `activeLink`) describe one client: the first client that completed a HELLO and reported telemetry, kept until it has reported nothing for 15 s or its session ends. Then the next client to report takes over, and only what it reports from then on counts. Telemetry from the other clients is not mixed in. The server pipeline's `getMetrics()` names that client in `telemetryOwner` (its `address:port`) and lists every client's own values under `sessions[].remoteTelemetry`, with `clientId` and `instanceId`.
+On a server with several clients, the client-reported fields (`rtt`, `jitter`, `packetLoss`, `retransmissions`, `queueDepth`, `retransmitRate`, `activeLink`) describe one client: the first client that completed a HELLO and reported telemetry, kept until it has reported nothing for 15 s or its session ends, after which the next reporting client takes over. Telemetry from the other clients is not mixed in. The server pipeline's `getMetrics()` names that client in `telemetryOwner` (its `address:port`) and lists every client's own values under `sessions[].remoteTelemetry`, with `clientId` and `instanceId`.
+
+A report can leave out a value that has not changed, or that `pathThrottle` holds back. The server then keeps the last one that it received from this client, so a value can be older than `lastRemoteUpdate`.
 
 A server with no client telemetry from the last 15 s (`dataSource: local`) omits `queueDepth` from JSON, but Prometheus still reports `signalk_edge_link_queue_depth 0` (and `signalk_edge_link_retransmissions_total 0`). On a server, 0 in those series does not show that the client's queue is empty; check `dataSource` in `/network-metrics`. When telemetry returns, the retransmissions series jumps back to the client's cumulative count, which `rate()` and `increase()` read as new retransmissions; compute rates from the client's own series.
 
@@ -123,7 +125,7 @@ A server with no client telemetry from the last 15 s (`dataSource: local`) omits
 | 50–69       | Degraded  | Congestion control and bonding failover recommended |
 | < 50        | Poor      | High loss or latency; data delivery unreliable      |
 
-**No score without a measurement.** `rtt`, `jitter` and `linkQuality` are **omitted**, not reported as `0`, until the link has been measured: on a client, its first timed ACK; on a server, client telemetry carrying an RTT (a server measures no latency itself). While its client goes on reporting, a server keeps the last RTT it received, and telemetry without an RTT still refreshes `lastRemoteUpdate` (`/network-metrics`), so a server's `rtt` can be older than that timestamp. The Prometheus series are omitted the same way. Jitter needs two RTT samples, so after the first timed ACK it reads `0`, its seeded value, not a measurement.
+**No score without a measurement.** `rtt`, `jitter` and `linkQuality` are **omitted**, not reported as `0`, until the link has been measured: on a client, its first timed ACK; on a server, client telemetry carrying an RTT (a server measures no latency itself). The Prometheus series are omitted the same way. Jitter needs two RTT samples, so after the first timed ACK it reads `0`, its seeded value, not a measurement.
 
 `packetLoss`, `retransmissions`, `queueDepth` and `retransmitRate` may also be **absent**: on a server whose client has not reported them, or has reported nothing in the last 15 s. After 15 s without a report, a server reports its own `activeLink`, normally `"primary"`, which says nothing about the client's active link. An absent field means "not reported"; the web UI shows it as `N/A`. A `0` is not always a measurement: a client that has not sent any packets yet reports `packetLoss` and `retransmitRate` as `0`.
 
@@ -289,7 +291,7 @@ Alerts run on Advanced (v3) client instances. A metric alerts when its value is 
 | `networking.edgeLink.links.<link>.quality`      | number         | 0–100   | Per-link quality score                                                                                                  |
 | `notifications.signalk-edge-link.<name>.*`      | notification   | —       | Alert events ([Alerts](#alerts))                                                                                        |
 
-`null` clears a value that was published and is no longer known. A server clears `rtt`, `jitter` and `linkQuality` when the telemetry of its client expires, `sequenceNumber` when its last session ends, and, when another client takes over, each value that this one has not reported yet. The averages start anew with another client, and when telemetry expires or returns.
+While a connection runs, a path is set to `null` once its value is no longer known. On a server, examples are `rtt`, `jitter` and `linkQuality` when the client's telemetry expires, and each value that a client has never reported when it takes over from another. The averages start anew with another client, and when telemetry expires or returns.
 
 When an instance ID is configured, the paths are namespaced as `networking.edgeLink.<instanceId>.*` and `networking.modem.<instanceId>.rtt`.
 

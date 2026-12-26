@@ -90,8 +90,9 @@ All notable changes to signalk-edge-link are documented here.
   back or forward, for example at the start of a computer without a battery-backed
   clock.
 - On a server with several clients, the averages at `networking.edgeLink` could mix two
-  clients for up to 10 seconds after one took over from the other. A value that this
-  client had not reported yet was given as `0`; now it is `null`.
+  clients for up to 10 seconds after one took over from the other. A value that a client
+  never reported is no longer given as `0` or `primary`, and without one of its four
+  inputs there is no `linkQuality`.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

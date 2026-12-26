@@ -29,74 +29,67 @@ export function isFreshRemoteTelemetry(ctx: ServerContext): boolean {
 }
 
 type Metrics = MetricsApi["metrics"];
-type TelemetryApplier = (remote: RemoteQuality, metrics: Metrics, value: unknown) => boolean;
+type TelemetryApplier = (record: RemoteQuality, value: unknown) => boolean;
 
 /**
  * Path → applier table. Each applier validates the value and writes it to the
- * remote-quality accumulator (and, where applicable, the top-level metrics),
- * returning true when applied. Replaces a large switch so the dispatch itself
- * carries no branching cost.
+ * session's record, returning true when applied. Replaces a large switch so the
+ * dispatch itself carries no branching cost.
  */
 const TELEMETRY_APPLIERS: Record<string, TelemetryApplier> = {
-  "networking.edgeLink.rtt": (remote, metrics, value) => {
+  "networking.edgeLink.rtt": (record, value) => {
     const rtt = toFiniteNumber(value);
     if (rtt === null || rtt < 0) {
       return false;
     }
-    remote.rtt = rtt;
-    metrics.rtt = rtt;
+    record.rtt = rtt;
     return true;
   },
-  "networking.edgeLink.jitter": (remote, metrics, value) => {
+  "networking.edgeLink.jitter": (record, value) => {
     const jitter = toFiniteNumber(value);
     if (jitter === null || jitter < 0) {
       return false;
     }
-    remote.jitter = jitter;
-    metrics.jitter = jitter;
+    record.jitter = jitter;
     return true;
   },
-  "networking.edgeLink.packetLoss": (remote, _metrics, value) => {
+  "networking.edgeLink.packetLoss": (record, value) => {
     const loss = toFiniteNumber(value);
     if (loss === null) {
       return false;
     }
-    remote.packetLoss = Math.max(0, Math.min(1, loss));
+    record.packetLoss = Math.max(0, Math.min(1, loss));
     return true;
   },
-  "networking.edgeLink.retransmissions": (remote, metrics, value) => {
+  "networking.edgeLink.retransmissions": (record, value) => {
     const retransmissions = toFiniteNumber(value);
     if (retransmissions === null || retransmissions < 0) {
       return false;
     }
-    const rounded = Math.round(retransmissions);
-    remote.retransmissions = rounded;
-    metrics.retransmissions = rounded;
+    record.retransmissions = Math.round(retransmissions);
     return true;
   },
-  "networking.edgeLink.queueDepth": (remote, metrics, value) => {
+  "networking.edgeLink.queueDepth": (record, value) => {
     const queueDepth = toFiniteNumber(value);
     if (queueDepth === null || queueDepth < 0) {
       return false;
     }
-    const rounded = Math.round(queueDepth);
-    remote.queueDepth = rounded;
-    metrics.queueDepth = rounded;
+    record.queueDepth = Math.round(queueDepth);
     return true;
   },
-  "networking.edgeLink.retransmitRate": (remote, _metrics, value) => {
+  "networking.edgeLink.retransmitRate": (record, value) => {
     const retransmitRate = toFiniteNumber(value);
     if (retransmitRate === null) {
       return false;
     }
-    remote.retransmitRate = Math.max(0, Math.min(1, retransmitRate));
+    record.retransmitRate = Math.max(0, Math.min(1, retransmitRate));
     return true;
   },
-  "networking.edgeLink.activeLink": (remote, _metrics, value) => {
+  "networking.edgeLink.activeLink": (record, value) => {
     if (typeof value !== "string" || value.length === 0) {
       return false;
     }
-    remote.activeLink = value;
+    record.activeLink = value;
     return true;
   }
 };
@@ -135,27 +128,21 @@ function canonicalTelemetryPath(ctx: ServerContext, path: string): string | unde
   return ctx.CLIENT_TELEMETRY_PATHS.has(unscoped) ? unscoped : undefined;
 }
 
-/**
- * Apply a single telemetry value to the remote-quality accumulator and (where
- * applicable) the top-level metrics. Returns false for an unknown path or an
- * invalid value.
- */
+/** Apply a single telemetry value. Returns false for an unknown path or an invalid value. */
 function applyTelemetryValue(
-  remote: RemoteQuality,
-  metrics: Metrics,
+  record: RemoteQuality,
   canonicalPath: string,
   value: unknown
 ): boolean {
   const applier = TELEMETRY_APPLIERS[canonicalPath];
-  return applier ? applier(remote, metrics, value) : false;
+  return applier ? applier(record, value) : false;
 }
 
 /** Apply the values of one telemetry update. Returns whether any of them was applied. */
 function processTelemetryUpdateValues(
   ctx: ServerContext,
-  remote: RemoteQuality,
-  values: DeltaValue[],
-  metrics: Metrics
+  record: RemoteQuality,
+  values: DeltaValue[]
 ): boolean {
   let changed = false;
   for (const entry of values) {
@@ -168,7 +155,7 @@ function processTelemetryUpdateValues(
     // Applied when known and valid, otherwise dropped silently. Either way it is
     // never forwarded as a regular SK update (it carries the telemetry source
     // label and would confuse consumers).
-    if (canonicalPath && applyTelemetryValue(remote, metrics, canonicalPath, entry.value)) {
+    if (canonicalPath && applyTelemetryValue(record, canonicalPath, entry.value)) {
       changed = true;
     }
   }
@@ -177,36 +164,29 @@ function processTelemetryUpdateValues(
 
 type DeltaUpdate = Delta["updates"][number];
 
-/**
- * Whether `session` may write the single-slot telemetry fields: "denied" while
- * another session holds a fresh claim, "kept" when it already holds the slot,
- * "taken" when it takes a free or expired slot.
- */
+/** Whether `session` holds the single slot from now on. It cannot while another one reports. */
 function claimTelemetrySlot(
-  ctx: ServerContext,
-  session: ClientSession,
-  now: number
-): "denied" | "kept" | "taken" {
-  const { mut, REMOTE_TELEMETRY_TTL_MS } = ctx;
-  const ttl =
-    mut.telemetryOwnerLastSeen > 0 && now - mut.telemetryOwnerLastSeen <= REMOTE_TELEMETRY_TTL_MS;
-  if (mut.telemetryOwnerSessionKey && ttl && mut.telemetryOwnerSessionKey !== session.key) {
-    return "denied";
+  { mut, REMOTE_TELEMETRY_TTL_MS }: ServerContext,
+  { key }: ClientSession
+): boolean {
+  const now = performance.now();
+  const reports = now - mut.telemetryOwnerLastSeen <= REMOTE_TELEMETRY_TTL_MS;
+  if (mut.telemetryOwnerSessionKey && mut.telemetryOwnerSessionKey !== key && reports) {
+    return false;
   }
-  const kept = ttl && mut.telemetryOwnerSessionKey === session.key;
-  mut.telemetryOwnerSessionKey = session.key;
+  mut.telemetryOwnerSessionKey = key;
   mut.telemetryOwnerLastSeen = now;
-  return kept ? "kept" : "taken";
+  return true;
 }
 
 /** Top-level metrics fields the single telemetry slot writes. */
 const SLOT_TOP_LEVEL_FIELDS = ["rtt", "jitter", "retransmissions", "queueDepth"] as const;
 
-/** The single slot has a new owner, or none: it starts empty, as an object of its own. */
-function clearSlot(metrics: Metrics): void {
-  metrics.remoteNetworkQuality = {} as RemoteQuality;
+/** The single slot shows the record of its owner, or an empty one. */
+function showInSlot(metrics: Metrics, record: RemoteQuality): void {
+  metrics.remoteNetworkQuality = record;
   for (const key of SLOT_TOP_LEVEL_FIELDS) {
-    delete metrics[key];
+    metrics[key] = record[key];
   }
 }
 
@@ -215,7 +195,7 @@ export function releaseSlot({ mut, metrics }: ServerContext, { key }: ClientSess
   if (mut.telemetryOwnerSessionKey !== key) return;
   mut.telemetryOwnerSessionKey = null;
   mut.telemetryOwnerLastSeen = 0;
-  clearSlot(metrics);
+  showInSlot(metrics, {} as RemoteQuality);
 }
 
 /** A report can lack a reading, so each has a time of its own. */
@@ -230,49 +210,38 @@ function noteReadings(session: ClientSession, { rtt, packetLoss }: Partial<Remot
 
 /**
  * Consume one update: pass through non-telemetry updates, and otherwise apply
- * the telemetry values to the session's own record and, when the session owns the single slot
- * (`remoteNetworkQuality` and the top-level rtt/jitter/... fields), to that
- * slot too. Returns which accumulators changed and the update to forward
+ * the telemetry values to the session's own record, which the single slot
+ * (`remoteNetworkQuality` and the top-level rtt/jitter/... fields) shows when the
+ * session holds it. Returns whether the record changed and the update to forward
  * into the SK tree, or null to drop it.
  */
 function consumeTelemetryUpdate(
   ctx: ServerContext,
   update: DeltaUpdate,
   session: ClientSession
-): { changed: boolean; sessionChanged: boolean; forward: DeltaUpdate | null } {
+): { changed: boolean; forward: DeltaUpdate | null } {
   const { CLIENT_TELEMETRY_SOURCE } = ctx;
   if (!update || !Array.isArray(update.values)) {
-    return { changed: false, sessionChanged: false, forward: update };
+    return { changed: false, forward: update };
   }
   const sourceLabel = update.source && update.source.label;
   if (sourceLabel !== CLIENT_TELEMETRY_SOURCE) {
-    return { changed: false, sessionChanged: false, forward: update };
+    return { changed: false, forward: update };
   }
 
   const own = (session.remoteTelemetry ??= {} as RemoteQuality);
   const report = {} as RemoteQuality;
-  // The session record never touches the top-level metrics.
-  const scratch = {} as Metrics;
-  const sessionChanged = processTelemetryUpdateValues(ctx, report, update.values, scratch);
+  const changed = processTelemetryUpdateValues(ctx, report, update.values);
+  // A report can leave out a value that has not changed, or that `pathThrottle` holds
+  // back (for good, with a `deadband`). So the last one counts, also when this session
+  // takes the slot.
   Object.assign(own, report);
   noteReadings(session, report);
-  if (!sessionChanged) {
-    // Nothing in it was accepted (e.g. rtt -1): it neither takes nor
-    // refreshes the single slot, which would otherwise read as fresh.
-    return { changed: false, sessionChanged: false, forward: null };
+  // With nothing accepted in it (e.g. rtt -1), it neither takes nor refreshes the
+  // single slot, which would otherwise read as fresh.
+  if (changed && claimTelemetrySlot(ctx, session)) {
+    showInSlot(ctx.metrics, own);
   }
-  const claim = claimTelemetrySlot(ctx, session, performance.now());
-  if (claim === "denied") {
-    return { changed: false, sessionChanged, forward: null };
-  }
-  if (claim === "taken") {
-    // What this session reported before can be old, so only this report counts.
-    clearSlot(ctx.metrics);
-  }
-
-  const { metrics } = ctx;
-  const slot = metrics.remoteNetworkQuality;
-  const changed = processTelemetryUpdateValues(ctx, slot, update.values, metrics);
   // This update carries the telemetry source label, so every value in it is the
   // peer's own link telemetry — including the ones with no applier
   // (`linkQuality`, `sequenceNumber`, `compressionRatio`). Forwarding those into
@@ -282,7 +251,7 @@ function consumeTelemetryUpdate(
   // by the other end of the link. Dropping them keeps a node's own tree about
   // its own link; the peer's numbers remain available through the ingested
   // fields and the network-quality endpoints.
-  return { changed, sessionChanged, forward: null };
+  return { changed, forward: null };
 }
 
 export function ingestRemoteTelemetry(
@@ -290,29 +259,23 @@ export function ingestRemoteTelemetry(
   deltaMessage: Delta,
   session: ClientSession
 ): void {
-  const { metrics } = ctx;
   if (!deltaMessage || !Array.isArray(deltaMessage.updates)) {
     return;
   }
   let changed = false;
-  let sessionChanged = false;
   const filteredUpdates: Delta["updates"] = [];
 
   for (const update of deltaMessage.updates) {
     const result = consumeTelemetryUpdate(ctx, update, session);
     changed ||= result.changed;
-    sessionChanged ||= result.sessionChanged;
     if (result.forward) {
       filteredUpdates.push(result.forward);
     }
   }
 
-  if (changed) {
-    metrics.remoteNetworkQuality.lastUpdate = Date.now();
-    metrics.remoteNetworkQuality.receivedAt = performance.now();
-  }
-  if (sessionChanged && session.remoteTelemetry) {
+  if (changed && session.remoteTelemetry) {
     session.remoteTelemetry.lastUpdate = Date.now();
+    session.remoteTelemetry.receivedAt = performance.now();
     // The client's RTT spaces this session's NAK retries (SequenceTracker backoff).
     if (typeof session.remoteTelemetry.rtt === "number") {
       session.sequenceTracker.setRttEstimate(session.remoteTelemetry.rtt);
