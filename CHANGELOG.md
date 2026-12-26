@@ -57,8 +57,9 @@ All notable changes to signalk-edge-link are documented here.
   Advanced (v3) connection lost data for 30 seconds or more, and the server could
   take 5 minutes to learn who the client was. The client now introduces itself again
   when its data has not been acknowledged for 5 seconds. Then it sends again what is
-  still in its queue: with the default settings, at least what it has sent in the last
-  10 seconds (`docs/configuration-reference.md`, Reliability).
+  still in its queue. With the default settings, a packet expires there after 10
+  seconds or more; a full queue drops the oldest one sooner
+  (`docs/configuration-reference.md`, Reliability).
 - After an outage of a few seconds, or of more than 5 minutes, a value that had
   changed only once could stay old at an Advanced (v3) server.
 - With more than five boats behind one router, an Advanced (v3) server closed their
