@@ -10,8 +10,9 @@ const rng = createSeededRandom();
 beforeAll(() => logSeed("fuzz-packet-parser", rng.seed));
 
 describe("PacketParser fuzz tests", () => {
-  const parser = new PacketParser();
-  const builder = new PacketBuilder();
+  const secretKey = "12345678901234567890123456789012";
+  const parser = new PacketParser({ secretKey });
+  const builder = new PacketBuilder({ secretKey });
 
   function randomBuffer(minLen, maxLen) {
     const len = minLen + Math.floor(rng.random() * (maxLen - minLen + 1));
@@ -48,7 +49,7 @@ describe("PacketParser fuzz tests", () => {
       const buf = randomBuffer(HEADER_SIZE, 500);
       buf[0] = MAGIC[0];
       buf[1] = MAGIC[1];
-      buf[2] = 0x02; // valid version
+      buf[2] = 0x03; // valid version
       try {
         parser.parseHeader(buf);
       } catch (e) {

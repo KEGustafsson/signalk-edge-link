@@ -207,7 +207,7 @@ function linkStatus(ctx: ClientContext, ackWait: number): ClientLinkStatus & { h
   if (ackWait >= NO_RESPONSE_STATUS_MS) {
     return {
       // Each needs something else checked: the address, port and key; the
-      // security options; the connection.
+      // connection for loss and packet size; whether the server is there.
       state: !mut.serverConfirmed ? "unanswered" : everAcked ? "silent" : "unacknowledged",
       message: `No response from server for ${Math.round(ackWait / 1000)}s`,
       healthy: false

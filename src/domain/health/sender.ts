@@ -49,15 +49,24 @@ function cannotSend(snap: SenderSnapshot, error: string): HealthFinding {
 
 /** Replies arrive, but this side cannot use them. */
 function unusableReplies(snap: SenderSnapshot): HealthFinding | null {
+  if (snap.oldReplies) {
+    return {
+      code: "version-mismatch",
+      severity: "down",
+      title: "The other end runs an older version",
+      detail: `Replies arrive from ${target(snap)}, but from a version of Edge Link before 5.0.0. Both ends need the same version.`,
+      steps: ["Update Edge Link on the receiving side."]
+    };
+  }
   if (snap.unreadableReplies) {
     return {
       code: "reply-unreadable",
       severity: "down",
       title: "The other end answers, but its replies cannot be verified",
-      detail: `Replies arrive from ${target(snap)}, but they do not match this side's encryption or security settings.`,
+      detail: `Replies arrive from ${target(snap)}, but this side's key does not fit them.`,
       steps: [
         "Use the same encryption key on both ends.",
-        "Set the advanced security options the same way on both ends."
+        "Set the option Stretch 32-char ASCII Key the same way on both ends."
       ]
     };
   }
@@ -124,11 +133,10 @@ function contactFinding(snap: SenderSnapshot): HealthFinding | null {
           severity: "down",
           title: "The other end answers, but confirms no data",
           detail:
-            "The two ends reach each other, but none of the data sent has been acknowledged yet. The usual reason is that their security options differ.",
+            "The two ends reach each other, but none of the data sent has been acknowledged yet. The network loses most packets, or only lets small ones through.",
           steps: [
-            "Look at the dashboard of the receiving side. If an option differs, it names the option.",
-            "Set the advanced security options the same way on both ends.",
-            "If they are the same, the network loses most packets. Check the connection on both ends."
+            "Check the connection on both ends.",
+            "If a VPN or tunnel is in between, make sure that it lets UDP packets of 1400 bytes through."
           ]
         }
       );
@@ -232,7 +240,10 @@ const FLEET_FINDINGS: Record<string, HealthFinding> = {
     severity: "attention",
     title: "The server has not answered the request for other vessels",
     detail: "Your own data is still sent. This side asks again every minute.",
-    steps: ["Update Edge Link on the receiving server to 4.4.0 or later."]
+    steps: [
+      "On the receiving server, check that Signal K knows its own vessel: set its MMSI or UUID.",
+      "Check that no other connection sends for this vessel."
+    ]
   }
 };
 

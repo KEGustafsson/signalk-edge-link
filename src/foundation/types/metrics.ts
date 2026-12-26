@@ -112,11 +112,11 @@ export interface ClientLinkStatus {
  */
 export type LinkEvent =
   | "refused-key"
-  | "refused-epoch"
-  | "refused-headers"
+  | "refused-version"
   | "refused-format"
   | "refused-mode"
   | "reply-unreadable"
+  | "reply-version"
   | "reply-foreign"
   | "send-failed";
 
@@ -163,11 +163,12 @@ export interface Metrics {
   naksSent?: number;
   duplicatePackets?: number;
   dataPacketsReceived?: number;
-  /** DATA packets rejected by the anti-replay window (H3). */
+  /** Packets refused because they have arrived before, or may have (H3). DATA that its session
+   *  has a record of counts in `duplicatePackets` instead. */
   replayedPackets?: number;
-  /** Packets refused because the peers disagree about `epochBoundAuth`. */
+  /** Packets refused because their client runs a version before 5.0.0. */
   epochAuthMismatches?: number;
-  /** Packets refused because no HELLO has established this peer's epoch yet. */
+  /** Packets refused because no HELLO of their client has come from the same address. */
   epochAuthPending?: number;
   /** Control packets dropped because their source was not a configured peer. */
   rejectedControlPackets?: number;
@@ -192,7 +193,7 @@ export interface Metrics {
   lastAcceptedAt?: number;
   /** performance.now() of the last value that is not this plugin's own telemetry. */
   lastVesselDataAt?: number;
-  /** Receive-side gaps given up on after exhausting NAK rounds. */
+  /** Missing DATA packets given up on: after the NAK rounds, or as the client has no more. */
   abandonedSequences?: number;
   /** Received updates whose source reference named a source this server did
    *  not hold; each left out of the source registry. */
@@ -251,18 +252,14 @@ export interface FleetMetrics {
   /** Uplink deltas and METADATA entries dropped because their context belongs
    *  to another member. */
   originDrops: number;
-  /** HELLOs whose vessel was already declared by another session (newest wins). */
+  /** Vessels that moved to another client, which started later. */
   identityConflicts: number;
   /** Fleet HELLOs refused: unreadable `fleet` field, or the server's own vessel. */
   identityRejected: number;
   /** Fleet HELLOs left unanswered because the server's own vessel ID is not
    *  resolved yet (no mmsi or uuid) and includeServerVessel is off. */
   helloDeferred: number;
-  /**
-   * Fleet HELLOs ignored as replays: from another session with a `timestamp`
-   * not newer than the vessel owner's newest accepted HELLO, or on a fleet
-   * session with a `timestamp` not newer than the HELLO it was accepted with.
-   */
+  /** Fleet HELLOs ignored because the vessel is with a client that started later. */
   replayedHellos: number;
   keepalivesSent: number;
   snapshotsSent: number;

@@ -214,8 +214,9 @@ function reportSendDeltaError(ctx: ClientContext, error: unknown): void {
 }
 
 /**
- * Serialize → compress → encrypt → build the v2 DATA packet. Returns the
- * captured pre-build sequence (buildDataPacket advances it) and the packet.
+ * Serialize → compress → encrypt → build the v2 DATA packet → store it in the
+ * retransmit queue. Returns the captured pre-build sequence (buildDataPacket
+ * advances it) and the packet.
  */
 async function buildDataPacket(
   ctx: ClientContext,
@@ -242,6 +243,11 @@ async function buildDataPacket(
     messagepack: !!options.useMsgpack,
     pathDictionary: !!options.usePathDictionary
   });
+  // At once, before anything can build a HELLO: that tells the server the oldest packet in the
+  // queue. And before sending: if the send throws (EMSGSIZE, ENOBUFS after retries, socket
+  // closed mid-send, send timeout), the next NAK retransmits it. Otherwise the server would ask
+  // forever for a packet that the client does not have.
+  ctx.retransmitQueue.add(seq, packet);
 
   if (packet.length > MAX_SAFE_UDP_PAYLOAD) {
     app.debug(
@@ -269,7 +275,7 @@ function recordDataSend(
 
   recordSentDataPacket(ctx, packet, udpAddress, udpPort);
 
-  // The queue entry is added before the send (see sendDelta) so a failed send
+  // The queue entry is added before the send (see buildDataPacket) so a failed send
   // stays recoverable; here we only maintain depth and age-pruning.
   metrics.queueDepth = retransmitQueue.getSize();
   pruneRetransmitQueue(ctx, "send");
@@ -344,13 +350,6 @@ export async function sendDelta(
   }
   const { seq, packet, sentCount } = built;
 
-  // Enqueue BEFORE sending. `buildDataPacket` has already consumed the
-  // sequence number, so if the send throws (EMSGSIZE, ENOBUFS after retries,
-  // socket closed mid-send, send timeout) and we enqueued afterwards, the
-  // packet would be neither sent nor recoverable: the server sees a gap it
-  // NAKs forever and the client cannot answer, freezing the cumulative ACK.
-  // Queued-then-failed is recoverable — the next NAK retransmits it.
-  ctx.retransmitQueue.add(seq, packet);
   // The wait for an ACK starts with the first packet sent while nothing was
   // unanswered, not at the last ACK before a quiet period.
   ctx.mut.unansweredSince ??= performance.now();

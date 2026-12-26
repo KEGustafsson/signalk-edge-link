@@ -20,7 +20,6 @@
  * @module transport/pipeline/reliable-server/fleet
  */
 
-import type { HelloOrder } from "./fleet-replay";
 import * as crypto from "node:crypto";
 import { RetransmitQueue } from "../../reliability/retransmit-queue";
 import type { FleetIdentity } from "../../../codec/fleet-identity";
@@ -38,8 +37,7 @@ import {
   type ResolvedFleetConfig
 } from "../../fleet/common";
 import type { Delta, DeltaUpdate, PathFilterConfig } from "../../../foundation/types";
-import type { ServerContext, ClientSession } from "./context";
-import { bindBuilderEpochForPeer } from "./context";
+import { isEarlierStart, type ClientRun, type ClientSession, type ServerContext } from "./context";
 import { sendUDP } from "./sessions";
 import { collectUpdate, makeRoomInPending, pendingKey, type PutPending } from "./fleet-meta";
 import {
@@ -103,8 +101,6 @@ export interface FleetSessionState {
   rateFactor: number;
   lastBackoffAt: number;
   lastRateIncreaseAt: number;
-  /** Order of the newest fleet HELLO this session was accepted with. */
-  lastHello: HelloOrder;
   /**
    * A FLEET_ACK or FLEET_NAK naming this stream has arrived, so the client
    * receives at its source address. Until then the stream has at most one
@@ -122,10 +118,8 @@ export interface FleetSessionState {
 /** Server-wide fleet state, present only when `fleetSharing.enabled`. */
 export interface FleetServerState {
   config: ResolvedFleetConfig;
-  /** Declared vessel context → session key of its current owner. */
-  members: Map<string, string>;
-  /** Vessel context → order of its newest accepted HELLO (replay guard). */
-  helloMarks: Map<string, HelloOrder>;
+  /** Declared vessel context → epoch of the run that it belongs to, see {@link ownerOf}. */
+  members: Map<string, number>;
   /** Context → member vessels that uplink it → when last seen (fleet-relay). */
   relays: Map<string, Map<string, number>>;
   /** Tree snapshot reused by joins within SNAPSHOT_REUSE_MS of each other,
@@ -157,7 +151,6 @@ export function createFleetServerState(ctx: Pick<ServerContext, "state">): Fleet
   return {
     config: resolveFleetConfig(fleetOptions),
     members: new Map(),
-    helloMarks: new Map(),
     relays: new Map(),
     snapshotCache: null,
     unsubscribes: [],
@@ -195,19 +188,18 @@ export function secretKeyOf(ctx: ServerContext): string {
   return ctx.state.options?.secretKey ?? "";
 }
 
-/** The accepted session owning `context`, or null. Prunes stale entries. */
-export function memberSession(ctx: ServerContext, context: string): ClientSession | null {
-  const key = ctx.fleet?.members.get(context);
-  if (!key) {
-    return null;
-  }
-  const session = ctx.clientSessions.get(key);
-  if (!session || session.fleet?.self !== context) {
-    // Session expired, was evicted, or left the fleet.
-    ctx.fleet!.members.delete(context);
-    return null;
-  }
-  return session;
+/**
+ * The client that a vessel belongs to, or null. It keeps the vessel for as long as it shows that it
+ * is in the fleet: also when its session had to end because the server is full. After that, its
+ * stream ends, too. If it is still there, it says HELLO when nothing comes any more.
+ */
+export function ownerOf(ctx: ServerContext, context: string): ClientRun | null {
+  const run = ctx.runs.get(ctx.fleet?.members.get(context) ?? -1);
+  if (run && performance.now() - run.inFleetAt <= ctx.SESSION_IDLE_TTL_MS) return run;
+  ctx.fleet?.members.delete(context);
+  const session = run && ctx.clientSessions.get(run.key);
+  if (session) endStream(ctx, session);
+  return null;
 }
 
 export function acceptedSessions(ctx: ServerContext): ClientSession[] {
@@ -246,17 +238,27 @@ export function serverSelf(ctx: ServerContext): string | null {
   return fleet.serverSelf;
 }
 
-/** Take `session` out of the fleet, releasing its vessel claim. */
-export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
+/** End the fleet stream of a session. Its client keeps the vessel. */
+export function endStream(ctx: ServerContext, session: ClientSession): void {
   if (!session.fleet) {
     return;
-  }
-  if (ctx.fleet?.members.get(session.fleet.self) === session.key) {
-    ctx.fleet.members.delete(session.fleet.self);
   }
   session.fleet.retransmitQueue.clear();
   session.fleet = null;
   refreshMemberCount(ctx);
+}
+
+/** The vessel of a client belongs to nobody any more. */
+export function freeVessel(ctx: ServerContext, { epoch }: ClientRun): void {
+  for (const [context, owner] of ctx.fleet?.members ?? []) {
+    if (owner === epoch) ctx.fleet!.members.delete(context);
+  }
+}
+
+/** Take a client out of the fleet: its stream ends, and its vessel is free. */
+export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
+  endStream(ctx, session);
+  freeVessel(ctx, session.run);
 }
 
 /**
@@ -266,13 +268,17 @@ export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
  * next HELLO is answered with a refusal.
  */
 function dropServerSelfClaim(ctx: ServerContext, self: string): void {
-  const claimant = memberSession(ctx, self);
+  const claimant = ownerOf(ctx, self);
   if (!claimant) {
     return;
   }
   ensureFleetMetrics(ctx.metrics).identityRejected++;
   ctx.app.debug(`[fleet] ${claimant.key} declared the server's own vessel; removed from the fleet`);
-  leaveFleet(ctx, claimant);
+  ctx.fleet!.members.delete(self);
+  const session = ctx.clientSessions.get(claimant.key);
+  if (session) {
+    endStream(ctx, session);
+  }
 }
 
 /** §15.6 rules 1-2: may `context` be sent to `session`? */
@@ -293,7 +299,7 @@ function contextInScope(ctx: ServerContext, session: ClientSession, context: str
   // A member's own vessel always goes out: its data enters the hub only from
   // its owner (origin authority), so a copy this session once uplinked (an
   // AIS target, say) is not its own data.
-  if (memberSession(ctx, context)) {
+  if (ownerOf(ctx, context)) {
     return true;
   }
   // Scope `all` adds every other context, except those this session's vessel
@@ -441,7 +447,6 @@ export function createSessionState(ctx: ServerContext, identity: FleetIdentity):
     rateFactor: 1,
     lastBackoffAt: 0,
     lastRateIncreaseAt: Date.now(),
-    lastHello: { epoch: 0, ts: 0 },
     confirmed: false,
     unconfirmedSentAt: 0,
     highestLost: null
@@ -466,9 +471,9 @@ export async function sendHelloAck(
   if (accepted && session.fleet) {
     body.fleet = { stream: session.fleet.stream, maxBytesPerSec: session.fleet.bytesPerSec };
   }
-  bindBuilderEpochForPeer(ctx, session.key);
-  const packet = ctx.packetBuilder.buildHelloAckPacket(body, { secretKey: secretKeyOf(ctx) });
-  await sendUDP(ctx, packet, { address: session.address, port: session.port });
+  const { run } = session;
+  const packet = run.packetBuilder.buildHelloAckPacket(body, { secretKey: secretKeyOf(ctx) });
+  await sendUDP(ctx, packet, run);
   if (session.fleet) {
     session.fleet.lastSentAt = Date.now();
   }
@@ -526,13 +531,14 @@ export function queueJoinSnapshots(
 export function fleetOriginRejected(
   ctx: ServerContext,
   delta: Delta,
-  session: ClientSession | null
+  session: ClientSession
 ): boolean {
-  if (!ctx.fleet || !session || typeof delta.context !== "string") {
+  if (!ctx.fleet || typeof delta.context !== "string") {
     return false;
   }
-  const owner = memberSession(ctx, delta.context);
-  if (!owner || owner === session) {
+  const owner = ownerOf(ctx, delta.context);
+  // A late or recorded HELLO can have made an earlier start of this client the owner.
+  if (!owner || owner === session.run || isEarlierStart(owner, session.run)) {
     return false;
   }
   ensureFleetMetrics(ctx.metrics).originDrops++;

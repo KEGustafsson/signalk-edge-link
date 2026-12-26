@@ -199,7 +199,6 @@ describe("fleet sharing over real sockets", () => {
       deltas: [],
       startedAt: performance.now(),
       monitoring: null,
-      connectionEpoch: Date.now(),
       options: {
         secretKey: KEY,
         udpPort: hubPort,
@@ -230,10 +229,7 @@ describe("fleet sharing over real sockets", () => {
 
   test.each([
     ["defaults", {}],
-    [
-      "msgpack + path dictionary + epochBoundAuth",
-      { useMsgpack: true, usePathDictionary: true, epochBoundAuth: true }
-    ]
+    ["msgpack + path dictionary", { useMsgpack: true, usePathDictionary: true }]
   ])("three vessels each receive the other two (%s)", async (_name, codec) => {
     const hub = await makeHub(codec);
     const vessels = [];

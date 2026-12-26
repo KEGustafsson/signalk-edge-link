@@ -10,6 +10,7 @@
  */
 
 import { serialAhead, serialDistance } from "../../foundation/serial";
+import type { ReplayWindow } from "./replay-window";
 
 interface SequenceTrackerConfig {
   maxOutOfOrder?: number;
@@ -21,6 +22,11 @@ interface SequenceTrackerConfig {
   maxNakRounds?: number;
   /** Called when a sequence is given up on and the window advances past it. */
   onGapAbandoned?: (sequence: number) => void;
+  /**
+   * Whether anything has come from the sender in the last `ms`. If not, the link can be down, and
+   * then no NAK arrives. Default: always true.
+   */
+  heardWithin?: (ms: number) => boolean;
   /**
    * Double the NAK re-arm interval after each round, starting from
    * max(nakTimeout, RTT estimate) and capped at `maxNakInterval`. Off by
@@ -65,7 +71,10 @@ export class SequenceTracker {
    * Insertion order is abandonment order.
    */
   private _abandoned: Set<number>;
-  /** Newest abandoned sequence dropped from `_abandoned`; still undelivered. */
+  /**
+   * Up to this sequence, nothing counts as delivered here: it was abandoned and is not listed any
+   * more, or it has arrived at an earlier receiver.
+   */
   private _lostBarrier: number | null;
   nakBackoff: boolean;
   maxNakInterval: number;
@@ -90,6 +99,7 @@ export class SequenceTracker {
   /** Sequences permanently given up on, for operator diagnostics. */
   abandonedCount: number;
   onGapAbandoned: (sequence: number) => void;
+  heardWithin: (ms: number) => boolean;
   private _nakAttempts: Map<number, number>;
   // Sequences whose NAK timer has fired and are still missing, awaiting the
   // next coalesced flush. Insertion order is ascending (timers are scheduled
@@ -115,6 +125,7 @@ export class SequenceTracker {
     this.maxNakRounds = config.maxNakRounds ?? 5;
     this.abandonedCount = 0;
     this.onGapAbandoned = config.onGapAbandoned || (() => {});
+    this.heardWithin = config.heardWithin || (() => true);
     this._nakAttempts = new Map();
     this._pendingNAKs = new Set();
     this._nakFlushTimer = null;
@@ -169,6 +180,48 @@ export class SequenceTracker {
   }
 
   /**
+   * Go on where the last receiver of this sender has ended. This one does not have the values
+   * that have arrived there, so nothing that comes can build on them.
+   */
+  begin(arrived: ReplayWindow): void {
+    if (arrived.expected === null) return;
+    this.resume(arrived);
+    this._lostBarrier = (arrived.expected - 1) >>> 0;
+  }
+
+  /**
+   * Go on with a sender that still has everything from the oldest one on that has not arrived,
+   * and nothing from before. So what was given up too early is missed again.
+   * `wasElsewhere`: what is missing before may have arrived at another receiver.
+   */
+  resume(arrived: ReplayWindow, wasElsewhere = false): void {
+    const { oldest, expected } = arrived;
+    const next = expected ?? oldest;
+    const max = this.maxGapTracking;
+    const first = serialDistance(oldest, next) > max ? (next - max) >>> 0 : oldest;
+    if (wasElsewhere && this.expectedSeq !== null && serialAhead(first, this.expectedSeq)) {
+      this.seed(first);
+      this._lostBarrier = (first - 1) >>> 0;
+    }
+    while (this.expectedSeq !== null && serialAhead(first, this.expectedSeq)) {
+      // Of more than can be tracked, only the last one is listed as lost.
+      if (serialDistance(this.expectedSeq, first) > max) this.seed(first - 1);
+      this._abandonSequence(this.expectedSeq);
+    }
+    const lost = this.latestUndeliveredBefore(first);
+    const barrier = this._lostBarrier;
+    const missing = arrived.missing(first);
+    this.seed(missing[0] ?? next);
+    this._lostBarrier =
+      barrier !== null && (lost === null || serialAhead(barrier, lost)) ? barrier : lost;
+    for (let s = first; s !== next; s = (s + 1) >>> 0) this.receivedSeqs.add(s);
+    for (const s of missing) {
+      this.receivedSeqs.delete(s);
+      this._scheduleNAK(s);
+    }
+  }
+
+  /**
    * Stop listing an abandoned sequence individually. It stays undelivered, so
    * it becomes the barrier {@link latestUndeliveredBefore} reports.
    * @private
@@ -180,28 +233,10 @@ export class SequenceTracker {
     }
   }
 
-  /**
-   * Returns true if seq is ahead of reference in uint32 serial number space.
-   * @private
-   */
-  private _isAhead(seq: number, reference: number): boolean {
-    return serialAhead(seq, reference);
-  }
-
-  /**
-   * Returns true if seq is behind reference in uint32 serial number space.
-   * @private
-   */
-  private _isBehind(seq: number, reference: number): boolean {
-    return serialAhead(reference, seq);
-  }
-
-  /**
-   * Forward uint32 distance from `from` to `to` (modulo 2^32).
-   * @private
-   */
-  private _distanceForward(from: number, to: number): number {
-    return serialDistance(from, to);
+  /** Whether more is missing before a sequence than can be tracked. */
+  isTooFarAhead(sequence: number): boolean {
+    if (this.expectedSeq === null || !serialAhead(sequence >>> 0, this.expectedSeq)) return false;
+    return serialDistance(this.expectedSeq, sequence >>> 0) > this.maxGapTracking;
   }
 
   /**
@@ -246,7 +281,7 @@ export class SequenceTracker {
     }
 
     // Packet is behind the expected window — treat as late arrival or resync trigger
-    if (this._isBehind(sequence, this.expectedSeq)) {
+    if (serialAhead(this.expectedSeq, sequence)) {
       this._processBehind(sequence, result);
       return result;
     }
@@ -265,7 +300,7 @@ export class SequenceTracker {
 
     if (sequence === this.expectedSeq) {
       this._processInOrder(result);
-    } else if (this._isAhead(sequence, this.expectedSeq)) {
+    } else if (serialAhead(sequence, this.expectedSeq)) {
       this._processAhead(sequence, result);
     }
 
@@ -278,7 +313,7 @@ export class SequenceTracker {
    * @private
    */
   private _processBehind(sequence: number, result: ProcessSequenceResult): void {
-    const behindDistance = this._distanceForward(sequence, this.expectedSeq!);
+    const behindDistance = serialDistance(sequence, this.expectedSeq!);
     if (behindDistance > this.behindResyncThreshold) {
       this._resync(sequence);
       result.inOrder = true;
@@ -288,12 +323,11 @@ export class SequenceTracker {
 
     // A sequence just behind the baseline was never seen: the baseline is
     // whichever packet arrived first, or a seed announced after this packet was
-    // sent (a HELLO retry carries a later sequence than DATA still in flight).
-    // Accept it as new while it is inside the tracked range, so a repeat is
-    // caught as a duplicate.
+    // sent. Accept it as new while it is inside the tracked range, so a repeat
+    // is caught as a duplicate.
     if (
       this._firstSeq !== null &&
-      this._isBehind(sequence, this._firstSeq) &&
+      serialAhead(this._firstSeq, sequence) &&
       behindDistance <= this.maxOutOfOrder
     ) {
       this.receivedSeqs.add(sequence);
@@ -341,15 +375,15 @@ export class SequenceTracker {
    * @private
    */
   private _processAhead(sequence: number, result: ProcessSequenceResult): void {
-    // Gap detected - record missing sequences
-    const gapSize = this._distanceForward(this.expectedSeq!, sequence);
-    if (gapSize > this.maxGapTracking) {
+    if (this.isTooFarAhead(sequence)) {
       this._resync(sequence);
       result.inOrder = true;
       result.resynced = true;
       return;
     }
 
+    // Gap detected - record missing sequences
+    const gapSize = serialDistance(this.expectedSeq!, sequence);
     let candidate = this.expectedSeq!;
     for (let i = 0; i < gapSize; i++) {
       if (!this.receivedSeqs.has(candidate)) {
@@ -360,39 +394,6 @@ export class SequenceTracker {
     }
 
     this._cleanupOldSequences();
-  }
-
-  /**
-   * Get list of sequences that are missing in the forward tracking window:
-   * sequences between `expectedSeq` and the furthest buffered-ahead sequence
-   * that have not yet been received.
-   *
-   * @returns Array of missing sequence numbers
-   */
-  getMissingSequences(): number[] {
-    if (this.expectedSeq === null) {
-      return [];
-    }
-    // Find how far ahead the furthest buffered sequence is.
-    let furthestAhead = 0;
-    for (const seq of this.receivedSeqs) {
-      const distance = this._distanceForward(this.expectedSeq, seq);
-      if (distance > 0 && distance < 0x80000000) {
-        furthestAhead = Math.max(furthestAhead, distance);
-      }
-    }
-    if (furthestAhead === 0) {
-      return [];
-    }
-    const missing: number[] = [];
-    const windowSize = Math.min(this.maxOutOfOrder, furthestAhead);
-    for (let i = 0; i < windowSize; i++) {
-      const seq = (this.expectedSeq + i) >>> 0;
-      if (!this.receivedSeqs.has(seq)) {
-        missing.push(seq);
-      }
-    }
-    return missing;
   }
 
   /**
@@ -409,9 +410,9 @@ export class SequenceTracker {
 
   /**
    * Reset and take the baseline from the sender's announced next sequence
-   * (the HELLO header sequence) instead of the first DATA that happens to
-   * arrive. A lost or reordered first packet is then NAKed, and a packet of
-   * an unrelated sequence space cannot become the baseline.
+   * instead of the first DATA that happens to arrive. A lost or reordered first
+   * packet is then NAKed, and a packet of an unrelated sequence space cannot
+   * become the baseline.
    */
   seed(nextSequence: number): void {
     this.reset();
@@ -449,32 +450,31 @@ export class SequenceTracker {
 
   /**
    * The newest sequence before `sequence` that was not delivered: still
-   * missing in the forward window, or abandoned. Null when every earlier
-   * sequence the tracker knows of was delivered.
+   * missing in the forward window, abandoned, or not after the barrier. Null
+   * when every earlier sequence the tracker knows of was delivered.
    */
   latestUndeliveredBefore(sequence: number): number | null {
     const seq = sequence >>> 0;
-    if (this.expectedSeq !== null && this._isAhead(seq, this.expectedSeq)) {
-      const span = Math.min(this._distanceForward(this.expectedSeq, seq), this.maxGapTracking);
+    const barrier = this._lostBarrier;
+    if (barrier !== null && !serialAhead(seq, barrier)) {
+      return (seq - 1) >>> 0;
+    }
+    if (this.expectedSeq !== null && serialAhead(seq, this.expectedSeq)) {
+      const span = Math.min(serialDistance(this.expectedSeq, seq), this.maxGapTracking);
       for (let i = 1; i <= span; i++) {
         const candidate = (seq - i) >>> 0;
-        if (!this.isDelivered(candidate)) {
+        if (candidate === barrier || !this.isDelivered(candidate)) {
           return candidate;
         }
       }
     }
     let latest: number | null = null;
     for (const a of this._abandoned) {
-      if (this._isBehind(a, seq) && (latest === null || this._isAhead(a, latest))) {
+      if (serialAhead(seq, a) && (latest === null || serialAhead(a, latest))) {
         latest = a;
       }
     }
-    const barrier = this._lostBarrier;
-    if (
-      barrier !== null &&
-      this._isBehind(barrier, seq) &&
-      (latest === null || this._isAhead(barrier, latest))
-    ) {
+    if (barrier !== null && (latest === null || serialAhead(barrier, latest))) {
       latest = barrier;
     }
     return latest;
@@ -515,7 +515,7 @@ export class SequenceTracker {
    * Schedule a NAK callback for a missing sequence
    * @private
    */
-  private _scheduleNAK(sequence: number, delay: number = this.nakTimeout): void {
+  private _scheduleNAK(sequence: number, delay: number = this.nakTimeout, round = 1): void {
     if (this.nakTimers.has(sequence)) {
       return;
     }
@@ -527,7 +527,7 @@ export class SequenceTracker {
     if (this.nakTimers.size >= this.maxGapTracking) {
       let oldestSeq: number | null = null;
       for (const s of this.nakTimers.keys()) {
-        if (oldestSeq === null || this._isBehind(s, oldestSeq)) {
+        if (oldestSeq === null || serialAhead(oldestSeq, s)) {
           oldestSeq = s;
         }
       }
@@ -547,8 +547,10 @@ export class SequenceTracker {
         // bound is `>` and not `>=`: at `>=` the maxNakRounds'th NAK was
         // abandoned instead of sent, giving the sender only maxNakRounds - 1
         // chances.
-        const attempts = (this._nakAttempts.get(sequence) ?? 0) + 1;
-        if (attempts > this.maxNakRounds) {
+        // While the sender is silent, the rounds begin anew.
+        const isSilent = !this.heardWithin(Math.max(delay, this.maxNakInterval));
+        const attempts = isSilent ? 0 : (this._nakAttempts.get(sequence) ?? 0) + 1;
+        if (attempts > this.maxNakRounds && this.heardWithin(delay)) {
           // The sender has had maxNakRounds chances; assume the packet is gone
           // for good rather than pinning the window on it indefinitely.
           this._abandonSequence(sequence);
@@ -559,7 +561,7 @@ export class SequenceTracker {
         this._scheduleNAKFlush();
         // Re-arm so the retry cadence does not depend on another ahead-packet
         // arriving to reschedule it.
-        this._scheduleNAK(sequence, this._retryDelay(attempts));
+        this._scheduleNAK(sequence, this._retryDelay(round), round + 1);
       }
     }, delay);
 
@@ -567,17 +569,17 @@ export class SequenceTracker {
   }
 
   /**
-   * Delay before the round after `attempts` NAKs. With backoff the rounds are
-   * spaced base × 1, 2, 4, 8 … (base = max(nakTimeout, RTT estimate)), so the
-   * give-up time grows with the peer's RTT.
+   * Delay after a NAK round. With backoff the rounds are spaced base × 1, 2,
+   * 4, 8 … (base = max(nakTimeout, RTT estimate)), so the give-up time grows
+   * with the peer's RTT.
    * @private
    */
-  private _retryDelay(attempts: number): number {
+  private _retryDelay(round: number): number {
     if (!this.nakBackoff) {
       return this.nakTimeout;
     }
     const base = Math.max(this.nakTimeout, this.rttEstimate);
-    return Math.min(base * 2 ** Math.min(attempts - 1, 16), this.maxNakInterval);
+    return Math.min(base * 2 ** Math.min(round - 1, 16), this.maxNakInterval);
   }
 
   /**
@@ -628,7 +630,7 @@ export class SequenceTracker {
     // during iteration, which can cause entries to be silently skipped in V8.
     const toDelete: number[] = [];
     for (const seq of this.receivedSeqs) {
-      if (this._isBehind(seq, cutoff)) {
+      if (serialAhead(cutoff, seq)) {
         toDelete.push(seq);
       }
     }
@@ -640,7 +642,7 @@ export class SequenceTracker {
     if (this._abandoned.size > 0) {
       const oldest = (this.expectedSeq! - this.behindResyncThreshold) >>> 0;
       for (const a of [...this._abandoned]) {
-        if (this._isBehind(a, oldest)) {
+        if (serialAhead(oldest, a)) {
           this._forgetAbandoned(a);
         }
       }

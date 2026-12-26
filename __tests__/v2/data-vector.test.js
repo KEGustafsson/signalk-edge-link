@@ -11,6 +11,7 @@ const zlib = require("zlib");
 const { PacketBuilder, PacketParser } = require("../../lib/packet");
 const { decryptBinary } = require("../../lib/crypto");
 
+const EPOCH = 3565158400123456;
 const KEY_HEX = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const IV = Buffer.from("a0a1a2a3a4a5a6a7a8a9aaab", "hex");
 const BROTLI = Buffer.from(
@@ -18,7 +19,7 @@ const BROTLI = Buffer.from(
   "hex"
 );
 const PACKET =
-  "534b030113000000640000007f1e1da0a1a2a3a4a5a6a7a8a9aaabfd7e7c8d69c56ea42b939a925d72224f8c4d33813f2effa93edd13db1add2fc537df287567efbad9df613f35080c88510b99d094605cb1e37d86ac052d5ecc7180dee2d42ea06e47bde5c9a3d1d36e1e7a80c06ed6147d0ad89d8021ffeda10d0e05e61fa8e1e5392fc75093f9db36260fcba5";
+  "534b030133000000640000007fb9e1a0a1a2a3a4a5a6a7a8a9aaabfd7e7c8d69c56ea42b939a925d72224f8c4d33813f2effa93edd13db1add2fc537df287567efbad9df613f35080c88510b99d094605cb1e37d86ac052d5ecc7180dee2d42ea06e47bde5c9a3d1d36e1e7a80c06ed6147d0ad89d8021ffeda10d0e05e6b1617f4452346acb5ad1d5b4b0890577";
 const PLAINTEXT =
   '[{"context":"vessels.self","updates":[{"values":[{"path":"navigation.speedOverGround","value":3.5}]}]}]';
 
@@ -46,32 +47,35 @@ describe("authenticated DATA test vector (spec §3)", () => {
     const builder = new PacketBuilder({
       protocolVersion: 3,
       secretKey: KEY_HEX,
-      authenticatedHeaders: true,
+      connectionEpoch: EPOCH,
       initialSequence: 100
     });
     const packet = builder.buildDataPacket(gcm(), { compressed: true, encrypted: true });
     expect(packet.toString("hex")).toBe(PACKET);
   });
 
-  test("the trailing HMAC tag covers header bytes 0-12 and the GCM output", () => {
+  test("the trailing HMAC tag covers header bytes 0-12, the GCM output and the epoch", () => {
     const packet = Buffer.from(PACKET, "hex");
     const body = gcm();
     expect(packet.length).toBe(15 + body.length + 16);
     expect(packet.readUInt32BE(9)).toBe(body.length + 16);
+    const epoch = Buffer.alloc(8);
+    epoch.writeBigUInt64BE(BigInt(EPOCH));
     const tag = crypto
       .createHmac("sha256", Buffer.from(KEY_HEX, "hex"))
       .update(packet.subarray(0, 13))
       .update(body)
+      .update(epoch)
       .digest()
       .subarray(0, 16);
     expect(packet.subarray(15 + body.length).equals(tag)).toBe(true);
   });
 
   test("the parser authenticates and the payload decrypts to the plaintext", () => {
-    const parser = new PacketParser({ secretKey: KEY_HEX, authenticatedHeaders: true });
-    const parsed = parser.parseHeader(Buffer.from(PACKET, "hex"), { secretKey: KEY_HEX });
+    const parser = new PacketParser({ secretKey: KEY_HEX });
+    const parsed = parser.parseHeader(Buffer.from(PACKET, "hex"), { epoch: EPOCH });
     expect(parsed.sequence).toBe(100);
-    expect(parsed.flags.authenticatedHeader).toBe(true);
+    expect(parsed.flags).toMatchObject({ authenticatedHeader: true, epochBoundAuth: true });
     const decrypted = decryptBinary(parsed.payload, KEY_HEX);
     expect(zlib.brotliDecompressSync(decrypted).toString()).toBe(PLAINTEXT);
   });

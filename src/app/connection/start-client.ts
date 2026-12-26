@@ -13,7 +13,7 @@
  */
 
 import dgram from "dgram";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import Monitor from "ping-monitor";
 import {
   PacketLossTracker,
@@ -31,13 +31,6 @@ import { loadConfigFileSafe } from "../../foundation/config-io";
 import { resolveMonotonicEpoch } from "../../transport/reliability/connection-epoch";
 import { createWatcherWithRecovery, initializePersistentStorage } from "../config/watcher";
 import type { ConnectionContext } from "./context";
-
-/** Persisted-epoch file path for a connection, beside its other runtime files. */
-function epochFilePath(ctx: ConnectionContext): string | null {
-  return ctx.state.deltaTimerFile
-    ? join(dirname(ctx.state.deltaTimerFile), "replay_epoch.json")
-    : null;
-}
 
 /** Load and apply the persisted delta-timer interval, falling back to default. */
 async function loadDeltaTimer(ctx: ConnectionContext): Promise<void> {
@@ -135,8 +128,8 @@ interface ReliableClient {
 
 /**
  * HELLO after the send path moved to another source port (bonding link
- * switch, or bonding coming up late). The resync variant also restarts the
- * value-dedup baseline the server session behind the new port lacks.
+ * switch, or bonding coming up late). The resync variant is for a server
+ * connection that has not had what went over the last link.
  */
 function sendLinkChangeHello(ctx: ConnectionContext, v2: ReliableClient): Promise<void> {
   const { options } = ctx;
@@ -189,10 +182,8 @@ async function initBonding(ctx: ConnectionContext, v2: ReliableClient): Promise<
  * Re-send HELLO after a bonding link change.
  *
  * A failover/failback swaps the active link socket, so packets start leaving
- * from a different source port. The server keys sessions and replay guards on
- * `address:port`, so without a fresh HELLO the new port looks like an
- * unhandshaked peer: replay enforcement cannot arm for it and the peer stays
- * unidentified, silently dropping client telemetry.
+ * from a different source port. The server takes them only from where the last
+ * HELLO came from, and answers there.
  */
 function registerBondingHandshakeHooks(ctx: ConnectionContext, v2: ReliableClient): void {
   const { app, instanceId, lifecycle } = ctx;
@@ -254,16 +245,13 @@ async function setupReliableClient(ctx: ConnectionContext): Promise<void> {
   // Bonding must be initialized BEFORE the first HELLO. `udpSendAsync` only
   // routes through a bonding link socket once `mut.bondingManager` is set, so a
   // HELLO sent earlier leaves from the plain socket's ephemeral port while all
-  // subsequent DATA leaves from the bonding link's port. The server keys
-  // sessions and replay guards on address:port, so the session that actually
-  // carries data would never see a handshake: its epoch stays 0 (disabling
-  // replay enforcement) and the peer stays unidentified (dropping all client
-  // telemetry).
+  // subsequent DATA leaves from the bonding link's port, where the server would
+  // not know whose it is.
   await initBonding(ctx, v2);
   if (lifecycle.isShuttingDown()) return;
 
   // Re-HELLO whenever the active link changes: failover moves the source port
-  // again, which the server sees as a brand-new, unhandshaked peer.
+  // again.
   registerBondingHandshakeHooks(ctx, v2);
 
   await v2.sendHello(options.udpAddress ?? "", options.udpPort);
@@ -336,7 +324,10 @@ export async function startClient(ctx: ConnectionContext): Promise<void> {
 
   // Resolve the monotonic anti-replay epoch before the pipeline (and its first
   // HELLO) is built in setupReliableClient below.
-  state.connectionEpoch = await resolveMonotonicEpoch(epochFilePath(ctx), app);
+  state.connectionEpoch = await resolveMonotonicEpoch(
+    state.deltaTimerFile ? dirname(state.deltaTimerFile) : null,
+    app
+  );
 
   // Every allocation below (keepalive interval, UDP socket, metrics and
   // congestion intervals, heartbeat interval, source-snapshot interval, bonding

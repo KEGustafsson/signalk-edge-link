@@ -155,34 +155,6 @@ describe("both ends name the fault", () => {
   const cases = [
     ["nothing wrong", {}, {}, OK, OK],
     [
-      "the client sends without epoch binding",
-      { epochBoundAuth: true },
-      {},
-      down("security-mismatch", "pass pass fail"),
-      down("data-unacknowledged", "pass pass fail")
-    ],
-    [
-      "the client binds to the epoch, the server does not",
-      {},
-      { epochBoundAuth: true },
-      OK,
-      down("reply-unreadable", "pass fail waiting")
-    ],
-    [
-      "only the client authenticates headers",
-      { authenticatedHeaders: false },
-      {},
-      down("security-mismatch", "pass pass fail"),
-      down("data-unacknowledged", "pass pass fail")
-    ],
-    [
-      "only the server authenticates headers",
-      {},
-      { authenticatedHeaders: false },
-      down("security-mismatch", "pass pass fail"),
-      down("data-unacknowledged", "pass pass fail")
-    ],
-    [
       "different keys",
       { secretKey: OTHER_KEY },
       {},

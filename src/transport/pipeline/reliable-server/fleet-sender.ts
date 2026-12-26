@@ -22,13 +22,12 @@ import {
 import { ensureFleetMetrics } from "../../fleet/common";
 import type { Delta, DeltaUpdate } from "../../../foundation/types";
 import type { ServerContext, ClientSession } from "./context";
-import { bindBuilderEpochForPeer } from "./context";
 import { withFirstSightMeta } from "./fleet-meta";
 import { budgetCovers, recoverRate, refillTokens } from "./fleet-rate";
 import { retransmitStale, sendFleetPacket } from "./fleet-recovery";
 import {
   acceptedSessions,
-  memberSession,
+  ownerOf,
   onFleetDelta,
   queueJoinSnapshots,
   refreshMemberCount,
@@ -180,10 +179,7 @@ async function sendChunk(
   if (session.fleet !== fleetSession) {
     return false;
   }
-  // Bind and build synchronously so no other destination's epoch can
-  // interleave (see bindBuilderEpochForPeer).
-  bindBuilderEpochForPeer(ctx, session.key);
-  const packet = ctx.packetBuilder.buildFleetDataPacket(
+  const packet = session.run.packetBuilder.buildFleetDataPacket(
     fleetSession.stream,
     fleetSession.nextSeq,
     encrypted,
@@ -299,7 +295,7 @@ async function flushSession(ctx: ServerContext, session: ClientSession): Promise
   }
 }
 
-/** One fleet tick: retransmit, flush, keepalive, member bookkeeping. */
+/** One fleet tick: end what has expired, retransmit, flush, keepalive, count the members. */
 export async function fleetTick(ctx: ServerContext): Promise<void> {
   if (!ctx.fleet || ctx.fleet.ticking) {
     // A tick still sending (slow socket) is not overlapped: a second one
@@ -320,6 +316,10 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
     return;
   }
   const now = Date.now();
+  // First of all, so that nothing goes to a client that is not in the fleet any more.
+  for (const context of [...ctx.fleet.members.keys()]) {
+    ownerOf(ctx, context);
+  }
   for (const session of acceptedSessions(ctx)) {
     try {
       await retransmitStale(ctx, session, now);
@@ -347,9 +347,6 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
         `[fleet] tick for ${session.key} failed: ${err instanceof Error ? err.message : String(err)}`
       );
     }
-  }
-  for (const context of [...ctx.fleet.members.keys()]) {
-    memberSession(ctx, context);
   }
   refreshMemberCount(ctx);
   const factors = acceptedSessions(ctx).map((s) => s.fleet!.rateFactor);

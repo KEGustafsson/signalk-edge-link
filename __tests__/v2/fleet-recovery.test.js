@@ -18,6 +18,7 @@ const {
   makeHub,
   makeClient,
   pump,
+  pumpUntil,
   sog,
   lastSog,
   deliverToHub,
@@ -27,7 +28,10 @@ const { processDelta } = require("../../src/app/connection/process-delta");
 const { LearnedContexts } = require("../../src/transport/pipeline/reliable-client/fleet-learned");
 const { createFleetClientRuntime } = require("../../src/transport/pipeline/reliable-client/fleet");
 const { ReplayWindow } = require("../../src/transport/reliability/replay-window");
-const { FLEET_MAX_INBOUND_PACKETS_PER_SEC } = require("../../src/foundation/constants");
+const {
+  FLEET_MAX_INBOUND_PACKETS_PER_SEC,
+  HELLO_SAFE_BYTES
+} = require("../../src/foundation/constants");
 
 /** The client's metrics tick (fleet maintenance runs in it). */
 function captureTick(c) {
@@ -55,17 +59,19 @@ function valuesFor(c, context) {
 describe("fleet client recovery", () => {
   let hub;
   let clients;
-  let realNow;
+  let clocks;
   let offset;
 
   beforeEach(() => {
-    realNow = Date.now;
     offset = 0;
-    Date.now = () => realNow() + offset;
+    clocks = [Date, performance].map((clock) => {
+      const now = clock.now.bind(clock);
+      return jest.spyOn(clock, "now").mockImplementation(() => now() + offset);
+    });
   });
 
   afterEach(() => {
-    Date.now = realNow;
+    clocks.forEach((clock) => clock.mockRestore());
     hub?.server.stop();
     for (const c of clients || []) {
       c.client.stopMetricsPublishing();
@@ -122,6 +128,44 @@ describe("fleet client recovery", () => {
     // Maintenance no longer counts the unanswered HELLOs against it.
     tick();
     expect(a.metricsApi.metrics.fleet.state).toBe("active");
+  });
+
+  test("a HELLO that is too long for some networks is repeated in short, and then in full", async () => {
+    const allow = Array.from({ length: 24 }, (_, i) => `environment.sensor${i}.pressure`);
+    const boat = makeClient("230000001", 40001, { enabled: true, pathFilter: { allow } });
+    clients = [boat];
+    await boat.client.sendHello(HUB_ADDR, HUB_PORT);
+    await wait(1100);
+    const hellos = boat.toHub.map((packet) => ({
+      isLong: packet.length > HELLO_SAFE_BYTES,
+      ...JSON.parse(packet.subarray(15, -16))
+    }));
+    expect(hellos.map(({ isLong, fleet }) => [isLong, fleet !== undefined])).toEqual([
+      [true, true],
+      [false, false],
+      [true, true]
+    ]);
+    hellos.forEach(({ capabilities }) => expect(capabilities).toContain("fleet-v1"));
+  });
+
+  // The network can take long to look up the name of the server.
+  test("and nothing of it is left to send after the client has stopped", async () => {
+    const allow = Array.from({ length: 24 }, (_, i) => `environment.sensor${i}.pressure`);
+    const boat = makeClient("230000001", 40001, { enabled: true, pathFilter: { allow } });
+    clients = [boat];
+    await boat.client.sendHello(HUB_ADDR, HUB_PORT);
+    const waiting = [];
+    const { send } = boat.state.socketUdp;
+    boat.state.socketUdp.send = (packet, port, address, done) => {
+      send(packet, port, address, () => {});
+      waiting.push(done);
+    };
+    await wait(1100);
+    expect(boat.toHub).toHaveLength(3);
+    boat.client.stop();
+    waiting.forEach((done) => done(null));
+    await wait(20);
+    expect(boat.toHub).toHaveLength(3);
   });
 
   test("a keepalive for the current stream is acknowledged, so a lost confirmation is repeated", async () => {
@@ -189,9 +233,7 @@ describe("fleet client recovery", () => {
   test("a new pipeline of the same instance keeps the vessels learned by the previous one", async () => {
     const { a, b } = await connect();
     await b.client.sendDelta([sog(b.self, 4.4)], secretKey, HUB_ADDR, HUB_PORT);
-    await pump(hub, clients);
-    await wait(250);
-    await pump(hub, clients);
+    await pumpUntil(hub, clients, () => a.state.fleetLearnedContexts.has(b.self));
     expect(a.state.fleetLearnedContexts.has(b.self)).toBe(true);
     // Socket recovery or a connection restart builds a new runtime on the
     // same instance state; the local tree still holds vessel b.

@@ -156,28 +156,6 @@ export interface ConnectionConfig {
    * drop every packet. Default false (raw bytes used as-is).
    */
   stretchAsciiKey?: boolean;
-  /**
-   * Opt-in (v3) DATA/METADATA header authentication. When true, each
-   * DATA/METADATA packet carries a trailing HMAC tag binding the header
-   * (type/flags/sequence/length) to the AEAD ciphertext, closing the
-   * unauthenticated-header gap (an on-path attacker can otherwise flip header
-   * bits such as the sequence number and recompute only the CRC). **Both peers
-   * must use the same setting** — a mismatch fails authentication and drops
-   * every DATA packet. Default TRUE in v3; set false only when both peers are
-   * configured with it off (legacy CRC-only header). Adds 16 bytes per
-   * DATA/METADATA packet.
-   */
-  authenticatedHeaders?: boolean;
-  /**
-   * Bind each DATA/METADATA/control auth tag to the connection epoch, so a
-   * captured packet only authenticates inside the epoch it was sent in. Closes
-   * the residual replay path where a spoofed source address lands on a fresh
-   * anti-replay guard that has no epoch to enforce. Default false. **Both peers
-   * must use the same setting and both must be on 4.x** — a peer that does not
-   * know the flag computes the tag without the epoch, so every packet fails
-   * authentication.
-   */
-  epochBoundAuth?: boolean;
   /** Wire protocol version (1 or 3). Legacy stored 2 is coerced to 3. Default 1. */
   protocolVersion?: number;
   /** Serialize deltas with MessagePack instead of JSON (smaller, faster). Default false. */

@@ -98,15 +98,14 @@ export const UDP_RATE_LIMIT_MAX_PACKETS = 200; // Max DATA packets per client pe
 // split across MTU-safe datagrams instead of one oversized, fragmenting packet.
 export const MAX_NAK_SEQUENCES_PER_PACKET = 256;
 
-// Anti-replay (H3). Strict sliding-window size: a DATA sequence more than this
-// many positions behind the high-water mark is rejected as a replay/too-old.
-// 1024 tolerates very large reordering while bounding per-peer memory.
+// Anti-replay (H3): how far behind the newest packet one can be that is still taken. More than
+// any network reorders. A client sends DATA again that is not acknowledged: that can be a full
+// retransmit queue, whose configurable maximum is 50000. Both are powers of two.
 export const REPLAY_WINDOW_SIZE = 1024;
-// Max per-peer anti-replay guards retained (survives session idle/eviction).
-// Kept comfortably above MAX_CLIENT_SESSIONS so guards outlive sessions; the
-// oldest guard is LRU-evicted past this cap (evicting one is itself far harder
-// than the idle-expiry replay vector this closes).
-export const MAX_REPLAY_GUARDS = 256;
+export const DATA_REPLAY_WINDOW_SIZE = 65_536;
+// How many client runs the server remembers for this. They outlive their sessions, and
+// one that has a session is never forgotten, so this is above MAX_CLIENT_SESSIONS.
+export const MAX_CLIENT_RUNS = 256;
 
 // Decompression safety
 export const MAX_DECOMPRESSED_SIZE = 10 * 1024 * 1024; // 10 MB - reject decompression bombs
@@ -194,50 +193,21 @@ export const SNAPSHOT_REPLAY_CHUNK_SIZE = 50; // Yield to event loop every N del
 
 // HELLO payload bound (UDP MTU is already a soft cap; reject anything larger)
 export const HELLO_PAYLOAD_MAX_BYTES = 4096;
+/** A HELLO up to this size fits into the smallest packet that every IPv6 network takes, 1280. */
+export const HELLO_SAFE_BYTES = 1200;
 
-// HELLO handshake retry. HELLO is unacknowledged at the packet level and a
-// single lost datagram leaves the server with no epoch for this peer, which
-// disables anti-replay enforcement for the session and drops its telemetry as
-// unidentified. Retry with exponential backoff until any control packet proves
-// the server has seen this source port.
+/** A HELLO is repeated after this long, and then at growing intervals, until the server answers. */
 export const HELLO_RETRY_BASE_MS = 1000;
-export const HELLO_RETRY_MAX_MS = 30000;
+/** The longest of them. A server that has restarted takes nothing from a client before. */
+export const HELLO_RETRY_MAX_MS = 5000;
 
 /**
- * ACK silence after which a confirmed handshake is treated as stale and the
- * client re-HELLOs.
- *
- * Confirming the handshake once is not enough: the peer can lose the session
- * it confirmed. A server restart clears its epoch and replay-guard state, and
- * a NAT/CGNAT rebind moves the client to a source port the server has never
- * handshaked. In both cases every DATA packet is then refused — on the
- * epoch-bound path it fails authentication, on the legacy path it trips the
- * unhandshaked-port rule — so no ACK is ever produced and nothing else would
- * ever prompt another HELLO. The link stays dead until the process restarts.
- *
- * Sized well above the ACK cadence and the recovery-burst window so a merely
- * quiet link is never mistaken for a lost session.
+ * A client that has waited this long for an ACK says HELLO again. That is well above the ACK
+ * cadence and the round-trip time of a satellite link.
  */
-export const HELLO_REHANDSHAKE_ACK_IDLE_MS = 30000;
-
-/** A server that answers after this long a silence gets one more HELLO: it may see a new client. */
 export const HELLO_AFTER_SILENCE_MS = 5000;
 
-/** It is repeated once after this long, as links are often lossy after an outage. */
-export const HELLO_REPEAT_MS = 30000;
-
-/**
- * Cadence for re-sending HELLO on a live link.
- *
- * HELLO_REHANDSHAKE_ACK_IDLE_MS only covers the silent-failure case. A server
- * that restarts in under that threshold while client traffic keeps flowing
- * re-mints the session from the first DATA packet — with no client identity
- * and epoch 0 — and resumes ACKing immediately, so the idle trigger never
- * fires. Telemetry then stays unattributed and anti-replay stays disarmed for
- * the remaining life of the connection. A periodic HELLO (idempotent
- * server-side) bounds that window to this cadence at the cost of one small
- * packet.
- */
+/** Cadence for re-sending HELLO on a live link. */
 export const HELLO_REFRESH_INTERVAL_MS = 300000;
 
 // Enhanced monitoring

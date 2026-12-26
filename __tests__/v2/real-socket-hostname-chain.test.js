@@ -174,6 +174,7 @@ describe("real UDP sockets, hostname-configured peers, Boat → Proxy → Cloud"
     socket.on("message", (msg, rinfo) => {
       pipeline.handleControlPacket(msg, rinfo).catch(() => {});
     });
+    await pipeline.sendHello(PEER_HOSTNAME, peerPort);
     return { socket, app, metricsApi, pipeline };
   }
 

@@ -7,10 +7,9 @@
  *   {"context":"...","updates":[{"source":{"label":"..."},
  *    "timestamp":"...","values":[{"path":"...","value":...}]}]}
  *
- * Those field names alone cost ~70-100 bytes per delta. When both
- * peers use MessagePack and have already agreed on the path
- * dictionary, we can drop the field names entirely and send the same
- * information as a positional array of arrays:
+ * Those field names alone cost ~70-100 bytes per delta. With MessagePack,
+ * we can drop them entirely and send the same information as a
+ * positional array of arrays:
  *
  *   [context, [
  *     [source, $source, timestamp, [[pathId, value], ...], [[pathId, meta], ...]],
@@ -20,8 +19,8 @@
  * The receiver knows the positional layout and reconstructs the same
  * Delta shape before handing off to the rest of the pipeline.
  *
- * **Wire-format flag**: `useCompactDeltas` — both peers must agree. This
- * flag implies `useMsgpack: true` (the gain only materializes in
+ * `useCompactDeltas` is a setting of the sender: a v3 server tells the two
+ * forms apart by itself. It requires `useMsgpack: true` (the gain only materializes in
  * binary form; JSON-mode `[...]` strings are not noticeably smaller
  * than `{...}` after Brotli). The flag is independent of
  * `usePathDictionary` — if dictionary encoding is on the path slot

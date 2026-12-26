@@ -16,7 +16,7 @@ scope: full repo
 
 - One plugin process can run multiple independent client/server connections.
 - Each connection owns its own UDP sockets, timers, file watchers, metrics, monitoring, source registry, and pipeline state.
-- Transport supports three protocol modes: v1 encrypted UDP, v2 reliable UDP, and v3 reliable UDP with authenticated control packets.
+- Transport supports two protocol modes: v1 encrypted UDP, and v3 reliable UDP with an authentication tag on every packet.
 - REST route handlers expose management, monitoring, runtime config, and metrics APIs under the Signal K plugin route prefix.
 - Browser UI and CLI are secondary management clients over the same REST surface.
 
@@ -205,7 +205,7 @@ scope: full repo
 **Authentication:**
 
 - Management API token checks live in `src/routes.ts`.
-- Transport payload auth uses AES-GCM; v3 control auth uses HMAC tags.
+- Transport payload auth uses AES-GCM; v3 packets carry HMAC tags.
 
 **Observability:**
 

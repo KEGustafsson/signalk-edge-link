@@ -10,11 +10,10 @@
  */
 
 import { isIP } from "net";
-import { PacketType, type ParsedPacket } from "../../../codec/packet-codec";
+import { PacketType, UnboundPacketError, type ParsedPacket } from "../../../codec/packet-codec";
 import type * as dgram from "dgram";
 import type { ClientContext } from "./context";
-import { ackWaitMs, receiveACK, receiveNAK } from "./reliability";
-import { confirmHelloAcknowledged, greetAfterSilence } from "./lifecycle";
+import { receiveACK, receiveNAK } from "./reliability";
 import { handleHelloAck, handleFleetData } from "./fleet";
 import { resetValueDedupState } from "../../../codec/value-dedup";
 import { resetPathThrottleState } from "../../../codec/delta-sanitizer";
@@ -54,17 +53,6 @@ function ensureHostResolved(ctx: ClientContext, host: string): void {
   refreshHostResolution(host, (message) => {
     ctx.app.debug(`Could not resolve configured peer ${host}: ${message}`);
   });
-}
-
-function handleACK(
-  ctx: ClientContext,
-  parsed: ParsedPacket,
-  rinfo: dgram.RemoteInfo,
-  onActiveLink: boolean
-): void {
-  const waitedMs = ackWaitMs(ctx);
-  receiveACK(ctx, parsed, rinfo, onActiveLink);
-  greetAfterSilence(ctx, waitedMs);
 }
 
 /**
@@ -123,7 +111,7 @@ function configuredPeerAddresses(ctx: ClientContext): Set<string> {
  * Reject control packets that did not come from a configured peer.
  *
  * Control packets are HMAC-authenticated but carry no freshness, so a captured
- * ACK/NAK stays replayable forever. Because the NAK source used to double as
+ * ACK/NAK stays replayable while this client runs. Because the NAK source used to double as
  * the retransmit destination, an attacker could spoof the source address and
  * have this client flood an arbitrary victim with retransmits (a NAK naming 256
  * sequences yields up to 256 full-size packets). Constraining the source to the
@@ -205,6 +193,16 @@ function configuredPeer(
   };
 }
 
+/** A packet of the server for this client: bound to its epoch, which its HELLO has told. */
+function readAnswer({ packetParser, connectionEpoch }: ClientContext, msg: Buffer): ParsedPacket {
+  const parsed = packetParser.parseHeader(msg, { epoch: connectionEpoch });
+  // Version 4.5.0 can bind its packets, too (`epochBoundAuth`), but it numbers them all 0.
+  if (parsed.sequence === 0 && parsed.type !== PacketType.FLEET_DATA) {
+    throw new UnboundPacketError();
+  }
+  return parsed;
+}
+
 /**
  * `linkName` names the bonding link the packet arrived on; undefined for the
  * plain client socket.
@@ -230,23 +228,17 @@ export async function handleControlPacket(
     }
     mut.monitoringHooks?.packetCapture?.capture(msg, "recv", rinfo);
 
-    // The server binds control-packet auth tags to THIS client's epoch (it
-    // learned it from our HELLO), so verification uses our own epoch.
-    const parsed = packetParser.parseHeader(msg, { epoch: ctx.connectionEpoch });
+    const parsed = readAnswer(ctx, msg);
 
     const onActiveLink = arrivedOnActiveLink(ctx, linkName);
-
-    // Any authenticated control packet on the active link proves the server
-    // has a session bound to this source port, which is what HELLO
-    // establishes.
     if (onActiveLink) {
-      confirmHelloAcknowledged(ctx);
+      mut.serverConfirmed = true;
     }
 
     const { address: peerAddress, port: peerPort } = configuredPeer(ctx, rinfo);
 
     if (parsed.type === PacketType.ACK) {
-      handleACK(
+      receiveACK(
         ctx,
         parsed,
         { address: peerAddress, port: peerPort } as dgram.RemoteInfo,
@@ -284,7 +276,8 @@ export async function handleControlPacket(
   } catch (err: unknown) {
     // Ignore parse errors (might be corrupted packet)
     metrics.malformedPackets = (metrics.malformedPackets || 0) + 1;
-    noteLinkEvent(metrics, "reply-unreadable");
+    const isOld = err instanceof UnboundPacketError;
+    noteLinkEvent(metrics, isOld ? "reply-version" : "reply-unreadable");
     app.debug(
       `Failed to parse control packet: ${err instanceof Error ? err.message : String(err)}`
     );

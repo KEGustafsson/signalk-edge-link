@@ -2,11 +2,10 @@
 
 /**
  * Unit regressions for the receive path: NAK backoff and abandoned-sequence
- * recovery (F1), seeding (F2/F3), dedup gap guard (F5).
+ * recovery (F1), seeding (F3), dedup gap guard (F5).
  */
 
 const { SequenceTracker } = require("../../lib/sequence");
-const { ReplayWindow } = require("../../lib/transport/reliability/replay-window");
 const { createValueDedupState, undedupDelta } = require("../../lib/value-dedup");
 
 const delta = (value) => ({
@@ -121,28 +120,6 @@ describe("SequenceTracker baseline (F3)", () => {
     t.processSequence(2);
     t.processSequence(5);
     expect(t.selectiveAckBitmap()).toBe((1 << 2) | (1 << 5));
-  });
-});
-
-describe("ReplayWindow seed (F2)", () => {
-  test("refuses a far jump until the seeded stream is confirmed", () => {
-    const w = new ReplayWindow();
-    w.seed(1000);
-    expect(w.accept(3_000_000_000)).toBe(false);
-    expect(w.accept(1000)).toBe(true);
-    expect(w.awaitingSeedConfirm).toBe(false);
-    // Once confirmed the window behaves as before.
-    expect(w.accept(1000 + 50_000)).toBe(true);
-  });
-
-  test("a newer same-epoch HELLO moves an unconfirmed seed forward only", () => {
-    const w = new ReplayWindow();
-    w.seed(1000);
-    w.advanceSeed(900);
-    expect(w.highestSeq).toBe(999);
-    w.advanceSeed(5000);
-    expect(w.highestSeq).toBe(4999);
-    expect(w.accept(5001)).toBe(true);
   });
 });
 

@@ -14,6 +14,8 @@ function makeApp() {
 function makeState(overrides = {}) {
   return {
     instanceId: "client-auth-test",
+    // The PacketBuilders here have the same, as a server has it from the HELLO.
+    connectionEpoch: 0,
     deltaTimerTime: 100,
     options: {
       protocolVersion: 3,
@@ -44,7 +46,8 @@ describe("pipeline-v2-client authenticated control packets", () => {
 
     const ackPacket = new PacketBuilder({
       protocolVersion: 3,
-      secretKey: state.options.secretKey
+      secretKey: state.options.secretKey,
+      initialSequence: 1
     }).buildACKPacket(12);
 
     await pipeline.handleControlPacket(ackPacket, { address: "127.0.0.1", port: 4446 });
@@ -69,7 +72,8 @@ describe("pipeline-v2-client authenticated control packets", () => {
 
     const forgedNak = new PacketBuilder({
       protocolVersion: 3,
-      secretKey: "6162636465666768696a6b6c6d6e6f707172737475767778797a313233343536"
+      secretKey: "6162636465666768696a6b6c6d6e6f707172737475767778797a313233343536",
+      initialSequence: 1
     }).buildNAKPacket([21]);
 
     await pipeline.handleControlPacket(forgedNak, { address: "127.0.0.1", port: 4446 });

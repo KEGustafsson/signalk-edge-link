@@ -6,6 +6,7 @@ const {
   RetransmissionTracker,
   AlertManager
 } = require("../../lib/monitoring");
+const { MONITORING_ALERT_COOLDOWN } = require("../../lib/constants");
 
 // ── PacketLossTracker ──
 
@@ -613,5 +614,54 @@ describe("AlertManager", () => {
       expect(critical).not.toBeNull();
       expect(critical.level).toBe("critical");
     });
+  });
+});
+
+describe("alert manager does not flap around a threshold", () => {
+  function makeManager(emit) {
+    return new AlertManager(
+      { handleMessage: emit, debug: () => {}, error: () => {} },
+      {
+        thresholds: { rtt: { warning: 200 } },
+        cooldown: MONITORING_ALERT_COOLDOWN
+      }
+    );
+  }
+
+  test("a value oscillating across the threshold raises at most once per cooldown", () => {
+    const emit = jest.fn();
+    const mgr = makeManager(emit);
+
+    // checkAll runs once a second in the real pipeline. Marginal RTT used to
+    // produce raise/clear/raise/clear — one operator notification every second.
+    let raised = 0;
+    for (let i = 0; i < 20; i++) {
+      const alert = mgr.check("rtt", i % 2 === 0 ? 205 : 195);
+      if (alert) {
+        raised++;
+      }
+    }
+
+    expect(raised).toBe(1);
+  });
+
+  test("an escalation to critical is still reported immediately", () => {
+    const emit = jest.fn();
+    const mgr = new AlertManager(
+      { handleMessage: emit, debug: () => {}, error: () => {} },
+      {
+        thresholds: { rtt: { warning: 200, critical: 500 } },
+        cooldown: MONITORING_ALERT_COOLDOWN
+      }
+    );
+
+    expect(mgr.check("rtt", 205)).toMatchObject({ level: "warning" });
+    // Worse news must not wait out the cooldown.
+    expect(mgr.check("rtt", 900)).toMatchObject({ level: "critical" });
+  });
+
+  test("the first alert for a metric is never delayed", () => {
+    const mgr = makeManager(jest.fn());
+    expect(mgr.check("rtt", 205)).toMatchObject({ level: "warning" });
   });
 });

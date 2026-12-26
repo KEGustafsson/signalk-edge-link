@@ -4,8 +4,8 @@
  * Signal K Edge Link - Reliable Server Pipeline: fleet HELLO handling
  *
  * Decrypt the client's `fleet` identity, accept or decline, answer with
- * HELLO_ACK and resolve duplicate vessel claims (newest wins), refusing
- * replayed HELLOs (protocol-v3-spec §15.3, §15.7).
+ * HELLO_ACK and resolve duplicate vessel claims: the client that started last
+ * wins (protocol-v3-spec §15.3, §15.7).
  *
  * @module transport/pipeline/reliable-server/fleet-hello
  */
@@ -17,7 +17,7 @@ import type { ServerContext, ClientSession } from "./context";
 import {
   createSessionState,
   leaveFleet,
-  memberSession,
+  ownerOf,
   queueJoinSnapshots,
   refreshMemberCount,
   secretKeyOf,
@@ -25,7 +25,6 @@ import {
   serverSelf,
   sessionRateCeiling
 } from "./fleet";
-import { helloNewer, helloOrder, helloReplayed, type HelloOrder } from "./fleet-replay";
 
 function helloRequestsFleet(info: Record<string, unknown>): boolean {
   return Array.isArray(info.capabilities) && info.capabilities.includes(FLEET_CAPABILITY);
@@ -42,6 +41,10 @@ function readHelloIdentity(
     leaveFleet(ctx, session);
     return null;
   }
+  if (info.fleet === undefined) {
+    // It would make this HELLO too long. It comes again with a later one.
+    return null;
+  }
   const identity = decodeFleetIdentity(info.fleet, secretKeyOf(ctx), {
     stretchAsciiKey: ctx.stretchAsciiKey
   });
@@ -55,40 +58,36 @@ function readHelloIdentity(
 
 /**
  * Make `session` the member for `identity.self`. Returns true when the
- * session starts a new stream (new member or client restart).
+ * session starts a new stream.
  */
 function claimMembership(
   ctx: ServerContext,
   session: ClientSession,
-  identity: FleetIdentity,
-  restarted: boolean,
-  order: HelloOrder
+  identity: FleetIdentity
 ): boolean {
-  // Newest HELLO wins a duplicate vessel claim.
-  const owner = memberSession(ctx, identity.self);
-  if (owner && owner !== session) {
+  const owner = ownerOf(ctx, identity.self);
+  if (owner && owner !== session.run) {
     ensureFleetMetrics(ctx.metrics).identityConflicts++;
     ctx.app.debug(`[fleet] ${identity.self} moved from ${owner.key} to ${session.key}`);
-    leaveFleet(ctx, owner);
+    const theirs = ctx.clientSessions.get(owner.key);
+    if (theirs) {
+      leaveFleet(ctx, theirs);
+    }
   }
   const existing = session.fleet;
-  const keepStream = !!existing && existing.self === identity.self && !restarted;
-  if (keepStream) {
-    existing!.nonce = identity.nonce;
-    existing!.pathFilter = identity.pathFilter ?? null;
+  const keepStream = existing?.self === identity.self;
+  if (existing && keepStream) {
+    existing.nonce = identity.nonce;
+    existing.pathFilter = identity.pathFilter ?? null;
     // A newer HELLO may ask for a different rate; the bucket refill caps
     // any tokens above the new depth.
-    existing!.bytesPerSec = sessionRateCeiling(ctx, identity);
+    existing.bytesPerSec = sessionRateCeiling(ctx, identity);
   } else {
-    // Carry the snapshot time across re-creation: a client that keeps
-    // advancing its epoch must not get a fresh snapshot allowance each time.
-    const lastSnapshotAt = existing?.lastSnapshotAt ?? 0;
     leaveFleet(ctx, session);
     session.fleet = createSessionState(ctx, identity);
-    session.fleet.lastSnapshotAt = lastSnapshotAt;
   }
-  session.fleet!.lastHello = order;
-  ctx.fleet!.members.set(identity.self, session.key);
+  ctx.fleet!.members.set(identity.self, session.run.epoch);
+  session.run.inFleetAt = performance.now();
   refreshMemberCount(ctx);
   return !keepStream;
 }
@@ -125,28 +124,12 @@ function deferHello(ctx: ServerContext, session: ClientSession): void {
   ctx.app.debug(`[fleet] own vessel ID not resolved yet; fleet HELLO from ${session.key} deferred`);
 }
 
-/**
- * Handle the fleet part of an authenticated HELLO. `restarted` is true when
- * the HELLO advanced the peer's epoch (client restart).
- */
+/** Handle the fleet part of a HELLO that is newer than the last one of its client. */
 export function handleFleetHello(
   ctx: ServerContext,
   session: ClientSession,
-  info: Record<string, unknown>,
-  restarted: boolean
+  info: Record<string, unknown>
 ): void {
-  const order = helloOrder(info);
-  // A client's HELLOs are strictly ordered (fleet-replay HelloOrder), so a
-  // HELLO not newer than the one this fleet session was accepted with is a
-  // replay.
-  // Checked before anything else: a replayed HELLO without a fleet request,
-  // or with a broken identity, would otherwise take the session out of the
-  // fleet and let an older HELLO claim the vessel from another address.
-  if (session.fleet && !helloNewer(order, session.fleet.lastHello)) {
-    ensureFleetMetrics(ctx.metrics).replayedHellos++;
-    ctx.app.debug(`[fleet] stale HELLO on fleet session ${session.key} ignored`);
-    return;
-  }
   const identity = readHelloIdentity(ctx, session, info);
   if (!identity) {
     return;
@@ -174,16 +157,19 @@ export function handleFleetHello(
     ctx.app.debug(`[fleet] ${session.key} declared the server's own vessel; refused`);
     leaveFleet(ctx, session);
     // Answer, so the client reports `declined` instead of waiting it out as
-    // `not-offered` and blaming the server version.
+    // `not-offered`.
     void answer(false);
     return;
   }
-  if (helloReplayed(ctx, session, identity, memberSession(ctx, identity.self), order)) {
+  const owner = ownerOf(ctx, identity.self);
+  if (owner && owner.epoch > session.run.epoch) {
+    // Of an earlier start of this client, or of another one on the vessel: somebody can have
+    // recorded it. The origin check would then drop what the vessel itself sends.
     ensureFleetMetrics(ctx.metrics).replayedHellos++;
-    ctx.app.debug(`[fleet] replayed fleet HELLO for ${identity.self} from ${session.key} ignored`);
+    ctx.app.debug(`[fleet] older fleet HELLO for ${identity.self} from ${session.key} ignored`);
     return;
   }
-  const newStream = claimMembership(ctx, session, identity, restarted, order);
+  const newStream = claimMembership(ctx, session, identity);
   void answer(true);
   if (newStream) {
     queueJoinSnapshots(ctx, session, identity.self);

@@ -1,8 +1,8 @@
 "use strict";
 
 /**
- * Signal K Edge Link — is a refused packet from this connection's own peer,
- * with another mode or security option?
+ * Signal K Edge Link — is a refused packet from this connection's own peer, in
+ * the other mode?
  *
  * A receiver refuses such a packet by its format, before it knows who sent it.
  * Only a packet that was made with the connection's key says something about the
@@ -11,7 +11,7 @@
  * @module transport/pipeline/peer-mode
  */
 
-import { CONTROL_AUTH_TAG_LENGTH, decryptBinary } from "../../codec/crypto";
+import { decryptBinary } from "../../codec/crypto";
 import { PacketType } from "../../codec/packet/constants";
 import { PacketParser } from "../../codec/packet/parser";
 import { UDP_RATE_LIMIT_WINDOW } from "../../foundation/constants";
@@ -24,7 +24,7 @@ interface ReceiveOptions {
   address?: string;
 }
 
-/** How many a receiver looks at in a second. Three are enough to tell what differs. */
+/** How many a receiver looks at in a second. Three are enough to tell the mode. */
 const MAX_LOOKS = 200;
 const MAX_LOOKS_PER_ADDRESS = 20;
 
@@ -65,38 +65,24 @@ export function isFromBasicPeer(
   }
 }
 
-/** `packet` comes from a client with this key in Advanced mode, whatever its security options. */
+/**
+ * `packet` comes from a client with this key in Advanced mode. Those that are bound to its epoch
+ * do not tell, as that is unknown here. But the data in them is encrypted with the key.
+ */
 function isFromAdvancedPeer(packet: Buffer, secretKey: string, options: ReceiveOptions): boolean {
+  const parser = new PacketParser({ secretKey, stretchAsciiKey: options.stretchAsciiKey });
   try {
-    // Checks the tag of every packet but DATA and METADATA. Theirs can be bound
-    // to an epoch that is unknown here; their payload is encrypted with the key.
-    const { type, flags, payload } = new PacketParser().parseHeader(packet, {
-      secretKey,
-      stretchAsciiKey: options.stretchAsciiKey
-    });
-    if (type === PacketType.DATA || type === PacketType.METADATA) {
-      const tagLength = flags.authenticatedHeader ? CONTROL_AUTH_TAG_LENGTH : 0;
-      decryptBinary(payload.subarray(0, payload.length - tagLength), secretKey, options);
+    const { type, payload } = parser.readHeader(packet);
+    if (type === PacketType.HELLO) {
+      parser.verify(packet);
+      return true;
     }
+    if (type !== PacketType.DATA && type !== PacketType.METADATA) return false;
+    decryptBinary(payload, secretKey, options);
     return true;
   } catch {
     return false;
   }
-}
-
-/**
- * For an Advanced receiver: note why `packet` was refused. `event` names the
- * option it lacks or has too much; with another key it says nothing about that.
- */
-export function noteOptionMismatch(
-  metrics: Metrics,
-  event: "refused-epoch" | "refused-headers",
-  packet: Buffer,
-  secretKey: string,
-  options: ReceiveOptions
-): void {
-  if (!mayLook(metrics, options)) return;
-  noteLinkEvent(metrics, isFromAdvancedPeer(packet, secretKey, options) ? event : "refused-key");
 }
 
 /** Refuse a packet with a header on a Basic (v1) receiver. */

@@ -21,13 +21,9 @@ import type { ServerContext, ClientSession } from "./context";
 const TOUCH_GRANULARITY_MS = 60_000;
 
 /** Record that `session`'s vessel uplinked `context` (called before dispatch). */
-export function noteUplink(
-  ctx: ServerContext,
-  session: ClientSession | null,
-  context: unknown
-): void {
+export function noteUplink(ctx: ServerContext, session: ClientSession, context: unknown): void {
   const fleet = ctx.fleet;
-  const self = session?.fleet?.self;
+  const self = session.fleet?.self;
   if (!fleet || !self || typeof context !== "string" || context === self) {
     return;
   }

@@ -19,6 +19,7 @@ const { SequenceTracker } = require("../../lib/sequence");
 const { RetransmitQueue } = require("../../lib/retransmit-queue");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const createMetrics = require("../../lib/metrics");
+const { greet } = require("../helpers/greet");
 const { NetworkSimulator, createSimulatedSockets } = require("../network-simulator");
 const { MAX_SAFE_UDP_PAYLOAD, BROTLI_QUALITY_HIGH } = require("../../lib/constants");
 
@@ -620,7 +621,7 @@ describe("E2E Pipeline Tests", () => {
       expect(decoded.updates[0].values[0].value.latitude).toBe(60.1695);
     });
 
-    test("v2 packet header overhead is exactly HEADER_SIZE", async () => {
+    test("v2 packet overhead is exactly HEADER_SIZE and the 16-byte tag", async () => {
       const client = createV2ClientPipeline();
 
       const delta = { 0: makeNavigationDelta() };
@@ -631,7 +632,7 @@ describe("E2E Pipeline Tests", () => {
         encrypted: true
       });
 
-      expect(v2Packet.length).toBe(encrypted.length + HEADER_SIZE);
+      expect(v2Packet.length).toBe(encrypted.length + HEADER_SIZE + 16);
     });
 
     test("heartbeat packet round-trip", () => {
@@ -680,7 +681,7 @@ describe("E2E Pipeline Tests", () => {
       setPluginStatus: jest.fn()
     };
 
-    beforeEach(() => {
+    beforeEach(async () => {
       sentPackets.length = 0;
       receivedMessages.length = 0;
       mockApp.debug.mockClear();
@@ -689,9 +690,7 @@ describe("E2E Pipeline Tests", () => {
 
       clientMetrics = createMetrics();
       clientState = {
-        // Legacy (unauthenticated) header path: this block round-trips raw
-        // packets without a configured secretKey, so opt out of the v3 default.
-        options: { useMsgpack: false, usePathDictionary: false, authenticatedHeaders: false },
+        options: { secretKey: SECRET_KEY, useMsgpack: false, usePathDictionary: false },
         socketUdp: {
           send: (msg, port, host, cb) => {
             sentPackets.push(Buffer.from(msg));
@@ -708,7 +707,7 @@ describe("E2E Pipeline Tests", () => {
 
       serverMetrics = createMetrics();
       serverState = {
-        options: { useMsgpack: false, usePathDictionary: false, authenticatedHeaders: false },
+        options: { secretKey: SECRET_KEY, useMsgpack: false, usePathDictionary: false },
         socketUdp: {
           send: (msg, port, host, cb) => {
             if (cb) {
@@ -718,6 +717,10 @@ describe("E2E Pipeline Tests", () => {
         }
       };
       serverPipeline = createPipeline(2, "server", mockApp, serverState, serverMetrics);
+      await greet(serverPipeline, clientPipeline.getPacketBuilder(), {
+        address: "127.0.0.1",
+        port: 6000
+      });
     });
 
     afterEach(() => {
@@ -1388,7 +1391,7 @@ describe("E2E Pipeline Tests", () => {
       expect(v2Recovered).toEqual(v1Recovered);
     });
 
-    test("v2 adds only header overhead vs v1", async () => {
+    test("v2 adds only header and tag overhead vs v1", async () => {
       const delta = { 0: makeNavigationDelta() };
       const { compressed } = await v1Compress(delta);
       const encrypted = encryptBinary(compressed, SECRET_KEY);
@@ -1399,8 +1402,8 @@ describe("E2E Pipeline Tests", () => {
       const v2Packet = builder.buildDataPacket(encrypted, { compressed: true, encrypted: true });
       const v2Size = v2Packet.length;
 
-      // V2 overhead should be exactly HEADER_SIZE (15 bytes)
-      expect(v2Size - v1Size).toBe(HEADER_SIZE);
+      // V2 overhead should be exactly HEADER_SIZE (15 bytes) and the 16-byte tag
+      expect(v2Size - v1Size).toBe(HEADER_SIZE + 16);
     });
 
     test("isV2Packet correctly distinguishes v1 and v2 packets", async () => {

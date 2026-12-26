@@ -2,7 +2,7 @@
 
 /**
  * Regression tests for the reliable client review items: ACK range (F2),
- * link-switch resync (F4), blackout loss and ACK age (F22), bonding init retry
+ * link switch (F4), blackout loss and ACK age (F22), bonding init retry
  * and active-link liveness (F26), server ACK delay in RTT (F27), retransmit
  * spacing (F28), link status (I3) and the monotonic ACK clock (I6).
  *
@@ -15,8 +15,6 @@ const { createPipelineV2Client } = require("../../lib/pipeline-v2-client");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { RetransmitQueue } = require("../../lib/retransmit-queue");
 const { BondingManager } = require("../../lib/bonding");
-const valueDedup = require("../../src/codec/value-dedup");
-const { sourceElisionStateFor } = require("../../src/codec/source-elision");
 
 const SECRET = "12345678901234567890123456789012";
 const PEER = { address: "127.0.0.1", port: 4446 };
@@ -57,6 +55,8 @@ function makeClient({ reliability = {}, congestionControl = {}, useValueDedup = 
   const sent = [];
   const state = {
     instanceId: "client-review",
+    // The PacketBuilders here have the same, as a server has it from the HELLO.
+    connectionEpoch: 0,
     deltaTimerTime: 1000,
     avgBytesPerDelta: 200,
     maxDeltasPerBatch: 50,
@@ -98,7 +98,7 @@ async function sendDeltas(pipeline, count) {
   }
 }
 
-const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET, initialSequence: 1 });
 
 function ack(seq) {
   return server.buildACKPacket(seq);
@@ -145,6 +145,14 @@ function helloPayloads(sent) {
     })
     .filter((p) => p && p.type === PacketType.HELLO)
     .map((p) => JSON.parse(p.payload.toString()));
+}
+
+/** The server's answer to the last HELLO: an ACK that names it. Or one to an `earlier` HELLO. */
+async function answerHello(pipeline, sent, seq, { earlier = 0 } = {}) {
+  const timestamp = helloPayloads(sent).at(-1).timestamp - earlier;
+  const builder = new PacketBuilder({ secretKey: SECRET, initialSequence: timestamp });
+  await deliver(pipeline, builder.buildACKPacket(seq));
+  await flush();
 }
 
 describe("F2: ACK range check", () => {
@@ -218,15 +226,15 @@ describe("F28: retransmit spacing", () => {
   });
 
   test("the recovery burst counts the packets it abandons", async () => {
-    const { pipeline, metrics } = makeClient({ reliability: { maxRetransmits: 1 } });
+    const { pipeline, metrics, sent } = makeClient({ reliability: { maxRetransmits: 1 } });
+    await pipeline.sendHello(PEER.address, PEER.port);
     await sendDeltas(pipeline, 2);
     await deliver(pipeline, nak([FIRST_SEQ]));
     expect(metrics.packetsAbandoned ?? 0).toBe(0);
 
-    // An ACK after a long gap that does not cover FIRST_SEQ starts the burst.
+    // An answer after a long gap that does not cover FIRST_SEQ starts the burst.
     mono += 5000;
-    await deliver(pipeline, ack(FIRST_SEQ - 1));
-    await flush();
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
 
     expect(metrics.packetsAbandoned).toBe(1);
     expect(pipeline.getRetransmitQueue().get(FIRST_SEQ)).toBeUndefined();
@@ -420,46 +428,42 @@ describe("I6: ACK age ignores wall-clock steps", () => {
   });
 });
 
-describe("F4: resync after a bonding link switch", () => {
-  test("sends a resync HELLO, resets the dedup baseline and resends the queue", async () => {
-    const reset = jest.spyOn(valueDedup, "resetValueDedupState");
-    const { pipeline, state, sent } = makeClient({ useValueDedup: true });
-    await sendDeltas(pipeline, 2);
+describe("F4: a bonding link switch", () => {
+  test("sends a HELLO on the new link, and what is not acknowledged once more", async () => {
+    const { pipeline, state, sent } = makeClient();
+    await sendDeltas(pipeline, 3);
+    await deliver(pipeline, ack(FIRST_SEQ));
     mono += 500;
     const sendsBefore = state.socketUdp.send.mock.calls.length;
 
     await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
-    await flush();
+    // Until the server has answered there, it can refuse them. An older ACK does not count: it can
+    // have come over the last link.
+    await answerHello(pipeline, sent, FIRST_SEQ, { earlier: 1 });
+    expect(helloPayloads(sent)).toMatchObject([{ oldest: FIRST_SEQ + 1, resync: true }]);
+    expect(state.socketUdp.send.mock.calls.length - sendsBefore).toBe(1);
 
-    expect(reset).toHaveBeenCalled();
-    const hellos = helloPayloads(sent);
-    expect(hellos[hellos.length - 1].resync).toBe(true);
+    await answerHello(pipeline, sent, FIRST_SEQ);
     // HELLO plus both unacknowledged DATA packets.
     expect(state.socketUdp.send.mock.calls.length - sendsBefore).toBe(3);
+
+    await pipeline.sendHello(PEER.address, PEER.port);
+    expect(helloPayloads(sent).at(-1)).not.toHaveProperty("resync");
     pipeline.stop();
   });
 
-  test("a resync makes the next update per source carry its source object again", async () => {
-    const { pipeline, state } = makeClient();
-    const delta = {
-      context: "vessels.self",
-      updates: [
-        {
-          $source: "gps.GP",
-          source: { label: "gps", type: "NMEA0183", talker: "GP" },
-          values: [{ path: "a.b", value: 1 }]
-        }
-      ]
-    };
-    await pipeline.sendDelta([delta], SECRET, PEER.address, PEER.port);
-    const entries = [...sourceElisionStateFor(state).sent.values()];
-    expect(entries).toHaveLength(1);
-    expect(Number.isFinite(entries[0].atMs)).toBe(true);
-
-    await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
+  test("on a slow link, an answer counts also if the client has said HELLO again meanwhile", async () => {
+    const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port);
+    jest.advanceTimersByTime(1000);
     await flush();
-
-    expect(entries[0].atMs).toBe(-Infinity);
+    const [first, second] = helloPayloads(sent);
+    await answerHello(pipeline, sent, FIRST_SEQ - 1, {
+      earlier: second.timestamp - first.timestamp
+    });
+    jest.advanceTimersByTime(60_000);
+    await flush();
+    expect(helloPayloads(sent)).toHaveLength(2);
     pipeline.stop();
   });
 
@@ -474,6 +478,7 @@ describe("F4: resync after a bonding link switch", () => {
     state.stopped = false; // a restart resets the shared connection flag
     hello.finish();
     await resync;
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
     mono += 1000;
     jest.advanceTimersByTime(1000);
     await flush();
@@ -499,19 +504,20 @@ describe("F4: resync after a bonding link switch", () => {
     expect(helloPayloads(sent)).toHaveLength(1);
   });
 
-  test("HELLO retries keep the resync flag until the server confirms", async () => {
+  test("each HELLO names the oldest DATA that is not acknowledged by then", async () => {
     const { pipeline, sent } = makeClient();
-    await pipeline.sendHello(PEER.address, PEER.port, { resync: true });
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await sendDeltas(pipeline, 2);
     jest.advanceTimersByTime(1000);
     await flush();
-    let hellos = helloPayloads(sent);
-    expect(hellos).toHaveLength(2);
-    expect(hellos.every((h) => h.resync === true)).toBe(true);
-
-    await deliver(pipeline, ack(FIRST_SEQ - 1));
+    await deliver(pipeline, ack(FIRST_SEQ + 1));
     await pipeline.sendHello(PEER.address, PEER.port);
-    hellos = helloPayloads(sent);
-    expect(hellos[hellos.length - 1].resync).toBeUndefined();
+    // Before the first DATA, with two waiting, and with none waiting any more.
+    expect(helloPayloads(sent).map(({ oldest }) => oldest)).toEqual([
+      FIRST_SEQ,
+      FIRST_SEQ,
+      FIRST_SEQ + 2
+    ]);
     pipeline.stop();
   });
 });
@@ -642,7 +648,7 @@ describe("first sends in sequence order", () => {
     await sendDeltas(pipeline, 1); // seq 100 fails again; seq 101 waits behind it
 
     await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
-    await flush();
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
     failNextSend(state);
     mono += 150;
     jest.advanceTimersByTime(200); // the burst's retransmit of seq 100 fails
@@ -653,7 +659,7 @@ describe("first sends in sequence order", () => {
 
     mono += 100; // still within seq 100's retransmit spacing
     await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
-    await flush();
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
     expect(dataSequences(sent)).toEqual([]);
 
     mono += 1000;
@@ -732,18 +738,20 @@ describe("a retransmit batch whose later packet leaves the queue mid-batch", () 
 describe("recovery burst with packets still too recent to retransmit", () => {
   test("keeps its timer and retransmits the packet once it is old enough", async () => {
     const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await sendDeltas(pipeline, 1);
+    await deliver(pipeline, nak([FIRST_SEQ])); // so its ACK does not tell the RTT
     mono += 5000; // ACK silence long enough to start a burst
-    await sendDeltas(pipeline, 1); // ...but the queued packet is brand new
-    await deliver(pipeline, ack(FIRST_SEQ - 1));
-    await flush();
-    expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
+    await sendDeltas(pipeline, 1); // ...but this packet is brand new
+    await answerHello(pipeline, sent, FIRST_SEQ);
+    expect(dataSequences(sent).slice(2)).toEqual([FIRST_SEQ + 1]);
 
     mono += 250; // past the 200 ms retransmit spacing
     jest.advanceTimersByTime(200);
     await flush();
 
-    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ]);
-    expect(pipeline.getRetransmitQueue().get(FIRST_SEQ).attempts).toBe(1);
+    expect(dataSequences(sent).slice(2)).toEqual([FIRST_SEQ + 1, FIRST_SEQ + 1]);
+    expect(pipeline.getRetransmitQueue().get(FIRST_SEQ + 1).attempts).toBe(1);
     pipeline.stop();
   });
 
@@ -751,7 +759,7 @@ describe("recovery burst with packets still too recent to retransmit", () => {
     const { pipeline, sent } = makeClient();
     await sendDeltas(pipeline, 1);
     await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
-    await flush();
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
     expect(dataSequences(sent)).toEqual([FIRST_SEQ]);
 
     mono += 250;
@@ -762,12 +770,54 @@ describe("recovery burst with packets still too recent to retransmit", () => {
     pipeline.stop();
   });
 
+  test("sends each packet once: the ACK for it can wait for an earlier one", async () => {
+    const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await sendDeltas(pipeline, 2);
+    mono += 5000;
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
+    for (let i = 0; i < 10; i++) {
+      mono += 250;
+      jest.advanceTimersByTime(200);
+      await flush();
+    }
+    expect(dataSequences(sent).slice(2)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+
+    // If there is still no ACK for it, the client says HELLO, and sends it once more.
+    mono += 5000;
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
+    expect(dataSequences(sent).slice(4)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+    pipeline.stop();
+  });
+
+  test("sends nothing again that is newer than itself, though that always waits for an ACK", async () => {
+    const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await sendDeltas(pipeline, 2);
+    mono += 5000;
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
+    // A fast client, and a long way to the server: two or three packets are always on their way.
+    for (let i = 2; i < 12; i++) {
+      await sendDeltas(pipeline, 1);
+      await deliver(pipeline, ack(FIRST_SEQ + i - 3));
+      mono += 250;
+      jest.advanceTimersByTime(200);
+      await flush();
+    }
+    const newer = dataSequences(sent).filter((seq) => seq > FIRST_SEQ + 1);
+    expect(newer).toEqual(Array.from({ length: 10 }, (_, i) => FIRST_SEQ + 2 + i));
+    pipeline.stop();
+  });
+
   test("stops once the packets it was started for have left the queue", async () => {
     const { pipeline, sent } = makeClient();
+    await sendDeltas(pipeline, 1);
+    await deliver(pipeline, nak([FIRST_SEQ]));
     mono += 5000;
     await sendDeltas(pipeline, 1);
-    await deliver(pipeline, ack(FIRST_SEQ - 1));
     await deliver(pipeline, ack(FIRST_SEQ));
+    await deliver(pipeline, ack(FIRST_SEQ + 1));
     mono += 250;
     jest.advanceTimersByTime(200);
     await flush();
@@ -776,7 +826,7 @@ describe("recovery burst with packets still too recent to retransmit", () => {
     mono += 1000;
     jest.advanceTimersByTime(1000);
     await flush();
-    expect(dataSequences(sent)).toEqual([FIRST_SEQ, FIRST_SEQ + 1]);
+    expect(dataSequences(sent).slice(2)).toEqual([FIRST_SEQ + 1, FIRST_SEQ + 2]);
     pipeline.stop();
   });
 });
@@ -817,7 +867,7 @@ describe("DATA whose send fails locally", () => {
     failNextSend(state);
     await sendDeltas(pipeline, 1); // held
     await pipeline.resyncAfterLinkSwitch(PEER.address, PEER.port);
-    await flush();
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
     failNextSend(state);
     mono += 250;
     jest.advanceTimersByTime(200); // the burst's retransmit fails too
@@ -964,7 +1014,8 @@ describe("bonding retry across a stop and restart", () => {
 describe("ACK silence is measured from the oldest packet waiting, not a quiet period", () => {
   test("the first packet after a long quiet period does not trigger a re-handshake", async () => {
     const { pipeline, sent } = makeClient();
-    await deliver(pipeline, ack(FIRST_SEQ - 1)); // handshake confirmed
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await answerHello(pipeline, sent, FIRST_SEQ - 1); // handshake confirmed
     mono += 60000; // nothing to send for a minute
     await sendDeltas(pipeline, 1);
     const hellosBefore = helloPayloads(sent).length;

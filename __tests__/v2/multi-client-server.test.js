@@ -11,6 +11,7 @@
  */
 
 const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
+const { greet } = require("../helpers/greet");
 const { PacketBuilder } = require("../../lib/packet");
 const createMetrics = require("../../lib/metrics");
 
@@ -30,8 +31,6 @@ function makeState(overrides = {}) {
     options: {
       secretKey: "6162636465666768696a6b6c6d6e6f707172737475767778797a313233343536",
       protocolVersion: 2,
-      // Legacy (unauthenticated) packets; header auth defaults ON in v3, opt out.
-      authenticatedHeaders: false,
       reliability: {
         ackInterval: 100,
         ackResendInterval: 1000,
@@ -43,8 +42,8 @@ function makeState(overrides = {}) {
   };
 }
 
-function makeSentPacket(secretKey) {
-  // Build a valid v2 DATA packet (empty payload for simplicity)
+/** Build a valid DATA packet (empty payload for simplicity) */
+function makeSentPacket(builder) {
   const { promisify } = require("util");
   const zlib = require("zlib");
   const { encryptBinary } = require("../../lib/crypto");
@@ -52,9 +51,8 @@ function makeSentPacket(secretKey) {
   const payload = JSON.stringify([]);
   const brotliCompress = promisify(zlib.brotliCompress);
   return brotliCompress(Buffer.from(payload)).then((compressed) => {
-    const encrypted = encryptBinary(compressed, secretKey);
-    const builder = new PacketBuilder();
-    return builder.buildDataPacket(encrypted, 1, { compressed: true, encrypted: true });
+    const encrypted = encryptBinary(compressed, builder._secretKey);
+    return builder.buildDataPacket(encrypted, { compressed: true, encrypted: true });
   });
 }
 
@@ -96,8 +94,6 @@ describe("pipeline-v2-server multi-client sessions", () => {
   });
 
   test("two different client addresses get independent sessions after packets arrive", async () => {
-    const packet = await makeSentPacket(SECRET);
-
     // Set up a minimal mock socket so receivePacket can try to send ACK
     const udpSends = [];
     state.socketUdp = {
@@ -107,8 +103,15 @@ describe("pipeline-v2-server multi-client sessions", () => {
       })
     };
 
-    await server.receivePacket(packet, SECRET, clientA);
-    await server.receivePacket(packet, SECRET, clientB);
+    const clients = [
+      [clientA, 1],
+      [clientB, 2]
+    ];
+    for (const [rinfo, connectionEpoch] of clients) {
+      const builder = new PacketBuilder({ secretKey: SECRET, connectionEpoch });
+      await greet(server, builder, rinfo);
+      await server.receivePacket(await makeSentPacket(builder), SECRET, rinfo);
+    }
 
     const m = server.getMetrics();
     expect(m.totalSessions).toBe(2);
@@ -118,14 +121,15 @@ describe("pipeline-v2-server multi-client sessions", () => {
   });
 
   test("same client address reuses existing session", async () => {
-    const packet = await makeSentPacket(SECRET);
+    const builder = new PacketBuilder({ secretKey: SECRET });
 
     state.socketUdp = {
       send: jest.fn((data, port, address, cb) => cb(null))
     };
 
-    await server.receivePacket(packet, SECRET, clientA);
-    await server.receivePacket(packet, SECRET, clientA);
+    await greet(server, builder, clientA);
+    await server.receivePacket(await makeSentPacket(builder), SECRET, clientA);
+    await server.receivePacket(await makeSentPacket(builder), SECRET, clientA);
 
     const m = server.getMetrics();
     // Only one session for clientA

@@ -125,7 +125,7 @@ export function createFleetClientRuntime(
     replay: new ReplayWindow(),
     learnedContexts,
     appliedTimes: new Map(),
-    lastFleetPacketAt: Date.now(),
+    lastFleetPacketAt: performance.now(),
     lastAckSentAt: 0,
     ackTimer: null,
     inboundWindowStart: 0,
@@ -136,6 +136,12 @@ export function createFleetClientRuntime(
 function setState(ctx: ClientContext, value: FleetClientState): void {
   ensureFleetMetrics(ctx.metricsApi.metrics).state = value;
 }
+
+/**
+ * The HELLO fields for fleet sharing without the long one. The server leaves
+ * the membership as it is then.
+ */
+export const SHORT_FLEET_FIELDS = { capabilities: [...BASE_CAPABILITIES, FLEET_CAPABILITY] };
 
 /**
  * Extra HELLO fields for fleet sharing, or `{}` when disabled. Each call mints
@@ -194,7 +200,7 @@ export function fleetHelloFields(ctx: ClientContext): { capabilities?: string[];
       setState(ctx, "offered");
     }
   }
-  return { capabilities: [...BASE_CAPABILITIES, FLEET_CAPABILITY], fleet: field };
+  return { ...SHORT_FLEET_FIELDS, fleet: field };
 }
 
 function peer(ctx: ClientContext): { address: string; port: number } | null {
@@ -222,7 +228,7 @@ function sendAck(ctx: ClientContext): void {
   const cumulative = (fleet.tracker.expectedSeq - 1) >>> 0;
   fleet.lastAckSentAt = Date.now();
   // The bitmap lets the server skip timeout retransmits of packets that
-  // arrived behind a gap; older servers read only the first 8 bytes.
+  // arrived behind a gap.
   const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, cumulative, {
     received: fleet.tracker.selectiveAckBitmap()
   });
@@ -301,7 +307,7 @@ export function handleHelloAck(ctx: ClientContext, parsed: ParsedPacket): void {
     metrics.rejectedPackets++;
     return;
   }
-  fleet.lastFleetPacketAt = Date.now();
+  fleet.lastFleetPacketAt = performance.now();
   fleet.helloAttemptsWithoutAck = 0;
   const accepted = Array.isArray(body.accepted) && body.accepted.includes(FLEET_CAPABILITY);
   const info = body.fleet as Record<string, unknown> | undefined;
@@ -405,7 +411,7 @@ export function handleFleetData(ctx: ClientContext, parsed: ParsedPacket): void 
     return;
   }
   fleet.tracker.processSequence(seq);
-  fleet.lastFleetPacketAt = now;
+  fleet.lastFleetPacketAt = performance.now();
   metrics.packetsReceived++;
   // Data on the current stream proves the server is serving us, whatever
   // the HELLO bookkeeping says (e.g. after an outage that lost the answers).
@@ -445,8 +451,8 @@ export function fleetMaintenance(ctx: ClientContext, resendHello: () => void): v
     // refresh still carries the request in case that changes.
     return;
   }
-  const silentFor = now - fleet.lastFleetPacketAt;
-  const sinceHello = now - ctx.mut.lastHelloSentAt;
+  const silentFor = performance.now() - fleet.lastFleetPacketAt;
+  const sinceHello = performance.now() - ctx.mut.lastHelloSentAt;
   if (metrics.state === "not-offered") {
     // No answer yet: the server may be an old version, or it was not
     // reachable when we started. Keep asking once per liveness interval

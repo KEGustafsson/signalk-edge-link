@@ -210,10 +210,8 @@ export class RetransmitQueue {
     }
 
     // Anchor on the numerically-oldest outstanding sequence, not the first
-    // insertion. Entries are enqueued in send-completion order, which concurrent
-    // sendDelta calls and UDP send retries can reorder relative to sequence
-    // allocation — so Map insertion order is NOT sequence order.
-    const oldestOutstanding = this.oldestOutstandingSeq();
+    // insertion: the queue does not rely on packets being added in sequence order.
+    const oldestOutstanding = this.oldestSequence();
     if (oldestOutstanding === null) {
       return 0;
     }
@@ -241,7 +239,7 @@ export class RetransmitQueue {
    * Numerically-oldest outstanding sequence in uint32 serial space, or null when
    * the queue is empty. Uses pairwise serial comparison so wraparound is handled.
    */
-  private oldestOutstandingSeq(): number | null {
+  oldestSequence(): number | null {
     let oldest: number | null = null;
     for (const seq of this.queue.keys()) {
       const candidate = seq >>> 0;
@@ -287,9 +285,9 @@ export class RetransmitQueue {
     const distanceStartToEnd = (cumulativeSeq - prevSeq) >>> 0;
     // Collect keys to delete first, then delete — avoids modifying the Map
     // during iteration, which can cause entries to be silently skipped in V8.
-    // Scan the whole queue: entries are enqueued in send-completion order, which
-    // is not necessarily ascending sequence order, so an early `break` on the
-    // first out-of-range key could stop before reaching acknowledged entries.
+    // Scan the whole queue: entries need not be in ascending sequence order, so
+    // an early `break` on the first out-of-range key could stop before reaching
+    // acknowledged entries.
     const toDelete: number[] = [];
     for (const seq of this.queue.keys()) {
       const distanceStartToSeq = (seq - prevSeq) >>> 0;
@@ -414,8 +412,7 @@ export class RetransmitQueue {
       }
       eligible.push({ seq, at: entry.originalTimestamp });
     }
-    // Order by true age: Map insertion order tracks send completion, not
-    // sequence allocation, so it can diverge under concurrent sends.
+    // Order by true age, whatever the order of insertion.
     eligible.sort((a, b) => a.at - b.at);
     return eligible.slice(0, limit).map((e) => e.seq);
   }

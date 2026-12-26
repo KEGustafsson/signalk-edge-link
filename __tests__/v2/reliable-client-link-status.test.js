@@ -46,6 +46,8 @@ function makeClient({ congestionControl = {} } = {}) {
   };
   const state = {
     instanceId: "client-link-status",
+    // The PacketBuilders here have the same, as a server has it from the HELLO.
+    connectionEpoch: 0,
     deltaTimerTime: 1000,
     avgBytesPerDelta: 200,
     maxDeltasPerBatch: 50,
@@ -84,7 +86,7 @@ async function sendDeltas(pipeline, count) {
   }
 }
 
-const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+const server = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET, initialSequence: 1 });
 
 async function deliverAck(pipeline, seq) {
   const packet = server.buildACKPacket(seq);

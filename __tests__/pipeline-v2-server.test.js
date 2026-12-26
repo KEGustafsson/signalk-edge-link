@@ -8,6 +8,7 @@
 const { createPipeline } = require("../lib/pipeline-factory");
 const createMetrics = require("../lib/metrics");
 const { PacketBuilder } = require("../lib/packet");
+const { greet } = require("./helpers/greet");
 const zlib = require("zlib");
 const { promisify } = require("util");
 
@@ -36,9 +37,6 @@ function makeState(overrides = {}) {
       secretKey: SECRET_KEY,
       udpPort: 12345,
       protocolVersion: 3,
-      // This suite feeds legacy (unauthenticated) packets; header auth defaults
-      // ON in v3, so opt out explicitly here.
-      authenticatedHeaders: false,
       useMsgpack: false,
       usePathDictionary: false,
       reliability: {}
@@ -64,7 +62,6 @@ describe("createPipelineV2Server – API surface", () => {
     const { pipeline } = makeServer();
     expect(typeof pipeline.receivePacket).toBe("function");
     expect(typeof pipeline.getSequenceTracker).toBe("function");
-    expect(typeof pipeline.getPacketBuilder).toBe("function");
     expect(typeof pipeline.getMetrics).toBe("function");
     expect(typeof pipeline.getMetricsPublisher).toBe("function");
     expect(typeof pipeline.startACKTimer).toBe("function");
@@ -83,17 +80,6 @@ describe("getSequenceTracker", () => {
     // backward-compat: always returns a tracker (never null)
     expect(tracker).not.toBeNull();
     expect(tracker.expectedSeq).toBeNull();
-  });
-});
-
-// ── getPacketBuilder ──────────────────────────────────────────────────────────
-
-describe("getPacketBuilder", () => {
-  test("returns a PacketBuilder", () => {
-    const { pipeline } = makeServer();
-    const pb = pipeline.getPacketBuilder();
-    expect(pb).not.toBeNull();
-    expect(typeof pb.buildACKPacket).toBe("function");
   });
 });
 
@@ -220,16 +206,6 @@ describe("receivePacket – heartbeat probe (HBPROBE)", () => {
 
     expect(state.socketUdp.send).not.toHaveBeenCalled();
   });
-
-  test("does not echo when no rinfo", async () => {
-    const { pipeline, state } = makeServer();
-    const probe = Buffer.alloc(16);
-    Buffer.from("HBPROBE", "ascii").copy(probe, 0);
-
-    await pipeline.receivePacket(probe, SECRET_KEY, undefined);
-
-    expect(state.socketUdp.send).not.toHaveBeenCalled();
-  });
 });
 
 // ── receivePacket – non-v2 packet ─────────────────────────────────────────────
@@ -286,22 +262,11 @@ describe("receivePacket – wrong decryption key", () => {
   test("logs an auth error when the wrong key is used", async () => {
     const { pipeline, app } = makeServer();
 
-    // Build a valid v3 packet with the correct key
+    // The HELLO shows it: its tag is not bound to anything but the key.
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
-    // We need a minimal brotli-compressed + encrypted payload
-    const payload = JSON.stringify([{ context: "vessels.self", updates: [] }]);
-    const compressed = await brotliCompressAsync(Buffer.from(payload));
+    const packet = builder.buildHelloPacket();
 
-    const { encryptBinary } = require("../lib/crypto");
-    const encrypted = encryptBinary(compressed, SECRET_KEY);
-    const packet = builder.buildDataPacket(encrypted, {
-      compressed: true,
-      encrypted: true,
-      messagepack: false,
-      pathDictionary: false
-    });
-
-    // Try to decode with a WRONG key
+    // Try to verify it with a WRONG key
     const wrongKey = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
     await pipeline.receivePacket(packet, wrongKey, { address: "127.0.0.1", port: 7000 });
 
@@ -334,12 +299,14 @@ describe("receivePacket – valid DATA packet", () => {
       pathDictionary: false
     });
 
-    await pipeline.receivePacket(packet, SECRET_KEY, { address: "127.0.0.1", port: 8000 });
+    const rinfo = { address: "127.0.0.1", port: 8000 };
+    await greet(pipeline, builder, rinfo, { oldest: 0 });
+    await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
 
     expect(app.handleMessage).toHaveBeenCalled();
   });
 
-  test("creates a session on first packet from a new client", async () => {
+  test("lists the session of the client by its address", async () => {
     const { pipeline } = makeServer();
 
     const builder = new PacketBuilder({ protocolVersion: 3, secretKey: SECRET_KEY });
@@ -354,7 +321,9 @@ describe("receivePacket – valid DATA packet", () => {
       pathDictionary: false
     });
 
-    await pipeline.receivePacket(packet, SECRET_KEY, { address: "192.168.1.50", port: 4321 });
+    const rinfo = { address: "192.168.1.50", port: 4321 };
+    await greet(pipeline, builder, rinfo, { oldest: 0 });
+    await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
 
     const m = pipeline.getMetrics();
     expect(m.totalSessions).toBe(1);
@@ -376,7 +345,9 @@ describe("receivePacket – valid DATA packet", () => {
       pathDictionary: false
     });
 
-    await pipeline.receivePacket(packet, SECRET_KEY, { address: "127.0.0.1", port: 5001 });
+    const rinfo = { address: "127.0.0.1", port: 5001 };
+    await greet(pipeline, builder, rinfo, { oldest: 0 });
+    await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
 
     expect(metricsApi.metrics.dataPacketsReceived).toBeGreaterThanOrEqual(1);
   });
@@ -395,9 +366,10 @@ describe("receivePacket – duplicate detection", () => {
 
     const rinfo = { address: "127.0.0.1", port: 5002 };
 
+    await greet(pipeline, builder, rinfo);
+
     // Send packet once
     const encrypted1 = encryptBinary(compressed, SECRET_KEY);
-    builder.getCurrentSequence();
     const packet1 = builder.buildDataPacket(encrypted1, {
       compressed: true,
       encrypted: true,

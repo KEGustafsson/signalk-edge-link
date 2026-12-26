@@ -8,18 +8,18 @@ Protocol v2 (reliable transport with a CRC-only, unauthenticated control plane) 
 
 `protocolVersion` takes `1` (Basic) or `3` (Advanced). Config files also accept the aliases `"basic"` and `"advanced"`, which are normalized to `1` and `3`.
 
-| Property                      | v1 (Basic)                   | v3 (Advanced)                                                                          |
-| ----------------------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
-| Payload confidentiality       | AES-GCM                      | AES-GCM                                                                                |
-| Payload integrity             | GCM tag                      | GCM tag                                                                                |
-| Control packet authentication | —                            | HMAC-SHA256                                                                            |
-| Retransmission on loss        | —                            | ACK/NAK                                                                                |
-| RTT measurement               | ping monitor (`testAddress`) | ACK timing                                                                             |
-| Congestion control, bonding   | —                            | yes                                                                                    |
-| Path metadata transport       | —                            | METADATA packet                                                                        |
-| Fleet sharing                 | —                            | yes (not with bonding)                                                                 |
-| DATA/METADATA overhead        | 28 bytes                     | 43 bytes, plus 16 with `authenticatedHeaders`                                          |
-| Safe on untrusted networks    | partial                      | authenticated, with replay limits ([security.md](security.md#data-anti-replay-window)) |
+| Property                    | v1 (Basic)                   | v3 (Advanced)                                                                          |
+| --------------------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
+| Payload confidentiality     | AES-GCM                      | AES-GCM                                                                                |
+| Payload integrity           | GCM tag                      | GCM tag                                                                                |
+| Packet authentication       | —                            | HMAC-SHA256                                                                            |
+| Retransmission on loss      | —                            | ACK/NAK                                                                                |
+| RTT measurement             | ping monitor (`testAddress`) | ACK timing                                                                             |
+| Congestion control, bonding | —                            | yes                                                                                    |
+| Path metadata transport     | —                            | METADATA packet                                                                        |
+| Fleet sharing               | —                            | yes (not with bonding)                                                                 |
+| DATA/METADATA overhead      | 28 bytes                     | 59 bytes                                                                               |
+| Safe on untrusted networks  | partial                      | authenticated, with stated replay limits ([security.md](security.md#replayed-packets)) |
 
 v1 has no control packets to forge, but also no recovery. Use it only on stable, trusted links such as a LAN.
 
@@ -57,7 +57,7 @@ RTT comes from an external ping monitor. v1 clients require `testAddress` and `t
 
 ## v3 — Reliable, authenticated transport
 
-Every v3 packet starts with a 15-byte header: magic `SK`, version `0x03`, packet type, flags, uint32 sequence, uint32 payload length and a CRC16 of the first 13 bytes ([spec §2](protocol-v3-spec.md#2-packet-format)). DATA and METADATA carry an encrypted payload after the header: `[12B IV][ciphertext][16B GCM tag]`. Control packets carry a plaintext payload and a 16-byte HMAC tag; FLEET_DATA puts a stream ID before its encrypted data. Per-type layouts are in [spec §3](protocol-v3-spec.md#3-packet-types).
+Every v3 packet starts with a 15-byte header: magic `SK`, version `0x03`, packet type, flags, uint32 sequence, uint32 payload length and a CRC16 of the first 13 bytes ([spec §2](protocol-v3-spec.md#2-packet-format)). It ends with a 16-byte HMAC tag. Between them, DATA and METADATA carry an encrypted payload, `[12B IV][ciphertext][16B GCM tag]`, and control packets a plaintext one; FLEET_DATA puts a stream ID before its encrypted data. Per-type layouts are in [spec §3](protocol-v3-spec.md#3-packet-types).
 
 ### Packet types
 
@@ -76,7 +76,7 @@ Every v3 packet starts with a 15-byte header: magic `SK`, version `0x03`, packet
 | 0x0B | FLEET_ACK           | Client → Server | Acknowledges FLEET_DATA                                         |
 | 0x0C | FLEET_NAK           | Client → Server | Missing FLEET_DATA sequences                                    |
 
-The server sends HELLO_ACK (`0x09`) in reply to a HELLO that offers fleet sharing, accepted or declined, and after acceptance also as a periodic keepalive while the fleet session is idle. FLEET_DATA, FLEET_ACK and FLEET_NAK (`0x0A`–`0x0C`) are sent only after the server accepts it. Peers that predate fleet sharing never receive any of them ([spec §15](protocol-v3-spec.md#15-fleet-sharing-capability-fleet-v1)).
+The server sends HELLO_ACK (`0x09`) in reply to a HELLO that offers fleet sharing, accepted or declined (exceptions: spec §15.1), and after acceptance also as a periodic keepalive while the fleet session is idle. FLEET_DATA, FLEET_ACK and FLEET_NAK (`0x0A`–`0x0C`) are sent only after the server accepts it. ([spec §15](protocol-v3-spec.md#15-fleet-sharing-capability-fleet-v1)).
 
 ### Delivery
 
@@ -84,7 +84,8 @@ The server sends a cumulative ACK every `reliability.ackInterval` (default 100 m
 
 ```text
   Client                                 Server
-    │──── HELLO ──────────────────────────►│  session established
+    │──── HELLO ──────────────────────────►│
+    │◄─── ACK ─────────────────────────────│  the server knows the client
     │──── DATA seq=0,1,2 ─────────────────►│
     │◄─── ACK 2 ───────────────────────────│
     │──── DATA seq=3, seq=5 ──────────────►│  seq=4 lost
@@ -100,10 +101,8 @@ Settings are in [configuration-reference.md](configuration-reference.md); send-r
 
 ### Authentication
 
-Control packets (ACK, NAK, HEARTBEAT, HELLO, HELLO_ACK, META_REQUEST, FULL_STATUS_REQUEST, FLEET_ACK and FLEET_NAK) carry a plaintext payload and a 16-byte truncated HMAC-SHA256 tag over the first 13 header bytes and the payload, keyed by `secretKey`. A host without the key cannot forge an ACK, NAK, HELLO or snapshot request. FLEET_DATA carries a 4-byte stream ID followed by AES-GCM ciphertext, and always carries the same HMAC tag over the header and that payload, whatever `authenticatedHeaders` is set to. With `epochBoundAuth`, the HMAC input of every tagged packet except HELLO also includes the 8-byte connection epoch ([spec §5.1](protocol-v3-spec.md#51-epoch-bound-authentication-optional)).
-
-DATA and METADATA are protected by the GCM tag. With `authenticatedHeaders` (default `true`) they also carry a 16-byte HMAC tag that binds the header to the ciphertext. `epochBoundAuth` (default `false`, both ends 4.0.0+) also binds DATA and METADATA tags to the connection epoch, which blocks most cross-epoch and spoofed-source replays ([spec §5.1](protocol-v3-spec.md#51-epoch-bound-authentication-optional)). HELLO is not epoch-bound, so a captured HELLO replayed from a new address, or from any address after a server restart (replay guards are kept in memory only), followed by DATA from the same capture, is still accepted once ([security.md](security.md#data-anti-replay-window)).
+Every packet except a [bonding probe](bonding.md) ends with a 16-byte truncated HMAC-SHA256 tag, keyed by `secretKey`, over its header, its payload and the epoch that names one run of one client (HELLO has it in its payload). So a host without the key can neither forge nor change a packet, nor pass it off as one of another client. DATA, METADATA and FLEET_DATA are encrypted as well; the payload of the control packets is plaintext. How it works: [spec §5](protocol-v3-spec.md#5-crc16-checksum-and-packet-authentication). What recorded packets can and cannot do: [security.md](security.md#replayed-packets).
 
 ### Settings both peers must match
 
-The settings marked "Both ends" in the [configuration reference](configuration-reference.md#common-fields-client-and-server): in Advanced mode these are the key settings, `protocolVersion`, `authenticatedHeaders` and `epochBoundAuth`. Encoding options such as `useMsgpack` and `usePathDictionary` are detected by the receiver. A mismatch shows up as decrypt or authentication failures, `malformedPackets` or general errors, depending on the setting and the direction; see [troubleshooting.md](troubleshooting.md).
+The settings marked "Both ends" in the [configuration reference](configuration-reference.md#common-fields-client-and-server): in Advanced mode these are `udpPort`, the key settings and `protocolVersion`. In Advanced mode, both ends also need version 5.0.0 or later. Encoding options such as `useMsgpack` and `usePathDictionary` are detected by the receiver. A mismatch shows up as decrypt or authentication failures, `epochAuthPending`, `epochAuthMismatches`, `malformedPackets` or general errors, depending on the setting and the direction; see [troubleshooting.md](troubleshooting.md).

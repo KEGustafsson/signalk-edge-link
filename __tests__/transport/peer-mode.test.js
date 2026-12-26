@@ -2,7 +2,7 @@
 
 /**
  * What a refused packet says about the other end: only one that was made with
- * the connection's key tells its mode and security options.
+ * the connection's key tells its mode.
  */
 
 const createMetrics = require("../../lib/metrics");
@@ -18,13 +18,12 @@ const { brotliCompressSync } = require("node:zlib");
 const KEY = "12345678901234567890123456789012";
 const OTHER = "abcdefghijklmnopqrstuvwxyz012345";
 
-const builder = (secretKey, options = {}) =>
-  new PacketBuilder({ protocolVersion: 3, secretKey, authenticatedHeaders: true, ...options });
-const data = (secretKey, options) =>
-  builder(secretKey, options).buildDataPacket(encryptBinary(Buffer.from("[]"), secretKey), {
-    compressed: true,
-    encrypted: true
-  });
+/** A Basic receiver does not know the epoch that the packets are bound to. */
+const builder = (secretKey) =>
+  new PacketBuilder({ protocolVersion: 3, secretKey, connectionEpoch: 7 });
+const basic = (secretKey) => encryptBinary(Buffer.from("[]"), secretKey);
+const flags = { compressed: true, encrypted: true };
+const data = (secretKey) => builder(secretKey).buildDataPacket(basic(secretKey), flags);
 
 function receiver() {
   const metricsApi = createMetrics();
@@ -40,9 +39,8 @@ function receiver() {
 
 test.each([
   ["a HELLO", (key) => builder(key).buildHelloPacket({ clientId: "boat" })],
-  ["a heartbeat", (key) => builder(key).buildHeartbeatPacket()],
   ["data", (key) => data(key)],
-  ["data without a header tag", (key) => data(key, { authenticatedHeaders: false })]
+  ["metadata", (key) => builder(key).buildMetadataPacket(basic(key), flags)]
 ])("%s", async (_what, packet) => {
   const own = receiver();
   await own.receive(packet(KEY));
@@ -57,16 +55,11 @@ test.each([
   expect(foreign.app.error).not.toHaveBeenCalled();
 });
 
-test("data bound to an epoch is recognised without knowing the epoch", async () => {
-  const sending = builder(KEY, { epochBoundAuth: true, epoch: 7 });
+test("a heartbeat does not tell, as nothing in it is encrypted", async () => {
   const { receive, noted } = receiver();
-  await receive(
-    sending.buildDataPacket(encryptBinary(Buffer.from("[]"), KEY), {
-      compressed: true,
-      encrypted: true
-    })
-  );
-  expect(noted("refused-mode")).toBe(true);
+  await receive(builder(KEY).buildHeartbeatPacket());
+  expect(noted("refused-mode")).toBe(false);
+  expect(noted("refused-format")).toBe(true);
 });
 
 test("a Basic packet with another key is still a key that differs", async () => {
@@ -144,11 +137,11 @@ test("a packet this side cannot use counts as heard, a keepalive as accepted", a
   expect(metrics.lastAcceptedAt).toBeDefined();
 });
 
-describe("an Advanced receiver and a security option that differs", () => {
+describe("an Advanced receiver and a Basic client", () => {
   const rinfo = { address: "10.0.0.1", port: 1000 };
   let server;
 
-  function start(options) {
+  function start() {
     const metricsApi = createMetrics();
     const app = { debug: jest.fn(), error: jest.fn(), handleMessage: jest.fn() };
     const sent = [];
@@ -157,7 +150,7 @@ describe("an Advanced receiver and a security option that differs", () => {
       done?.(null);
     };
     const state = {
-      options: { secretKey: KEY, udpPort: 12345, protocolVersion: 3, reliability: {}, ...options },
+      options: { secretKey: KEY, udpPort: 12345, protocolVersion: 3, reliability: {} },
       socketUdp: { send },
       instanceId: null
     };
@@ -171,42 +164,33 @@ describe("an Advanced receiver and a security option that differs", () => {
 
   afterEach(() => server.stop());
 
-  const cases = [
-    ["the client does not bind to the epoch", { epochBoundAuth: true }, {}, "refused-epoch"],
-    ["only the client signs headers", { authenticatedHeaders: false }, {}, "refused-headers"],
-    ["only the server signs headers", {}, { authenticatedHeaders: false }, "refused-headers"]
-  ];
-
-  test.each(cases)("%s", async (_what, serverOptions, clientOptions, event) => {
-    const own = start(serverOptions);
-    await own.receive(data(KEY, clientOptions));
-    expect(own.noted(event)).toBe(true);
+  test("it is the mode that differs, unless the key does", async () => {
+    const own = start();
+    await own.receive(basic(KEY));
+    expect(own.noted("refused-mode")).toBe(true);
     server.stop();
 
-    // With another key the options say nothing; the key is what differs.
-    const other = start(serverOptions);
-    await other.receive(data(OTHER, clientOptions));
-    expect(other.noted(event)).toBe(false);
-    expect(other.noted("refused-key")).toBe(true);
+    const other = start();
+    await other.receive(basic(OTHER));
+    expect(other.noted("refused-mode")).toBe(false);
+    expect(other.noted("refused-format")).toBe(true);
   });
 
-  test.each(cases)("%s: not each packet of a flood is looked at", async (_what, ...rest) => {
-    const [serverOptions, clientOptions, event] = rest;
-    const { receive, noted, sent } = start(serverOptions);
-    const foreign = data(OTHER, clientOptions);
+  test("not each packet of a flood is looked at", async () => {
+    const { receive, noted, sent } = start();
     // More than the packets that check a link for bonding have, which is an allowance of its own.
     for (let i = 0; i <= UDP_RATE_LIMIT_MAX_PACKETS; i++) {
-      await receive(foreign);
+      await receive(basic(OTHER));
     }
-    await receive(data(KEY, clientOptions));
-    expect(noted(event)).toBe(false);
+    await receive(basic(KEY));
+    expect(noted("refused-mode")).toBe(false);
     // So a link is still checked.
     const probe = Buffer.from("HBPROBE\0\0\0\x01\0");
     const tag = createHmac("sha256", KEY).update(probe).digest().subarray(0, 8);
     await receive(Buffer.concat([probe, tag]));
     expect(sent).toHaveLength(1);
     // It hides nothing that comes from another address.
-    await receive(data(KEY, clientOptions), { address: "10.0.0.2", port: 1000 });
-    expect(noted(event)).toBe(true);
+    await receive(basic(KEY), { address: "10.0.0.2", port: 1000 });
+    expect(noted("refused-mode")).toBe(true);
   });
 });

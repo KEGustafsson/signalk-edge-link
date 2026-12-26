@@ -218,7 +218,7 @@ describe("V2 Pipeline End-to-End", () => {
   });
 
   describe("V2 Packet Overhead", () => {
-    test("v2 header adds exactly HEADER_SIZE bytes", async () => {
+    test("the header adds exactly HEADER_SIZE bytes, and the tag 16", async () => {
       const builder = new PacketBuilder({ secretKey: SECRET_KEY });
 
       const serialized = Buffer.from(JSON.stringify({ test: "data" }), "utf8");
@@ -230,7 +230,7 @@ describe("V2 Pipeline End-to-End", () => {
         encrypted: true
       });
 
-      expect(v2Packet.length).toBe(encrypted.length + HEADER_SIZE);
+      expect(v2Packet.length).toBe(encrypted.length + HEADER_SIZE + 16);
     });
   });
 

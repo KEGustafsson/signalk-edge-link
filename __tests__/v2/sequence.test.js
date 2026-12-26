@@ -370,36 +370,6 @@ describe("SequenceTracker", () => {
     });
   });
 
-  describe("getMissingSequences", () => {
-    test("returns empty for no gaps", () => {
-      tracker.processSequence(0);
-      tracker.processSequence(1);
-      tracker.processSequence(2);
-      expect(tracker.getMissingSequences()).toEqual([]);
-    });
-
-    test("returns missing sequences in gap", () => {
-      tracker.processSequence(0);
-      tracker.processSequence(3);
-      const missing = tracker.getMissingSequences();
-      // After processSequence(0): expectedSeq=1, receivedSeqs={0}
-      // After processSequence(3): gap detected for 1,2; expectedSeq stays 1, receivedSeqs={0,3}
-      // Forward window: furthestAhead = distanceForward(1, 3) = 2
-      // Checks seqs 1 (missing) and 2 (missing) → [1, 2]
-      expect(missing).toContain(1);
-      expect(missing).toContain(2);
-      expect(missing).toHaveLength(2);
-    });
-
-    test("returns missing after partial fill", () => {
-      tracker.processSequence(0);
-      tracker.processSequence(2);
-      tracker.processSequence(1);
-      // Now expectedSeq = 3, all received
-      expect(tracker.getMissingSequences()).toEqual([]);
-    });
-  });
-
   describe("reset", () => {
     test("resets expectedSeq to null", () => {
       tracker.processSequence(0);
@@ -617,33 +587,6 @@ describe("SequenceTracker", () => {
     });
   });
 
-  describe("getMissingSequences edge cases", () => {
-    test("finds forward-gap sequences in tracking window", () => {
-      // Simulate a gap where seqs 3 and 7 are missing but later seqs were buffered.
-      // expectedSeq=3 means we received 0,1,2 in-order and are waiting for 3.
-      // Buffered ahead: 4,5,6,8,9 received but 3 and 7 are missing.
-      tracker.expectedSeq = 3;
-      for (let i = 4; i <= 9; i++) {
-        if (i !== 7) {
-          tracker.receivedSeqs.add(i);
-        }
-      }
-      const missing = tracker.getMissingSequences();
-      // Forward window: furthestAhead = distanceForward(3, 9) = 6
-      // Checks seqs 3,4,5,6,7,8 → 3 (missing) and 7 (missing)
-      expect(missing).toContain(3);
-      expect(missing).toContain(7);
-      expect(missing).toHaveLength(2);
-    });
-
-    test("returns empty when no sequences are buffered ahead", () => {
-      tracker.processSequence(0);
-      tracker.processSequence(1);
-      // expectedSeq=2, no buffered-ahead sequences → no forward gaps
-      expect(tracker.getMissingSequences()).toEqual([]);
-    });
-  });
-
   describe("permanently lost sequences", () => {
     test("advances past a gap the sender never fills, instead of stalling", () => {
       jest.useFakeTimers();
@@ -759,7 +702,6 @@ describe("SequenceTracker", () => {
           secretKey: SECRET,
           udpPort: 12345,
           protocolVersion: 3,
-          authenticatedHeaders: false,
           // Deliberately different from the built-in default of 5.
           reliability: { nakTimeout: 20, maxNakRounds: 2 }
         },
@@ -821,6 +763,81 @@ describe("SequenceTracker", () => {
         jest.clearAllTimers();
         jest.useRealTimers();
       }
+    });
+  });
+
+  describe("resume", () => {
+    const { ReplayWindow } = require("../../lib/transport/reliability/replay-window");
+    let window;
+    let lost;
+
+    /** Let packets arrive. */
+    const arrive = (...sequences) => {
+      for (const seq of sequences) {
+        window.accept(seq);
+        tracker.processSequence(seq);
+      }
+    };
+    const pending = () => [...tracker.nakTimers.keys()];
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      lost = [];
+      tracker = new SequenceTracker({ nakTimeout: 50, onGapAbandoned: (seq) => lost.push(seq) });
+      window = new ReplayWindow();
+    });
+
+    afterEach(() => {
+      tracker.reset();
+      jest.useRealTimers();
+    });
+
+    test("misses again what was given up, and knows what has arrived since", () => {
+      window.startAt(100);
+      tracker.resume(window);
+      arrive(100, 102, 103, 105);
+      jest.advanceTimersByTime(60_000);
+      expect([tracker.expectedSeq, lost]).toEqual([106, [101, 104]]);
+
+      window.startAt(101);
+      tracker.resume(window);
+      expect([tracker.expectedSeq, pending()]).toEqual([101, [101, 104]]);
+      expect(tracker.isDelivered(103)).toBe(true);
+      arrive(101);
+      expect([tracker.expectedSeq, pending()]).toEqual([104, [104]]);
+      arrive(104);
+      expect([tracker.expectedSeq, pending()]).toEqual([106, []]);
+    });
+
+    test("gives up what comes before the oldest one, across the wrap too", () => {
+      window.startAt(0xfffffffd);
+      tracker.resume(window);
+      arrive(0xfffffffd, 0xffffffff, 1);
+      window.startAt(1);
+      tracker.resume(window);
+      expect(lost).toEqual([0xfffffffe, 0]);
+      expect([tracker.expectedSeq, pending()]).toEqual([2, []]);
+      // A value that is the same as before these may have changed in them.
+      arrive(2);
+      expect(tracker.latestUndeliveredBefore(2)).toBe(0);
+    });
+
+    test("keeps track of the last ones if there are too many", () => {
+      window = new ReplayWindow(8192);
+      window.startAt(1000);
+      tracker.resume(window);
+      arrive(1000);
+      window.accept(5000);
+      tracker.resume(window);
+      expect(tracker.expectedSeq).toBe(5001 - tracker.maxGapTracking);
+      expect(pending()).toHaveLength(tracker.maxGapTracking - 1);
+      expect(lost).toHaveLength(1);
+    });
+
+    test("starts with the oldest one when nothing has arrived", () => {
+      window.startAt(7);
+      tracker.resume(window);
+      expect([tracker.expectedSeq, pending(), lost]).toEqual([7, [], []]);
     });
   });
 });

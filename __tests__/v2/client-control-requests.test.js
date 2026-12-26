@@ -31,6 +31,8 @@ function makeClient(udpAddress = PEER.address) {
       stretchAsciiKey: false
     },
     socketUdp: { send: jest.fn((_p, _port, _addr, cb) => cb && cb(null)) },
+    // The PacketBuilders here have the same, as a server has it from the HELLO.
+    connectionEpoch: 0,
     deltaTimerTime: 1000,
     avgBytesPerDelta: 100,
     maxDeltasPerBatch: 10,
@@ -41,7 +43,7 @@ function makeClient(udpAddress = PEER.address) {
 }
 
 function builder() {
-  return new PacketBuilder({ protocolVersion: 3, secretKey: SECRET });
+  return new PacketBuilder({ protocolVersion: 3, secretKey: SECRET, initialSequence: 1 });
 }
 
 describe("client control-request dispatch", () => {
@@ -288,7 +290,8 @@ describe("client control-request dispatch", () => {
 
     const forged = new PacketBuilder({
       protocolVersion: 3,
-      secretKey: WRONG_SECRET
+      secretKey: WRONG_SECRET,
+      initialSequence: 1
     }).buildFullStatusRequestPacket({ secretKey: WRONG_SECRET });
     await pipeline.handleControlPacket(forged, PEER);
 

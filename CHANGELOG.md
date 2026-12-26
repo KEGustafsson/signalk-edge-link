@@ -4,11 +4,25 @@ All notable changes to signalk-edge-link are documented here.
 
 ## [Unreleased]
 
+### Breaking
+
+- **Boats, shore server and relays need the same version.** From this version on,
+  an Advanced (v3) client and server refuse the packets of earlier versions. Update
+  them at the same time: with an earlier version at one end, the server takes no data,
+  or the client no answers. The dashboard says which end it is (not if
+  `authenticatedHeaders` is switched off at a server with the earlier version).
+  Nothing has to be changed in the configuration. Basic (v1) connections are not
+  affected.
+- The options `authenticatedHeaders` and `epochBoundAuth` are gone. Every Advanced
+  packet is now authenticated as a whole and, except for bonding probes, bound to its
+  client, with no more bytes than with the defaults before (a HELLO has about 20
+  more). A configuration that still has the options works; they are ignored.
+
 ### Added
 
 - **The dashboard says whether each connection works.** The server diagnoses
   every connection and explains a problem with its likely cause and the steps to
-  fix it: a key, mode or security option that differs, a server address that
+  fix it: a key, mode or version that differs, a server address that
   cannot be found, a server that never answered, stopped answering or replies
   from an unexpected address, or a bonding link that is down. The result is
   `health` in `GET /connections` and the metrics responses.
@@ -41,15 +55,41 @@ All notable changes to signalk-edge-link are documented here.
   for.
 - An Advanced (v3) server dropped the session of an idle client after 5 minutes
   while its heartbeats still arrived.
-- After an outage, or when a client got a new address, an Advanced (v3) server
-  could take up to 5 minutes to learn who it was, and dropped its link telemetry
-  until then. The client now introduces itself again when the server
-  acknowledges data after 5 seconds or more without an answer.
+- When a server restarted, an Advanced (v3) connection lost what the client had sent
+  in the meantime, and when a router gave the client another port, all data for 30
+  seconds or more. The server could take 5 minutes to learn who the client was. The
+  client now introduces itself again when its data has not been acknowledged for 5
+  seconds. Then it sends again what is still in its queue. With the default settings,
+  a packet expires there after 10 seconds or more; a full queue drops the oldest one
+  sooner (`docs/configuration-reference.md`, Reliability).
+- After an outage of a few seconds, or of more than 5 minutes, a value that had
+  changed only once could stay old at an Advanced (v3) server. Rare cases remain
+  (`docs/protocol-v3-spec.md`, FULL_STATUS_REQUEST).
+- After an outage, a client with many packets per second or a slow link could go on
+  sending packets twice without end, and reported losses that did not exist.
+- With more than five boats behind one router, an Advanced (v3) server closed their
+  sessions in turn, all the time. They got hardly any fleet data, and were asked for
+  their metadata again and again. Now only a server with more than 100 sessions closes
+  one to make room: the most silent one, or, if one IP address has more than half of them,
+  the most silent one there.
+- When a boat was restarted with fleet sharing switched off, the server refused the
+  data about its vessel for 5 minutes.
 - An older value could replace a newer one when a small packet arrived right after
   a large one and was unpacked first. Each packet is now handled as it arrives,
   which also takes less computing time.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
+
+### Security
+
+- **One recorded packet could shut a client out of an Advanced (v3) server.** The
+  server kept its record of what had arrived for each address. A packet of another
+  client, or of an earlier run of the same one, sent again from the address of a
+  client, could make the server refuse all data of that client until the client was
+  restarted. The same could happen without an attacker, when a network gave a
+  client an address that another one had used before. Every packet is now bound to
+  one run of one client, and data counts once. What recorded packets can still do is in
+  `docs/security.md`. Servers from 3.0.0 to 4.5.0 are affected.
 
 ## [4.5.0] - 2026-12-09
 

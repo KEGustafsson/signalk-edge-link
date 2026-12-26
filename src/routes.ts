@@ -1066,14 +1066,13 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
         // hardened actually doing something. A non-zero value is either an
         // attack or a peer bug, and neither was visible.
         replayedPackets: metrics.replayedPackets || 0,
-        // Non-zero means the peers disagree about `epochBoundAuth`: this side
-        // requires it and the sender is not using it, so every packet is
-        // refused. Its own counter because the failure is a configuration
-        // mismatch, not the tampering the generic auth error implies.
+        // Non-zero means that a client runs a version before 5.0.0, so every
+        // packet of it is refused.
         epochAuthMismatches: metrics.epochAuthMismatches || 0,
-        // Distinct from the mismatch above: the sender IS binding, but no
-        // HELLO has established its epoch yet. A brief burst at startup is
-        // normal; a number that keeps climbing means HELLO is not arriving.
+        // Distinct from the version above: no HELLO of the sender has come from
+        // this address. A brief burst at startup, or when a client gets another
+        // address, is normal; a number that keeps climbing means HELLO is not
+        // arriving.
         epochAuthPending: metrics.epochAuthPending || 0,
         // Fires when a client-mode instance forwards FULL_STATUS_REQUEST to the
         // server instances beside it — the proxy cascade. In a chain this is

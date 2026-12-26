@@ -3,10 +3,22 @@
 const SECRET_KEY = "12345678901234567890123456789012";
 
 const zlib = require("node:zlib");
-const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
+const pipelineV2Server = require("../../lib/pipeline-v2-server");
 const { PacketBuilder, PacketParser, PacketType } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
 const { createSourceRegistry } = require("../../lib/source-replication");
+const { greet } = require("../helpers/greet");
+
+const started = [];
+
+/** It is stopped after the test. Else it goes on asking for what it is missing. */
+function createPipelineV2Server(...args) {
+  const server = pipelineV2Server.createPipelineV2Server(...args);
+  started.push(server);
+  return server;
+}
+
+afterEach(() => started.splice(0).forEach((server) => server.stop()));
 
 function makeMetricsApi() {
   const metrics = {
@@ -46,7 +58,7 @@ function makeMetricsApi() {
 }
 
 function buildDataPacket(sequence, payloadObj, key, protocolVersion = 3) {
-  const builder = new PacketBuilder({ initialSequence: sequence, protocolVersion });
+  const builder = new PacketBuilder({ initialSequence: sequence, protocolVersion, secretKey: key });
   const json = Buffer.from(JSON.stringify([payloadObj]));
   const compressed = zlib.brotliCompressSync(json);
   const encrypted = encryptBinary(compressed, key);
@@ -57,7 +69,7 @@ function buildDataPacket(sequence, payloadObj, key, protocolVersion = 3) {
 }
 
 function buildMetadataPacket(envelope, key, protocolVersion = 3) {
-  const builder = new PacketBuilder({ protocolVersion });
+  const builder = new PacketBuilder({ protocolVersion, secretKey: key });
   const json = Buffer.from(JSON.stringify(envelope));
   const compressed = zlib.brotliCompressSync(json);
   const encrypted = encryptBinary(compressed, key);
@@ -65,6 +77,11 @@ function buildMetadataPacket(envelope, key, protocolVersion = 3) {
     compressed: true,
     encrypted: true
   });
+}
+
+/** The client that the packets above are from says HELLO. `oldest` is its next sequence. */
+function helloFrom(pipeline, rinfo, oldest) {
+  return greet(pipeline, new PacketBuilder({ secretKey: SECRET_KEY }), rinfo, { oldest });
 }
 
 describe("pipeline-v2-server", () => {
@@ -77,7 +94,7 @@ describe("pipeline-v2-server", () => {
       handleMessage: jest.fn()
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
       instanceId: "test",
       sourceRegistry: createSourceRegistry(app)
@@ -95,6 +112,7 @@ describe("pipeline-v2-server", () => {
       secretKey
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12000 }, 0);
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 12000 });
 
     expect(app.handleMessage).toHaveBeenCalledTimes(1);
@@ -109,7 +127,7 @@ describe("pipeline-v2-server", () => {
       handleMessage: jest.fn()
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
       instanceId: "test",
       sourceRegistry: createSourceRegistry(app)
@@ -138,6 +156,7 @@ describe("pipeline-v2-server", () => {
       secretKey
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12005 }, 1);
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 12005 });
     const snapshot = state.sourceRegistry.snapshot();
     expect(snapshot.size).toBe(2);
@@ -152,7 +171,7 @@ describe("pipeline-v2-server", () => {
       handleMessage: jest.fn()
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
       instanceId: "test",
       sourceRegistry: createSourceRegistry(app)
@@ -174,6 +193,7 @@ describe("pipeline-v2-server", () => {
       secretKey
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12006 }, 2);
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 12006 });
 
     const snapshot = state.sourceRegistry.snapshot();
@@ -193,7 +213,7 @@ describe("pipeline-v2-server", () => {
     };
     const send = jest.fn((_pkt, _port, _addr, cb) => cb && cb(null));
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send },
       instanceId: "test",
       sourceRegistry: createSourceRegistry(app)
@@ -236,7 +256,7 @@ describe("pipeline-v2-server", () => {
       signalk: { retrieve: jest.fn(() => root) }
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
       instanceId: "test",
       sourceRegistry: createSourceRegistry(app)
@@ -255,6 +275,7 @@ describe("pipeline-v2-server", () => {
       secretKey
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12009 }, 0);
     await pipeline.receivePacket(malformedSources, secretKey, {
       address: "127.0.0.1",
       port: 12009
@@ -274,7 +295,7 @@ describe("pipeline-v2-server", () => {
       handleMessage: jest.fn()
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
       instanceId: "test",
       sourceRegistry: createSourceRegistry(app)
@@ -305,6 +326,7 @@ describe("pipeline-v2-server", () => {
       secretKey
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12007 }, 3);
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 12007 });
 
     // Single dispatch with providerId="signalk-edge-link" — signalk-server's
@@ -333,7 +355,7 @@ describe("pipeline-v2-server", () => {
       handleMessage: jest.fn()
     };
     const state = {
-      options: { authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
       instanceId: "test"
     };
@@ -350,6 +372,7 @@ describe("pipeline-v2-server", () => {
       secretKey
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12001 }, 7);
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 12001 });
     await pipeline.receivePacket(packet, secretKey, { address: "127.0.0.1", port: 12001 });
 
@@ -365,10 +388,7 @@ describe("pipeline-v2-server", () => {
     };
     const send = jest.fn((_pkt, _port, _addr, cb) => cb && cb(null));
     const state = {
-      // v3 control packets (the NAK the server schedules) are HMAC-authenticated,
-      // so the server needs the secret key to build them. This test feeds legacy
-      // (unauthenticated) DATA packets, so opt out of the v3 header-auth default.
-      options: { secretKey, authenticatedHeaders: false, reliability: { nakTimeout: 10 } },
+      options: { secretKey, reliability: { nakTimeout: 10 } },
       socketUdp: { send },
       instanceId: "test"
     };
@@ -393,6 +413,7 @@ describe("pipeline-v2-server", () => {
       secretKey
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12002 }, 10);
     await pipeline.receivePacket(seq10, secretKey, { address: "127.0.0.1", port: 12002 });
     await pipeline.receivePacket(seq12, secretKey, { address: "127.0.0.1", port: 12002 });
 
@@ -425,7 +446,6 @@ describe("pipeline-v2-server", () => {
       options: {
         protocolVersion: 3,
         secretKey,
-        authenticatedHeaders: false,
         reliability: { nakTimeout: 10 }
       },
       socketUdp: { send },
@@ -453,6 +473,7 @@ describe("pipeline-v2-server", () => {
       3
     );
 
+    await helloFrom(pipeline, { address: "127.0.0.1", port: 12002 }, 10);
     await pipeline.receivePacket(seq10, secretKey, { address: "127.0.0.1", port: 12002 });
     await pipeline.receivePacket(seq12, secretKey, { address: "127.0.0.1", port: 12002 });
 
@@ -484,7 +505,6 @@ describe("pipeline-v2-server", () => {
       options: {
         protocolVersion: 3,
         secretKey,
-        authenticatedHeaders: false,
         reliability: { nakTimeout: 10 }
       },
       socketUdp: { send: jest.fn((_pkt, _port, _addr, cb) => cb && cb(null)) },
@@ -493,13 +513,25 @@ describe("pipeline-v2-server", () => {
     const metricsApi = makeMetricsApi();
     const pipeline = createPipelineV2Server(app, state, metricsApi);
 
-    const forgedHeartbeat = new PacketBuilder({
+    const forged = new PacketBuilder({
       protocolVersion: 3,
       secretKey: "6162636465666768696a6b6c6d6e6f707172737475767778797a313233343536"
-    }).buildHeartbeatPacket();
+    });
+    const rinfo = { address: "127.0.0.1", port: 12003 };
+    await helloFrom(pipeline, rinfo, 0);
+    const [{ lastPacketTime }] = pipeline.getMetrics().sessions;
+    jest.spyOn(Date, "now").mockReturnValue(lastPacketTime + 1000);
+    try {
+      await pipeline.receivePacket(forged.buildHeartbeatPacket(), secretKey, rinfo);
+      // It does not count as a sign of the client.
+      expect(pipeline.getMetrics().sessions).toMatchObject([{ lastPacketTime }]);
+      expect(metricsApi.metrics.epochAuthPending).toBe(1);
+    } finally {
+      jest.restoreAllMocks();
+    }
 
-    await pipeline.receivePacket(forgedHeartbeat, secretKey, { address: "127.0.0.1", port: 12003 });
-
+    // A HELLO shows that the key is another one.
+    await pipeline.receivePacket(forged.buildHelloPacket(), secretKey, rinfo);
     expect(app.error).toHaveBeenCalledWith(
       expect.stringMatching(
         /v2 decryption\/authentication failed.*Control packet authentication failed/

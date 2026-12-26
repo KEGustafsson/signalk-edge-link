@@ -75,6 +75,8 @@ export interface ClientMutableState {
    * of the wait that ackWaitMs measures; expiry does not move it.
    */
   unansweredSince: number | null;
+  /** Whether an ACK has ever acknowledged DATA, on any link. */
+  hasDelivered: boolean;
   lastAckRinfo: { address: string; port: number } | null;
   recoveryDrainTimer: ReturnType<typeof setInterval> | null;
   /**
@@ -83,6 +85,8 @@ export interface ClientMutableState {
    * including ones still too recent to retransmit; null when no burst runs.
    */
   recoveryHorizonSeq: number | null;
+  /** `performance.now()` of that request. */
+  recoveryRequestedAt: number;
   /**
    * Set by this pipeline's stop(). Async work started by this pipeline checks
    * it rather than `state.stopped`, which a restart resets on the shared
@@ -91,20 +95,21 @@ export interface ClientMutableState {
   pipelineStopped: boolean;
   /** Heartbeat interval; owned by the pipeline so stop() can clear it. */
   heartbeatTimer: ReturnType<typeof setInterval> | null;
-  /** When the last HELLO (initial, retry, or refresh) was sent. */
+  /** `performance.now()` of the last HELLO (initial, retry, or refresh). */
   lastHelloSentAt: number;
-  /** Repeats a HELLO sent after a silence (lifecycle.ts greetAfterSilence). */
-  helloRepeatTimer: ReturnType<typeof setTimeout> | null;
   /** Pending HELLO retry timer; cleared once the handshake is confirmed. */
   helloRetryTimer: ReturnType<typeof setTimeout> | null;
   /** Current HELLO retry backoff in ms. */
   helloRetryDelay: number;
-  /** True once any control packet has proved the server sees this source port. */
+  /** The server has answered the last HELLO, so it knows where this client is. */
   helloAcknowledged: boolean;
-  /** Latched true by the first confirmation; picks the "waiting" status. */
+  /** The timestamp of the last HELLO, not counting its retries. Only an answer to it or to one
+   *  of them counts. */
+  helloSince: number;
+  /** The bonding link has changed, and the server has not answered there yet. */
+  hasSwitchedLink: boolean;
+  /** Latched true by the first packet from the server; picks the "waiting" status. */
   serverConfirmed: boolean;
-  /** HELLOs carry `resync: true` until the handshake is confirmed. */
-  pendingResync: boolean;
   /** Last bonding initialisation error; null while bonding is up or unused. */
   bondingError: string | null;
   /** Pending bonding initialisation retry. */
@@ -125,9 +130,8 @@ export interface ClientContext {
   dedupState: ValueDedupState;
   protocolVersion: number;
   stretchAsciiKey: boolean;
-  /** Monotonic per-connection epoch (set once at pipeline construction). Sent
-   *  in the HELLO so the server can tell a legitimate restart (higher epoch,
-   *  resets its anti-replay window) from a replayed old HELLO (epoch <= last). */
+  /** Names this run of the client (connection-epoch.ts): the packets that it
+   *  sends and gets are bound to it. */
   connectionEpoch: number;
   clientTelemetrySource: string;
   packetBuilder: PacketBuilder;
@@ -208,18 +212,20 @@ export function createMutableState(): ClientMutableState {
     lastAckedSeq: null,
     lastAckAt: performance.now(),
     unansweredSince: null,
+    hasDelivered: false,
     lastAckRinfo: null,
     recoveryDrainTimer: null,
     recoveryHorizonSeq: null,
+    recoveryRequestedAt: 0,
     pipelineStopped: false,
     heartbeatTimer: null,
-    lastHelloSentAt: 0,
-    helloRepeatTimer: null,
+    lastHelloSentAt: -Infinity,
     helloRetryTimer: null,
     helloRetryDelay: HELLO_RETRY_BASE_MS,
     helloAcknowledged: false,
+    helloSince: 0,
+    hasSwitchedLink: false,
     serverConfirmed: false,
-    pendingResync: false,
     bondingError: null,
     bondingRetryTimer: null,
     lastStatus: null,

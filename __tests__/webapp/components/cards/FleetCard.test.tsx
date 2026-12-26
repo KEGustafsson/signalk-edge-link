@@ -47,7 +47,7 @@ describe("FleetCard", () => {
 
   test.each([
     ["declined", /Enable fleetSharing on the server/],
-    ["not-offered", /unreachable.*before 4\.4\.0/],
+    ["not-offered", /unreachable.*MMSI or UUID.*another connection/],
     ["offered", /MMSI, UUID or Signal K self/],
     ["active", /Receiving other vessels/]
   ] as const)("client state %s shows its next step", (state, hint) => {

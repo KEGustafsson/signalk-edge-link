@@ -18,7 +18,19 @@
  */
 
 const { createPipelineV2Client } = require("../../lib/pipeline-v2-client");
-const { createPipelineV2Server } = require("../../lib/pipeline-v2-server");
+const pipelineV2Server = require("../../lib/pipeline-v2-server");
+const { greet } = require("../helpers/greet");
+
+const started = [];
+
+/** It is stopped after the test. Else it goes on asking for what it is missing. */
+function createPipelineV2Server(...args) {
+  const server = pipelineV2Server.createPipelineV2Server(...args);
+  started.push(server);
+  return server;
+}
+
+afterEach(() => started.splice(0).forEach((server) => server.stop()));
 
 const secretKey = "12345678901234567890123456789012";
 
@@ -106,6 +118,7 @@ function makeWiredPair(options = {}) {
   };
   const serverMetrics = makeMetricsApi();
   const server = createPipelineV2Server(serverApp, serverState, serverMetrics);
+  void greet(server, client.getPacketBuilder(), rinfo);
 
   return { wire, client, clientState, server, serverApp, serverState, serverMetrics };
 }
@@ -239,8 +252,8 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
 
   describe("abandoned gaps", () => {
     // NAK rounds run on fake timers so the test does not depend on how long
-    // the process sleeps. setImmediate stays real: the request is sent once
-    // the turn of the event loop that gave up on the gap ends.
+    // the process sleeps. setImmediate stays real: there is one request for
+    // each turn of the event loop that gives up on something.
     const flush = async () => {
       for (let i = 0; i < 5; i++) {
         await new Promise((resolve) => setImmediate(resolve));
@@ -251,7 +264,7 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
      *  out. Returns the number of FULL_STATUS_REQUESTs the server sent. */
     async function abandonGaps(count, delivered) {
       jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
-      const { wire, client, clientState, server, serverState } = makeWiredPair();
+      const { wire, client, clientState, server, serverState, serverMetrics } = makeWiredPair();
       try {
         for (let value = 1; value <= count; value++) {
           await client.sendDelta([sampleDelta(value)], secretKey, "127.0.0.1", 9200);
@@ -268,9 +281,13 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
         expect(requests()).toBe(0);
 
         // Five NAK rounds backed off from nakTimeout 10 ms (10, 20, 40, 80,
-        // 160 ms apart), then the gap is abandoned.
+        // 160 ms apart), then the gap is abandoned. The client is in contact.
         for (let round = 0; round < 40; round++) {
           jest.advanceTimersByTime(10);
+          // The request goes out at once when the server gives up.
+          expect(requests() > 0).toBe((serverMetrics.metrics.abandonedSequences ?? 0) > 0);
+          const heartbeat = client.getPacketBuilder().buildHeartbeatPacket();
+          await server.receivePacket(heartbeat, secretKey, rinfo);
           await flush();
         }
         return requests();
