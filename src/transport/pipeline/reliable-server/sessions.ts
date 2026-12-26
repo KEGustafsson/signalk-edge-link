@@ -333,7 +333,9 @@ export async function sendFullStatusRequest(
  *
  * The sequences of one loss burst share their NAK timers, so they are given
  * up on in the same turn of the event loop. One request, sent once that turn
- * ends, covers all of them; a later gap gets its own.
+ * ends, covers all of them; a later gap gets its own. If the session has ended
+ * by then, its client is still there, and the next session does not know of a
+ * gap that is far back.
  */
 function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void {
   if (session.gapResyncPending || !ctx.state.options?.secretKey) {
@@ -343,7 +345,7 @@ function requestResyncAfterGap(ctx: ServerContext, session: ClientSession): void
   setImmediate(() => {
     session.gapResyncPending = false;
     const secretKey = ctx.state.options?.secretKey;
-    if (!secretKey || ctx.clientSessions.get(session.key) !== session) {
+    if (!secretKey) {
       return;
     }
     sendFullStatusRequest(ctx, session, secretKey).catch((err: unknown) => {

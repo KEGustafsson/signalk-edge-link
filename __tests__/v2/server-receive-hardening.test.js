@@ -443,6 +443,17 @@ describe("sessions", () => {
     }
   });
 
+  // The server is full, for example. The next session does not know of a gap that is far back.
+  test("what is given up is asked for, also if the session ends at the same time", async () => {
+    const { client, receive, send, answers, endSessions } = await connect();
+    await send([10, 12]);
+    jest.advanceTimersByTime(1);
+    await receive(client.hello({ oldest: 12 }));
+    endSessions();
+    await new Promise(setImmediate);
+    expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(1);
+  });
+
   // That one can have got lost. What the operator has switched on goes out all the same.
   test("a request for the full state for another reason does not replace the one after a HELLO", async () => {
     const { client, receive, answers, endSessions } = await connect({
