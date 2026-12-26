@@ -414,7 +414,7 @@ export function buildConnectionContext(args: BuildContextArgs): ConnectionContex
     handlePingSuccess: noopVoid,
     handleClientSocketError: (err: NodeJS.ErrnoException) => handleClientSocketError(ctx, err),
     dedupeCleanupTimer: null,
-    lastDupLogAt: 0,
+    lastDupLogAt: -Infinity,
     reportPending: false,
     reportPendingCount: 0,
     v1Pipeline: null,

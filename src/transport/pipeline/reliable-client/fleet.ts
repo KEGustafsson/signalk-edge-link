@@ -34,7 +34,6 @@ import {
   FLEET_NAK_WINDOW_MS,
   HELLO_PAYLOAD_MAX_BYTES
 } from "../../../foundation/constants";
-import { hasPassed } from "../../../foundation/elapsed";
 import { ensureFleetMetrics } from "../../fleet/common";
 import type {
   Delta,
@@ -235,7 +234,7 @@ function sendAck(ctx: ClientContext): void {
     return;
   }
   const cumulative = (fleet.tracker.expectedSeq - 1) >>> 0;
-  fleet.lastAckSentAt = Date.now();
+  fleet.lastAckSentAt = performance.now();
   // The bitmap lets the server skip timeout retransmits of packets that
   // arrived behind a gap.
   const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, cumulative, {
@@ -255,12 +254,11 @@ function scheduleAck(ctx: ClientContext): void {
   if (!fleet || fleet.ackTimer) {
     return;
   }
-  const now = Date.now();
-  if (hasPassed(fleet.lastAckSentAt, FLEET_ACK_MIN_INTERVAL_MS, now)) {
+  const wait = FLEET_ACK_MIN_INTERVAL_MS - (performance.now() - fleet.lastAckSentAt);
+  if (wait <= 0) {
     sendAck(ctx);
     return;
   }
-  const wait = fleet.lastAckSentAt + FLEET_ACK_MIN_INTERVAL_MS - now;
   fleet.ackTimer = setTimeout(() => {
     fleet.ackTimer = null;
     sendAck(ctx);

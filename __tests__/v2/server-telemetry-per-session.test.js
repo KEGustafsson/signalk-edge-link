@@ -244,7 +244,11 @@ describe("clients and what they have reported", () => {
 
     await bravo.report({ rtt: 900 });
     expect(reported()).toMatchObject([{ name: "bravo", rtt: 900 }]);
-    expect(metrics.remoteNetworkQuality).toEqual({ rtt: 900, lastUpdate: expect.any(Number) });
+    expect(metrics.remoteNetworkQuality).toEqual({
+      rtt: 900,
+      lastUpdate: expect.any(Number),
+      receivedAt: 1000
+    });
     expect([metrics.rtt, metrics.jitter]).toEqual([900, undefined]);
   });
 
@@ -286,7 +290,11 @@ describe("clients and what they have reported", () => {
     date.mockReturnValue(Date.now() - 3_600_000);
     const after = await startClient("alpha", 2, { vessel: AURORA, at: THERE });
     await after.report({ rtt: 900 });
-    expect(metrics.remoteNetworkQuality).toEqual({ rtt: 900, lastUpdate: expect.any(Number) });
+    expect(metrics.remoteNetworkQuality).toEqual({
+      rtt: 900,
+      lastUpdate: expect.any(Number),
+      receivedAt: 1000
+    });
     expect(pipeline.getMetrics().sessions).toMatchObject([{ address: "10.0.0.7:1000" }]);
   });
 

@@ -106,7 +106,7 @@ export async function start(ctx: ConnectionContext): Promise<void> {
     ctx.dedupeCleanupTimer = null;
   }
   ctx.dedupeCleanupTimer = setInterval(
-    () => ctx.cleanupDedupeMap(Date.now()),
+    () => ctx.cleanupDedupeMap(performance.now()),
     OUTBOUND_DEDUPE_CLEANUP_INTERVAL_MS
   );
 

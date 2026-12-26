@@ -8,6 +8,8 @@ const {
   MAX_VALUE_NODES
 } = require("../lib/delta-sanitizer");
 
+afterEach(() => jest.restoreAllMocks());
+
 describe("sanitizeDeltaForSignalK", () => {
   test("drops invalid value entries and empty updates", () => {
     const delta = {
@@ -498,17 +500,25 @@ describe("throttleDelta — per-path rate limit + deadband", () => {
     expect(after.updates[0].values[0].value).toBe(1510);
   });
 
-  test("minIntervalMs starts anew when the clock is set back", () => {
-    const state = createPathThrottleState();
-    const rules = { p: { minIntervalMs: 500 } };
-    const at = (nowMs) => throttleDelta(makeDelta("p", nowMs), rules, state, nowMs);
-    expect(at(3_600_000)).not.toBeNull();
-    expect([at(1000), at(1200), at(1600)].map((delta) => delta !== null)).toEqual([
-      true,
-      false,
-      true
-    ]);
-  });
+  test.each(["throttleDelta", "throttleDeltaPayload"])(
+    "%s does not depend on the clock",
+    (name) => {
+      const throttle = require("../lib/delta-sanitizer")[name];
+      const state = createPathThrottleState();
+      const elapsed = jest.spyOn(performance, "now");
+      const clock = jest.spyOn(Date, "now");
+      const isKeptAt = (ms, time) => {
+        elapsed.mockReturnValue(ms);
+        clock.mockReturnValue(time);
+        return throttle(makeDelta("p", ms), { p: { minIntervalMs: 500 } }, state) !== null;
+      };
+      expect([
+        isKeptAt(1000, 7_200_000),
+        isKeptAt(1499, 3_600_000),
+        isKeptAt(1500, 3_600_000)
+      ]).toEqual([true, false, true]);
+    }
+  );
 
   test("deadband drops values whose change is below the threshold", () => {
     const state = createPathThrottleState();

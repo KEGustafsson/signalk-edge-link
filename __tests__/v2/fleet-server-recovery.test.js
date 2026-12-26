@@ -289,19 +289,21 @@ describe("I9: bounded fleet sender work", () => {
     expect(ctx.metrics.fleet.snapshotsSent).toBe(1);
   });
 
-  test("a cached tree walk is not used any more after the clock was set back", () => {
+  test("a tree walk is used for 3 seconds, whatever the clock says", () => {
     const ctx = makeCtx();
     const walk = mockWalk([sogDelta(OTHER, 1)]);
     const now = Date.now();
-    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(1000);
     const join = (port) => fleet.queueJoinSnapshots(ctx, addMember(ctx, port, MEMBER), MEMBER);
     join(1000);
+    jest.spyOn(Date, "now").mockReturnValue(now - 3600_000);
+    elapsed.mockReturnValue(3999);
     join(1001);
     expect(walk).toHaveBeenCalledTimes(1);
-    clock.mockReturnValue(now - 3600_000);
+    elapsed.mockReturnValue(4000);
     join(1002);
     expect(walk).toHaveBeenCalledTimes(2);
-    clock.mockReturnValue(now - 7200_000);
+    elapsed.mockReturnValue(7000);
     fleet.onFleetDelta(ctx, sogDelta(OTHER, 2));
     expect(ctx.fleet.snapshotCache).toBeNull();
   });

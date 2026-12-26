@@ -556,7 +556,7 @@ describe("fleet sharing end-to-end", () => {
     }
     const before = { ...a.metricsApi.metrics.fleet };
     // All 260 inside one second, whatever the CI speed.
-    const start = performance.now();
+    const start = Math.ceil(performance.now());
     const elapsed = jest.spyOn(performance, "now").mockReturnValue(start);
     try {
       for (const pkt of packets.slice(0, 260)) {
@@ -566,6 +566,8 @@ describe("fleet sharing end-to-end", () => {
       const rejected = a.metricsApi.metrics.fleet.rejectedPackets - before.rejectedPackets;
       expect(accepted).toBe(200);
       expect(rejected).toBe(60);
+      // It acknowledges at most every 200 ms.
+      expect(a.metricsApi.metrics.fleet.acksSent - before.acksSent).toBeLessThan(2);
       // The next second accepts again.
       elapsed.mockReturnValue(start + 1000);
       await a.client.handleControlPacket(packets[260], { address: HUB_ADDR, port: HUB_PORT });

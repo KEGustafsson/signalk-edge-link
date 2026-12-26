@@ -9,7 +9,6 @@ import {
   SMART_BATCH_INITIAL_ESTIMATE,
   calculateMaxDeltasPerBatch
 } from "../../foundation/constants";
-import { hasPassed } from "../../foundation/elapsed";
 import { NO_LINK_EVIDENCE, noteLinkEvent } from "../../foundation/link-events";
 import type { Metrics, MetricsApi, Delta, PathStat } from "../../foundation/types";
 
@@ -144,8 +143,8 @@ function buildBandwidthMetrics() {
     packetsIn: 0,
     lastBytesOut: 0,
     lastBytesIn: 0,
-    lastRateCalcTime: Date.now(),
-    lastHistoryPushTime: 0,
+    lastRateCalcTime: performance.now(),
+    lastHistoryPushTime: -Infinity,
     rateOut: 0,
     rateIn: 0,
     compressionRatio: 0,
@@ -242,13 +241,6 @@ function resetMetrics(metrics: Metrics): void {
   Object.assign(metrics.smartBatching, buildSmartBatchingMetrics());
 }
 
-/** The next sample of the data rate starts here. */
-function startRateSample({ bandwidth }: Metrics, now: number): void {
-  bandwidth.lastBytesOut = bandwidth.bytesOut;
-  bandwidth.lastBytesIn = bandwidth.bytesIn;
-  bandwidth.lastRateCalcTime = now;
-}
-
 /**
  * Recompute the bandwidth rate gauges from the bytes seen since the last
  * sample.
@@ -262,12 +254,10 @@ function startRateSample({ bandwidth }: Metrics, now: number): void {
  * artefact of its own timing.
  */
 function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
-  const now = Date.now();
+  const now = performance.now();
   const elapsedMs = now - metrics.bandwidth.lastRateCalcTime;
 
   if (elapsedMs < BANDWIDTH_RATE_MIN_INTERVAL_MS) {
-    // The clock was set back, so nobody knows how long this sample took.
-    if (elapsedMs < 0) startRateSample(metrics, now);
     return;
   }
 
@@ -289,9 +279,9 @@ function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
   // Append on a fixed cadence rather than once per sample, so the fixed-size
   // buffer spans the documented 5 minutes regardless of how many readers are
   // polling.
-  if (hasPassed(metrics.bandwidth.lastHistoryPushTime, BANDWIDTH_HISTORY_INTERVAL_MS, now)) {
+  if (now - metrics.bandwidth.lastHistoryPushTime >= BANDWIDTH_HISTORY_INTERVAL_MS) {
     metrics.bandwidth.history.push({
-      timestamp: now,
+      timestamp: Date.now(),
       rateOut: metrics.bandwidth.rateOut,
       rateIn: metrics.bandwidth.rateIn,
       compressionRatio: metrics.bandwidth.compressionRatio
@@ -299,7 +289,9 @@ function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
     metrics.bandwidth.lastHistoryPushTime = now;
   }
 
-  startRateSample(metrics, now);
+  metrics.bandwidth.lastBytesOut = metrics.bandwidth.bytesOut;
+  metrics.bandwidth.lastBytesIn = metrics.bandwidth.bytesIn;
+  metrics.bandwidth.lastRateCalcTime = now;
 }
 
 // Evict the stalest path entry when the map is at capacity. Uses the cached

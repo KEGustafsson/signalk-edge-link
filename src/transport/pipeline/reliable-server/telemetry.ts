@@ -14,7 +14,6 @@
  */
 
 import type { ServerContext, ClientSession } from "./context";
-import { isRecent } from "../../../foundation/elapsed";
 import type { Delta, DeltaValue, MetricsApi } from "../../../foundation/types";
 
 type RemoteQuality = NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]>;
@@ -25,8 +24,8 @@ function toFiniteNumber(value: unknown): number | null {
 }
 
 export function isFreshRemoteTelemetry(ctx: ServerContext): boolean {
-  const last = ctx.metrics.remoteNetworkQuality && ctx.metrics.remoteNetworkQuality.lastUpdate;
-  return Number.isFinite(last) && last! > 0 && isRecent(last!, ctx.REMOTE_TELEMETRY_TTL_MS);
+  const receivedAt = ctx.metrics.remoteNetworkQuality?.receivedAt;
+  return receivedAt !== undefined && performance.now() - receivedAt <= ctx.REMOTE_TELEMETRY_TTL_MS;
 }
 
 type Metrics = MetricsApi["metrics"];
@@ -334,6 +333,7 @@ export function ingestRemoteTelemetry(
 
   if (changed) {
     remote.lastUpdate = Date.now();
+    remote.receivedAt = performance.now();
     metrics.remoteNetworkQuality = remote;
   }
   if (sessionChanged && session.remoteTelemetry) {

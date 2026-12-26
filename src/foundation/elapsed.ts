@@ -13,7 +13,3 @@
  */
 export const hasPassed = (since: number, spanMs: number, now: number = Date.now()): boolean =>
   now - since >= spanMs || now < since;
-
-/** Whether a `Date.now()` is at most a time span ago. Not if the clock has been set back since. */
-export const isRecent = (since: number, spanMs: number, now: number = Date.now()): boolean =>
-  now >= since && now - since <= spanMs;

@@ -41,7 +41,6 @@ import {
   SOURCE_REF_CACHE_MAX_ENTRIES,
   SOURCE_REF_CACHE_MAX_JSON_LENGTH
 } from "../foundation/constants";
-import { hasPassed } from "../foundation/elapsed";
 
 /** Resend interval so a receiver that lost its state relearns each source
  *  even when it cannot ask for it (v1 has no return channel). */
@@ -236,7 +235,7 @@ function elideUpdate(
   }
   const key = `${context}\u0000${sourceRef}`;
   const last = state.sent.get(key);
-  if (last && last.json === json && !hasPassed(last.atMs, SOURCE_RESEND_INTERVAL_MS, nowMs)) {
+  if (last && last.json === json && nowMs - last.atMs < SOURCE_RESEND_INTERVAL_MS) {
     return { ...update, source: last.ref as unknown as DeltaUpdate["source"] };
   }
   const ref = last && last.json === json ? last.ref : `#${sourceDigest(json)}`;
@@ -249,7 +248,7 @@ function elideUpdate(
 export function elideRepeatedSources(
   delta: Delta,
   state: SourceElisionState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): Delta {
   if (!delta || !Array.isArray(delta.updates)) {
     return delta;
@@ -263,7 +262,7 @@ export function elideRepeatedSources(
 export function elideRepeatedSourcesInPayload(
   payload: DeltaPayload,
   state: SourceElisionState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): DeltaPayload {
   // elideRepeatedSources never returns null, so only an empty payload maps to
   // null; it carries nothing to elide.

@@ -4,7 +4,6 @@
 
 import type { Delta, DeltaUpdate, DeltaValue } from "../../foundation/types";
 import { PATH_THROTTLE_STATE_MAX } from "../../foundation/constants";
-import { hasPassed } from "../../foundation/elapsed";
 import type { DeltaPayload } from "./internal";
 import { mapDeltaPayload } from "./internal";
 
@@ -67,7 +66,7 @@ function shouldDropValue(
   if (last === undefined) {
     return false;
   }
-  if (rule.minIntervalMs !== undefined && !hasPassed(last.atMs, rule.minIntervalMs, nowMs)) {
+  if (rule.minIntervalMs !== undefined && nowMs - last.atMs < rule.minIntervalMs) {
     return true;
   }
   if (
@@ -167,7 +166,7 @@ export function throttleDelta(
   delta: Delta,
   throttleMap: Record<string, PathThrottleRule> | undefined,
   state: PathThrottleState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): Delta | null {
   if (!throttleMap || Object.keys(throttleMap).length === 0) return delta;
   if (!Array.isArray(delta.updates)) return delta;
@@ -200,7 +199,7 @@ export function throttleDeltaPayload(
   payload: DeltaPayload,
   throttleMap: Record<string, PathThrottleRule> | undefined,
   state: PathThrottleState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): DeltaPayload | null {
   if (!throttleMap || Object.keys(throttleMap).length === 0) return payload;
   return mapDeltaPayload(payload, (d) => throttleDelta(d, throttleMap, state, nowMs));

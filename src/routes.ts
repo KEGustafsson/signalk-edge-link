@@ -11,7 +11,6 @@ import {
   RATE_LIMIT_MAX_KEYS,
   REMOTE_TELEMETRY_TTL_MS
 } from "./foundation/constants";
-import { isRecent } from "./foundation/elapsed";
 import {
   loadConfigFile as loadConfigFileShared,
   saveConfigFile as saveConfigFileShared
@@ -895,14 +894,13 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   function getEffectiveNetworkQuality(
     state: InstanceState,
     metrics: Metrics,
-    now: number = Date.now()
+    now: number = performance.now()
   ): EffectiveNetworkQuality {
     const remote = metrics.remoteNetworkQuality || {};
     const hasFreshRemote =
       state.isServerMode &&
-      Number.isFinite(remote.lastUpdate) &&
-      remote.lastUpdate > 0 &&
-      isRecent(remote.lastUpdate, REMOTE_TELEMETRY_TTL_MS, now);
+      remote.receivedAt !== undefined &&
+      now - remote.receivedAt <= REMOTE_TELEMETRY_TTL_MS;
 
     const clientRetransmitRate =
       metrics.bandwidth.packetsOut > 0

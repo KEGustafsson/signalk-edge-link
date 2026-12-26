@@ -162,7 +162,8 @@ describe("network quality measurement basis", () => {
             queueDepth: 7,
             retransmitRate: 0.01,
             activeLink: "primary",
-            lastUpdate: Date.now()
+            lastUpdate: Date.now(),
+            receivedAt: performance.now()
           }
         }
       })
@@ -174,14 +175,17 @@ describe("network quality measurement basis", () => {
     expect(body.networkQuality.dataSource).toBe("remote-client");
   });
 
-  test.each([
-    ["more than 15 seconds ago", -16_000],
-    ["before the clock was set back", 3600_000]
-  ])("a server does not report what a client has said %s", (_when, offset) => {
-    const remoteNetworkQuality = { rtt: 80, lastUpdate: Date.now() + offset };
-    const body = getMetrics(makeBundle({ isServerMode: true, metrics: { remoteNetworkQuality } }));
-    expect(body.networkQuality.rtt).toBeUndefined();
-    expect(body.networkQuality.dataSource).not.toBe("remote-client");
+  test("a server reports what a client has said for 15 seconds, whatever the clock says", () => {
+    const rttAfter = (seconds, offset) => {
+      const lastUpdate = Date.now() + offset * 1000;
+      const receivedAt = performance.now() - seconds * 1000;
+      const remoteNetworkQuality = { rtt: 80, lastUpdate, receivedAt };
+      return getMetrics(makeBundle({ isServerMode: true, metrics: { remoteNetworkQuality } }))
+        .networkQuality.rtt;
+    };
+    expect(rttAfter(14, 3600)).toBe(80);
+    // The clock was set back by 16 seconds since then.
+    expect(rttAfter(16, 0)).toBeUndefined();
   });
 
   // The scoring function itself: an unmeasured link must never outrank a
@@ -308,6 +312,7 @@ describe("a peer that reports RTT but not jitter", () => {
       retransmitRate: 0,
       activeLink: "primary",
       lastUpdate: Date.now(),
+      receivedAt: performance.now(),
       ...extra
     };
   }
@@ -365,7 +370,8 @@ describe("fields the peer never reported stay absent", () => {
       queueDepth: 4,
       retransmitRate: 0.02,
       activeLink: "backup",
-      lastUpdate: Date.now()
+      lastUpdate: Date.now(),
+      receivedAt: performance.now()
     };
     delete full[missing];
     return full;
@@ -451,7 +457,8 @@ describe("the other surfaces apply the same guard", () => {
       jitter: 6,
       packetLoss: 0.05,
       retransmitRate: 0.02,
-      lastUpdate: Date.now()
+      lastUpdate: Date.now(),
+      receivedAt: performance.now()
     };
     delete remote[field];
     return makeBundle({ isServerMode: true, metrics: { remoteNetworkQuality: remote } });

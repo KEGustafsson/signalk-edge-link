@@ -148,19 +148,22 @@ describe("Metrics Reset", () => {
   });
 });
 
-test("the data rate and its history go on after the clock was set back", () => {
-  const { metrics, updateBandwidthRates } = createMetrics();
-  const start = metrics.bandwidth.lastRateCalcTime;
+test("the data rate and its history do not depend on the wall clock", () => {
+  const elapsed = jest.spyOn(performance, "now").mockReturnValue(0);
   const clock = jest.spyOn(Date, "now");
-  const rates = [1, 2, -3600, -3599, -3598].map((seconds) => {
-    clock.mockReturnValue(start + seconds * 1000);
+  const { metrics, updateBandwidthRates } = createMetrics();
+  const rates = [1, 2, 3, 4, 5, 6].map((second) => {
+    elapsed.mockReturnValue(second * 1000);
+    // Somebody sets it back each time.
+    clock.mockReturnValue((10 - second) * 3600_000);
     metrics.bandwidth.bytesOut += 500;
     updateBandwidthRates(false);
     return metrics.bandwidth.rateOut;
   });
-  // How long the sample took in which it was set back, nobody knows. So that one does not count.
-  expect(rates).toEqual([500, 500, 500, 500, 500]);
-  expect(metrics.bandwidth.history.length).toBe(2);
+  expect(rates).toEqual(Array(6).fill(500));
+  // One point every 5 seconds, with the time of day.
+  const times = metrics.bandwidth.history.toArray().map(({ timestamp }) => timestamp / 3600_000);
+  expect(times).toEqual([9, 4]);
 });
 
 test("the updates per minute of a path do not depend on the wall clock", () => {

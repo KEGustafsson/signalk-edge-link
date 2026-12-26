@@ -358,9 +358,36 @@ describe("createConnection", () => {
 
     // Also if the clock was set back: a server that asks for all values gets this one.
     jest.setSystemTime(Date.now() - 3600_000);
+    jest.advanceTimersByTime(1501);
     state.processDelta(JSON.parse(JSON.stringify(delta)));
     expect(state.deltas).toHaveLength(3);
     jest.useRealTimers();
+  });
+
+  test("the cleanup of the duplicates forgets none too early", async () => {
+    jest.useFakeTimers();
+    const app = makeMockApp();
+    app.subscriptionmanager.subscribe = jest.fn((_sub, unsubs) => unsubs.push(() => {}));
+    const inst = createConnection(app, makeClientOptions(), "duplicates", "plugin", jest.fn());
+    await inst.start();
+    try {
+      const state = inst.getState();
+      const values = [{ path: "navigation.speedOverGround", value: 4.2 }];
+      const timestamp = "2026-01-01T00:00:00.000Z";
+      const send = () =>
+        state.processDelta({ context: "vessels.self", updates: [{ timestamp, values }] });
+      const { metrics } = inst.getMetricsApi();
+      send();
+      // It runs once a second.
+      jest.advanceTimersByTime(1400);
+      send();
+      expect(metrics.suppressedOutboundDuplicates).toBe(1);
+      jest.advanceTimersByTime(200);
+      send();
+      expect(metrics.suppressedOutboundDuplicates).toBe(1);
+    } finally {
+      inst.stop();
+    }
   });
 
   test("stale subscription callbacks from a previous start cannot forward", async () => {
