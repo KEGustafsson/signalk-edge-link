@@ -90,9 +90,6 @@ All notable changes to signalk-edge-link are documented here.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.
-- On an Advanced (v3) server with several clients, `rtt` and the other values that a
-  client reports could be old ones after another client had become the one that they
-  describe.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

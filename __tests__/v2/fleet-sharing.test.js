@@ -796,13 +796,13 @@ describe("fleet sharing end-to-end", () => {
     const normal = send.getMockImplementation();
     send.mockImplementation((pkt, port, address, cb) => {
       if (port === a.port && pkt[3] === PacketType.FLEET_DATA) {
-        sends.push({ at: Date.now(), bytes: pkt.length });
+        sends.push({ at: performance.now(), bytes: pkt.length });
       }
       normal(pkt, port, address, cb);
     });
     // The bucket holds at most one full bucket at this moment, whenever it
     // last refilled, so the bound below is measured from here.
-    const start = Date.now();
+    const start = performance.now();
     await b.client.sendDelta(
       [
         {

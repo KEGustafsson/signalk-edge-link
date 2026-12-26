@@ -139,6 +139,7 @@ describe("F10: lost fleet values are resent", () => {
 
 describe("I9: bounded fleet sender work", () => {
   test("no packet is encoded while the bucket does not cover the last deferred one", async () => {
+    jest.spyOn(performance, "now").mockReturnValue(1000);
     const ctx = makeCtx();
     const session = addMember(ctx, 1000, MEMBER);
     fleet.onFleetDelta(ctx, sogDelta(OTHER, 1));

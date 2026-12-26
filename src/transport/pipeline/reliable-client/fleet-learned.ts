@@ -40,9 +40,10 @@ export const UPLINK_MEMORY_MS = 10 * 60_000;
 const UPLINK_SOURCES_PER_CONTEXT = 16;
 
 export class LearnedContexts {
-  /** Context → last time seen (ms). Map order is least recently seen first. */
+  /** Context → Date.now() when it was last seen, as the file has it. Map order is least
+   *  recently seen first. */
   private readonly seen = new Map<string, number>();
-  /** Context → $source → last time this client uplinked it (ms), in memory
+  /** Context → $source → performance.now() when this client last uplinked it, in memory
    *  only. Map order is least recently uplinked context first. */
   private readonly uplinked = new Map<string, Map<string, number>>();
   private dirty = false;

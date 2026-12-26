@@ -26,6 +26,13 @@ export interface ListedSender extends LinkReadings {
 
 const displayName = ({ name, vessel }: SenderId): string | null => vessel?.name ?? name;
 
+const entryOf = ({ run, readings }: ClientSession): ListedSender => ({
+  name: displayName(run.sender),
+  heardAt: run.heardAt,
+  rtt: readings?.rtt,
+  packetLoss: readings?.packetLoss
+});
+
 const newer = (a?: Reading, b?: Reading): Reading | undefined =>
   a && b ? (a.at > b.at ? a : b) : (a ?? b);
 
@@ -39,13 +46,10 @@ function merge(a: ListedSender, b: ListedSender): ListedSender {
 }
 
 /** Keep a vessel as it was last, so the operator can still see it once the session is gone. */
-export function rememberDeparted(
-  { departedVessels }: ServerContext,
-  { run: { sender, heardAt }, readings }: ClientSession
-): void {
-  const context = sender.vessel?.context;
+export function rememberDeparted({ departedVessels }: ServerContext, session: ClientSession): void {
+  const context = session.run.sender.vessel?.context;
   if (!context) return;
-  const entry = { name: displayName(sender), heardAt, ...readings };
+  const entry = entryOf(session);
   const before = departedVessels.get(context);
   // Set anew, so that the first entry is the one that left longest ago.
   departedVessels.delete(context);
@@ -62,13 +66,8 @@ export function listSenders(ctx: ServerContext): ListedSender[] {
     const other = listed.get(id);
     listed.set(id, other ? merge(other, entry) : entry);
   };
-  for (const { key, run, readings } of ctx.clientSessions.values()) {
-    const { sender } = run;
-    add(sender.vessel?.context ?? key, {
-      name: displayName(sender),
-      heardAt: run.heardAt,
-      ...readings
-    });
+  for (const session of ctx.clientSessions.values()) {
+    add(session.run.sender.vessel?.context ?? session.key, entryOf(session));
   }
   ctx.departedVessels.forEach((entry, context) => add(context, entry));
   return [...listed.values()];

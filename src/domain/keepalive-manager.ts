@@ -113,7 +113,8 @@ export function createKeepaliveManager(deps: KeepaliveManagerDeps): KeepaliveMan
             }
           }
         } else {
-          app.debug(`[${instanceId}] Skipping hello (last packet ${timeSinceLastPacket}ms ago)`);
+          const ago = Math.round(timeSinceLastPacket);
+          app.debug(`[${instanceId}] Skipping hello (last packet ${ago}ms ago)`);
         }
       } catch (err: unknown) {
         app.error(
