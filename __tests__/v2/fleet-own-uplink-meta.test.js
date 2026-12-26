@@ -81,7 +81,12 @@ describe("a value older than the last one", () => {
       [900, "11:40:00"],
       [1000, "11:41:40"],
       [1100, "11:40:00"],
-      [1200, "11:41:40"]
+      [1200, "11:41:40"],
+      // Another old value comes between two snapshots that have the same one.
+      [1300, "11:00:00"],
+      [1329, "11:00:31"],
+      [1330, "11:00:00"],
+      [1360, "11:00:31"]
     ];
     expect(applied(values)).toEqual(["12:00:03", "12:05:00", "12:06:00"]);
   });
