@@ -190,14 +190,15 @@ export function secretKeyOf(ctx: ServerContext): string {
 
 /**
  * The client that a vessel belongs to, or null. It keeps the vessel for as long as it shows that it
- * is in the fleet: also when its session had to end because the server is full.
+ * is in the fleet: also when its session had to end because the server is full. After that, its
+ * stream ends, too. If it is still there, it says HELLO when nothing comes any more.
  */
 export function ownerOf(ctx: ServerContext, context: string): ClientRun | null {
   const run = ctx.runs.get(ctx.fleet?.members.get(context) ?? -1);
-  if (run && performance.now() - run.inFleetAt <= ctx.SESSION_IDLE_TTL_MS) {
-    return run;
-  }
+  if (run && performance.now() - run.inFleetAt <= ctx.SESSION_IDLE_TTL_MS) return run;
   ctx.fleet?.members.delete(context);
+  const session = run && ctx.clientSessions.get(run.key);
+  if (session) endStream(ctx, session);
   return null;
 }
 

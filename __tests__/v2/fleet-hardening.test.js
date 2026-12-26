@@ -299,6 +299,22 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
   });
 
+  test("a client that has not shown for 5 minutes that it is in the fleet is not, though it sends", async () => {
+    const { ctx, receive, metrics, client, session } = await makeServer({});
+    const time = performance.now();
+    jest.spyOn(performance, "now").mockReturnValue(time + 5 * 60_000 + 1);
+    await receive(client.data("1"));
+    await fleetTick(ctx);
+    expect(ctx.clientSessions.get(session.key)).toBe(session);
+    expect(ctx.fleet.members.size).toBe(0);
+    // So it gets nothing either, and says HELLO when it misses that.
+    expect(session.fleet).toBeNull();
+    expect(metrics.fleet.members).toBe(0);
+    await receive(client.hello(asks()));
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
+    expect(session.fleet).not.toBeNull();
+  });
+
   // Recorded ones have arrived before. Late ones have not, and another client has the address now.
   test.each([
     ["recorded", async ({ receive }, packets) => receiveAll(receive, packets())],
