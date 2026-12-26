@@ -199,6 +199,19 @@ describe("PacketBuilder", () => {
     });
   });
 
+  // The answer to a HELLO carries the low 32 bits of its time. Version 4.5.0 has 0 there.
+  test("no HELLO has a time whose low 32 bits are 0", () => {
+    const time = 419 * 2 ** 32;
+    const clock = jest.spyOn(Date, "now").mockReturnValue(time);
+    const client = new PacketBuilder({ secretKey: SECRET_KEY });
+    const times = [1, 2].map(() => {
+      client.buildHelloPacket();
+      return client.getLastHelloTimestamp();
+    });
+    clock.mockRestore();
+    expect(times).toEqual([time + 1, time + 2]);
+  });
+
   test("what is not DATA shares a sequence, apart from that of the DATA", () => {
     const client = new PacketBuilder({ secretKey: SECRET_KEY, initialSequence: 500 });
     const numbers = [

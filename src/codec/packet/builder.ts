@@ -259,7 +259,9 @@ export class PacketBuilder {
     );
     // Strictly increasing, even within one millisecond or across a backward
     // clock step: a server takes a HELLO only if it is later than the last one.
-    const timestamp = Math.max(Date.now(), this._lastHelloTimestamp + 1);
+    let timestamp = Math.max(Date.now(), this._lastHelloTimestamp + 1);
+    // Its answer carries the low 32 bits. They are 0 only in one of version 4.5.0.
+    if (timestamp >>> 0 === 0) timestamp++;
     this._lastHelloTimestamp = timestamp;
     const payload: Record<string, unknown> = {
       protocolVersion,

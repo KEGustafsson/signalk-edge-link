@@ -444,8 +444,9 @@ takes the second after that. So its epochs rise with every start, also if its
 clock was set back. The seconds are below 2^32, so an epoch is below 2^53, and JSON
 carries it exactly.
 
-If the epochs of two clients are of the same second, they are equal with a chance of
-1 in 2^21. The server would take the two for one client, until one is restarted.
+If the epochs of two clients are of the same second, chance decides which one counts
+as the later start. They are equal with a chance of 1 in 2^21: then the server takes
+the two for one client, until one is restarted.
 
 ### Why HMAC matters
 
