@@ -372,6 +372,22 @@ describe("clients and what they have reported", () => {
     });
   });
 
+  test("a client that takes over the slot brings no round-trip time from before", async () => {
+    const alpha = await startClient("alpha", 1);
+    const bravo = await startClient("bravo", 2, { at: THERE });
+    await alpha.report({ rtt: 40 });
+    await bravo.report({ rtt: 900, jitter: 7, retransmissions: 1234 });
+    // Alpha reports nothing more, so its slot is free after 15 seconds.
+    clock.mockReturnValue(20_000);
+    await bravo.report({ packetLoss: 0.1 });
+    expect(pipeline.getMetrics().telemetryOwner).toBe("10.0.0.7:1000");
+    const slot = { packetLoss: 0.1, retransmissions: 1234, lastUpdate: expect.any(Number) };
+    expect(metrics.remoteNetworkQuality).toEqual({ ...slot, receivedAt: 20_000 });
+    expect([metrics.rtt, metrics.jitter]).toEqual([undefined, undefined]);
+    await bravo.report({ rtt: 800, jitter: 5 });
+    expect(metrics.remoteNetworkQuality).toMatchObject({ ...slot, rtt: 800, jitter: 5 });
+  });
+
   test("of two reports the later one counts, also when the clock was set back between them", async () => {
     const alpha = await startClient("alpha", 1, { vessel: AURORA });
     const bravo = await startClient("bravo", 2, { vessel: AURORA, at: THERE });

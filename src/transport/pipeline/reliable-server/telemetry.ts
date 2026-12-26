@@ -101,12 +101,6 @@ const TELEMETRY_APPLIERS: Record<string, TelemetryApplier> = {
   }
 };
 
-/**
- * Apply a single telemetry value to the remote-quality accumulator and (where
- * applicable) the top-level metrics. Returns true when the value was a
- * recognised telemetry path that was applied. Unrecognised/invalid paths return
- * false so the caller keeps the value as a regular SK tree update.
- */
 const TELEMETRY_PREFIX = "networking.edgeLink.";
 
 /**
@@ -141,6 +135,11 @@ function canonicalTelemetryPath(ctx: ServerContext, path: string): string | unde
   return ctx.CLIENT_TELEMETRY_PATHS.has(unscoped) ? unscoped : undefined;
 }
 
+/**
+ * Apply a single telemetry value to the remote-quality accumulator and (where
+ * applicable) the top-level metrics. Returns false for an unknown path or an
+ * invalid value.
+ */
 function applyTelemetryValue(
   remote: RemoteQuality,
   metrics: Metrics,
@@ -151,18 +150,13 @@ function applyTelemetryValue(
   return applier ? applier(remote, metrics, value) : false;
 }
 
-/**
- * Process one telemetry-bearing update's values. Returns the values that were
- * NOT consumed as telemetry (to be forwarded as a normal SK update) and whether
- * any telemetry value changed the accumulator.
- */
+/** Apply the values of one telemetry update. Returns whether any of them was applied. */
 function processTelemetryUpdateValues(
   ctx: ServerContext,
   remote: RemoteQuality,
   values: DeltaValue[],
   metrics: Metrics
-): { remainingValues: DeltaValue[]; changed: boolean } {
-  const remainingValues: DeltaValue[] = [];
+): boolean {
   let changed = false;
   for (const entry of values) {
     // Recognition and application must use the SAME normalisation. They did
@@ -171,18 +165,14 @@ function processTelemetryUpdateValues(
     // reached the applier at all.
     const canonicalPath =
       entry && typeof entry.path === "string" ? canonicalTelemetryPath(ctx, entry.path) : undefined;
-    if (!canonicalPath) {
-      remainingValues.push(entry);
-      continue;
-    }
-    // A recognised telemetry path: applied when valid, otherwise dropped
-    // silently. Either way it is never forwarded as a regular SK update
-    // (it carries the telemetry source label and would confuse consumers).
-    if (applyTelemetryValue(remote, metrics, canonicalPath, entry.value)) {
+    // Applied when known and valid, otherwise dropped silently. Either way it is
+    // never forwarded as a regular SK update (it carries the telemetry source
+    // label and would confuse consumers).
+    if (canonicalPath && applyTelemetryValue(remote, metrics, canonicalPath, entry.value)) {
       changed = true;
     }
   }
-  return { remainingValues, changed };
+  return changed;
 }
 
 type DeltaUpdate = Delta["updates"][number];
@@ -277,25 +267,27 @@ function consumeTelemetryUpdate(
   const report = {} as RemoteQuality;
   // The session record never touches the top-level metrics.
   const scratch = {} as Metrics;
-  const sessionResult = processTelemetryUpdateValues(ctx, report, update.values, scratch);
+  const sessionChanged = processTelemetryUpdateValues(ctx, report, update.values, scratch);
   Object.assign(own, report);
   noteReadings(session, report);
-  if (!sessionResult.changed) {
+  if (!sessionChanged) {
     // Nothing in it was accepted (e.g. rtt -1): it neither takes nor
     // refreshes the single slot, which would otherwise read as fresh.
     return { changed: false, sessionChanged: false, forward: null };
   }
   const claim = claimTelemetrySlot(ctx, session, performance.now());
   if (claim === "denied") {
-    return { changed: false, sessionChanged: sessionResult.changed, forward: null };
+    return { changed: false, sessionChanged, forward: null };
   }
   if (claim === "taken") {
-    // The session's record already holds this update's values.
-    adoptOwnerRecord(remote, ctx.metrics, own);
-    return { changed: true, sessionChanged: sessionResult.changed, forward: null };
+    // The session's record already holds this update's values. A round-trip time
+    // that is not among them can be old, so none is shown until the next one. The
+    // other values stay: without them, the server would show 0.
+    adoptOwnerRecord(remote, ctx.metrics, { ...own, rtt: report.rtt, jitter: report.jitter });
+    return { changed: true, sessionChanged, forward: null };
   }
 
-  const result = processTelemetryUpdateValues(ctx, remote, update.values, ctx.metrics);
+  const changed = processTelemetryUpdateValues(ctx, remote, update.values, ctx.metrics);
   // This update carries the telemetry source label, so every value in it is the
   // peer's own link telemetry — including the ones with no applier
   // (`linkQuality`, `sequenceNumber`, `compressionRatio`). Forwarding those into
@@ -305,7 +297,7 @@ function consumeTelemetryUpdate(
   // by the other end of the link. Dropping them keeps a node's own tree about
   // its own link; the peer's numbers remain available through the ingested
   // fields and the network-quality endpoints.
-  return { changed: result.changed, sessionChanged: sessionResult.changed, forward: null };
+  return { changed, sessionChanged, forward: null };
 }
 
 export function ingestRemoteTelemetry(
