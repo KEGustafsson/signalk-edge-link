@@ -69,6 +69,8 @@ beforeEach(() => {
   collectSnapshot.mockReturnValue([]);
 });
 
+afterEach(() => jest.restoreAllMocks());
+
 describe("domain/metadata-streamer", () => {
   describe("sendMetadataSnapshot", () => {
     test("collects, sends a snapshot, and primes the cache on success", async () => {
@@ -195,10 +197,9 @@ describe("domain/metadata-streamer", () => {
       collectSnapshot.mockReturnValue([{ context: "c", path: "p", meta: {} }]);
       const { streamer, sendMetadata } = makeStreamer();
       streamer.handleMetaRequest();
-      const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+      jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
       streamer.handleMetaRequest();
       streamer.handleMetaRequest();
-      clock.mockRestore();
       await new Promise((resolve) => setImmediate(resolve));
       expect(sendMetadata).toHaveBeenCalledTimes(2);
     });

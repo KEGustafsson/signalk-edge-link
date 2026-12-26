@@ -69,6 +69,8 @@ function makeBundle() {
 }
 
 describe("rate limit middleware client identity", () => {
+  afterEach(() => jest.restoreAllMocks());
+
   test("allows request when client IP cannot be determined", () => {
     const app = { get: jest.fn(() => false) };
     const instanceRegistry = {
@@ -149,9 +151,8 @@ describe("rate limit middleware client identity", () => {
 
     // The minute starts anew if the clock is set back, and does not take an hour.
     next.mockClear();
-    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+    jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
     rateLimitMiddleware(req, res, next);
-    clock.mockRestore();
     expect(next).toHaveBeenCalledTimes(1);
   });
 

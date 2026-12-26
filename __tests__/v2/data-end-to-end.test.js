@@ -30,7 +30,10 @@ function createPipelineV2Server(...args) {
   return server;
 }
 
-afterEach(() => started.splice(0).forEach((server) => server.stop()));
+afterEach(() => {
+  jest.restoreAllMocks();
+  started.splice(0).forEach((server) => server.stop());
+});
 
 const secretKey = "12345678901234567890123456789012";
 
@@ -250,10 +253,9 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
     expect(typesAfter.filter((t) => t === 0x08)).toHaveLength(1);
 
     // It does after the clock was set back: else the server would wait until it has caught up.
-    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+    jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
     await client.sendDelta([sampleDelta(4.2)], secretKey, "127.0.0.1", 9200);
     await server.receivePacket(wire[3], secretKey, rinfo);
-    clock.mockRestore();
     const typesLater = serverState.socketUdp.send.mock.calls.map((c) => c[0][3]);
     expect(typesLater.filter((t) => t === 0x08)).toHaveLength(2);
   });

@@ -40,6 +40,8 @@ function valueWithFirstSightMeta(context, $source, extraValues = []) {
   };
 }
 
+afterEach(() => jest.restoreAllMocks());
+
 test("a value older than the last one is late for a minute; then its vessel's clock was set back", () => {
   const ctx = makeCtx();
   const rt = runtime(new LearnedContexts(null));
@@ -58,7 +60,6 @@ test("a value older than the last one is late for a minute; then its vessel's cl
     dispatchFleetDeltas(ctx, rt, [{ context: TARGET, updates: [update] }]);
     return ctx.app.handleMessage.mock.calls.length;
   });
-  elapsed.mockRestore();
   expect(applied).toEqual([1, 0, 1, 1, 0]);
   expect(ctx.metricsApi.metrics.fleet.staleValues).toBe(2);
 });

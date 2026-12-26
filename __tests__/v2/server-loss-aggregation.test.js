@@ -58,6 +58,8 @@ function addSession(ctx, key, fields) {
 }
 
 describe("server packet-loss aggregation", () => {
+  afterEach(() => jest.useRealTimers());
+
   test("reports zero loss when every expected packet arrived", () => {
     const ctx = makeCtx();
     addSession(ctx, "a", { lossBaseSeq: 100, lossHighestSeq: 199, lossReceivedCount: 100 });
@@ -146,7 +148,6 @@ describe("server packet-loss aggregation", () => {
       ctx.metrics.bandwidth.bytesIn += 500;
       publishServerMetrics(ctx);
     }
-    jest.useRealTimers();
     expect(ctx.metrics.packetLoss).toBeCloseTo(0.5, 6);
     expect(publish.mock.calls.map(([values]) => values.downloadBandwidth)).toEqual([0, 500, 500]);
   });

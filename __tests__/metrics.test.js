@@ -7,6 +7,11 @@ const {
   calculateMaxDeltasPerBatch
 } = require("../lib/constants");
 
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
+
 describe("Metrics Reset", () => {
   test("resets smart batching counters and estimates", () => {
     const api = createMetrics();
@@ -153,7 +158,6 @@ test("the data rate and its history go on after the clock was set back", () => {
     updateBandwidthRates(false);
     return metrics.bandwidth.rateOut;
   });
-  clock.mockRestore();
   // How long the sample took in which it was set back, nobody knows. So that one does not count.
   expect(rates).toEqual([500, 500, 500, 500, 500]);
   expect(metrics.bandwidth.history.length).toBe(2);
@@ -161,19 +165,15 @@ test("the data rate and its history go on after the clock was set back", () => {
 
 test("the updates per minute of a path do not depend on the wall clock", () => {
   jest.useFakeTimers();
-  try {
-    const { trackPathStats, getTopNPaths } = createMetrics();
-    const start = Date.now();
-    for (let second = 0; second < 120; second++) {
-      trackPathStats({ updates: [{ values: [{ path: "navigation.speedOverGround" }] }] }, 100);
-      jest.advanceTimersByTime(1000);
-    }
-    for (const hours of [-1, 0, 24]) {
-      jest.setSystemTime(start + hours * 3_600_000);
-      expect(getTopNPaths(1, 0)[0].updatesPerMinute).toBe(60);
-    }
-  } finally {
-    jest.useRealTimers();
+  const { trackPathStats, getTopNPaths } = createMetrics();
+  const start = Date.now();
+  for (let second = 0; second < 120; second++) {
+    trackPathStats({ updates: [{ values: [{ path: "navigation.speedOverGround" }] }] }, 100);
+    jest.advanceTimersByTime(1000);
+  }
+  for (const hours of [-1, 0, 24]) {
+    jest.setSystemTime(start + hours * 3_600_000);
+    expect(getTopNPaths(1, 0)[0].updatesPerMinute).toBe(60);
   }
 });
 

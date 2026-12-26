@@ -59,6 +59,8 @@ beforeEach(() => {
   collectValuesSnapshot.mockReset().mockReturnValue([]);
 });
 
+afterEach(() => jest.restoreAllMocks());
+
 describe("domain/source-snapshot-service", () => {
   describe("sendSourceSnapshot", () => {
     test("collects and sends the source registry via the pipeline", async () => {
@@ -175,10 +177,9 @@ describe("domain/source-snapshot-service", () => {
       const cascade = jest.fn();
       const { service } = makeService({ state: makeState({ processDelta: jest.fn() }), cascade });
       service.handleFullStatusRequest();
-      const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+      jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
       service.handleFullStatusRequest();
       service.handleFullStatusRequest();
-      clock.mockRestore();
       expect(cascade).toHaveBeenCalledTimes(2);
     });
 
