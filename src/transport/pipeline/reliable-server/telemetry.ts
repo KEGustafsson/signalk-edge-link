@@ -23,11 +23,6 @@ function toFiniteNumber(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export function isFreshRemoteTelemetry(ctx: ServerContext): boolean {
-  const receivedAt = ctx.metrics.remoteNetworkQuality?.receivedAt;
-  return receivedAt !== undefined && performance.now() - receivedAt <= ctx.REMOTE_TELEMETRY_TTL_MS;
-}
-
 type Metrics = MetricsApi["metrics"];
 type TelemetryApplier = (report: RemoteQuality, value: unknown) => boolean;
 
@@ -171,7 +166,7 @@ const SLOT_TOP_LEVEL_FIELDS = ["rtt", "jitter", "retransmissions", "queueDepth"]
 
 /**
  * Make the single slot describe only its owner: its fields come from that
- * session's own current readings, and the others are cleared rather than
+ * session's own record, and those it has not reported are cleared rather than
  * left over from the previous owner.
  */
 function adoptOwnerRecord(remote: RemoteQuality, metrics: Metrics, own: RemoteQuality): void {
@@ -198,26 +193,14 @@ export function releaseSlot({ mut, metrics }: ServerContext, { key }: ClientSess
   adoptOwnerRecord(metrics.remoteNetworkQuality, metrics, {} as RemoteQuality);
 }
 
-/**
- * A report can lack a reading, so each has a time of its own. With value dedup,
- * the server drops one that has not changed while an earlier packet is missing.
- */
-function noteReadings(session: ClientSession, report: RemoteQuality): void {
+/** A report can lack a reading, so each has a time of its own. */
+function noteReadings(session: ClientSession, { rtt, packetLoss }: Partial<RemoteQuality>): void {
   const at = performance.now();
-  const readings = Object.entries(report).map(([name, value]) => [name, { value, at }]);
-  session.readings = { ...session.readings, ...Object.fromEntries(readings) };
-}
-
-/**
- * What a session has reported in the last 15 seconds. `receivedAt` is when the
- * oldest of it came, so that none of it is shown for longer.
- */
-function currentReadings(ctx: ServerContext, { readings = {} }: ClientSession): RemoteQuality {
-  const since = performance.now() - ctx.REMOTE_TELEMETRY_TTL_MS;
-  const current = Object.entries(readings).filter(([, { at }]) => at >= since);
-  const values = Object.fromEntries(current.map(([name, { value }]) => [name, value]));
-  const receivedAt = Math.min(...current.map(([, { at }]) => at));
-  return { ...values, receivedAt } as unknown as RemoteQuality;
+  session.readings = {
+    ...session.readings,
+    ...(rtt !== undefined && { rtt: { value: rtt, at } }),
+    ...(packetLoss !== undefined && { packetLoss: { value: packetLoss, at } })
+  };
 }
 
 /**
@@ -249,11 +232,13 @@ function consumeTelemetryUpdate(
     // refreshes the single slot, which would otherwise read as fresh.
     return { changed: false, sessionChanged: false, forward: null };
   }
-  Object.assign(own, report);
+  const at = performance.now();
+  const times = Object.fromEntries(Object.keys(report).map((name) => [name, at]));
+  Object.assign(own, report, { receivedAt: { ...own.receivedAt, ...times } });
   noteReadings(session, report);
-  const hasSlot = claimTelemetrySlot(ctx, session, performance.now());
+  const hasSlot = claimTelemetrySlot(ctx, session, at);
   if (hasSlot) {
-    adoptOwnerRecord(remote, ctx.metrics, currentReadings(ctx, session));
+    adoptOwnerRecord(remote, ctx.metrics, own);
   }
   // This update carries the telemetry source label, so every value in it is the
   // peer's own link telemetry — including the ones with no applier

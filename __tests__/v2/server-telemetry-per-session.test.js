@@ -14,9 +14,7 @@ const createMetrics = require("../../lib/metrics");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { listLinkPeers } = require("../../lib/routes/link-health");
 const { REMOTE_TELEMETRY_TTL_MS } = require("../../lib/foundation/constants");
-const {
-  isFreshRemoteTelemetry
-} = require("../../lib/transport/pipeline/reliable-server/telemetry");
+const { currentReadings } = require("../../lib/foundation/remote-quality");
 
 const SECRET_KEY = "12345678901234567890123456789012";
 const brotliCompressAsync = promisify(zlib.brotliCompress);
@@ -250,7 +248,7 @@ describe("clients and what they have reported", () => {
     expect(metrics.remoteNetworkQuality).toEqual({
       rtt: 900,
       lastUpdate: expect.any(Number),
-      receivedAt: 1000
+      receivedAt: { rtt: 1000 }
     });
     expect([metrics.rtt, metrics.jitter]).toEqual([900, undefined]);
   });
@@ -296,7 +294,7 @@ describe("clients and what they have reported", () => {
     expect(metrics.remoteNetworkQuality).toEqual({
       rtt: 900,
       lastUpdate: expect.any(Number),
-      receivedAt: 1000
+      receivedAt: { rtt: 1000 }
     });
     expect(pipeline.getMetrics().sessions).toMatchObject([{ address: "10.0.0.7:1000" }]);
   });
@@ -358,33 +356,28 @@ describe("clients and what they have reported", () => {
     expect(metrics.rtt).toBe(42);
   });
 
-  test("the slot shows each reading of its client for 15 seconds after it came", async () => {
+  test("each reading in the slot is shown for 15 seconds after it came", async () => {
     const alpha = await startClient("alpha", 1);
     const bravo = await startClient("bravo", 2, { at: THERE });
-    const slot = () => [metrics.remoteNetworkQuality, metrics.rtt];
-    const isShown = () => isFreshRemoteTelemetry({ metrics, REMOTE_TELEMETRY_TTL_MS });
-    const lastUpdate = expect.any(Number);
+    const shownAt = (at) => {
+      clock.mockReturnValue(at);
+      return currentReadings(metrics.remoteNetworkQuality);
+    };
     await alpha.report({ rtt: 40 });
     // With value dedup, a reading that has not changed can be missing after a lost packet.
-    clock.mockReturnValue(16_000);
+    clock.mockReturnValue(15_000);
     await alpha.report({ packetLoss: 0.1 });
-    expect(slot()).toEqual([{ rtt: 40, packetLoss: 0.1, lastUpdate, receivedAt: 1000 }, 40]);
-    expect(isShown()).toBe(true);
-    // The round-trip time is over, also without another report. That brings back the rest.
-    clock.mockReturnValue(16_001);
-    expect(isShown()).toBe(false);
-    await alpha.report({ packetLoss: 0.1 });
-    const ofAlpha = [{ packetLoss: 0.1, lastUpdate, receivedAt: 16_001 }, undefined];
-    expect(slot()).toEqual(ofAlpha);
-    expect(isShown()).toBe(true);
-    // Alpha reports nothing more. Bravo gets the slot after 15 seconds, and changes nothing before.
-    clock.mockReturnValue(17_000);
+    // Alpha reports nothing more.
+    expect(shownAt(16_000)).toEqual({ rtt: 40, packetLoss: 0.1 });
+    expect(shownAt(16_001)).toEqual({ packetLoss: 0.1 });
+    // Bravo gets the slot after 15 seconds, and changes nothing before.
     await bravo.report({ rtt: 900 });
-    expect(slot()).toEqual(ofAlpha);
-    clock.mockReturnValue(33_000);
+    expect(shownAt(30_000)).toEqual({ packetLoss: 0.1 });
+    expect(shownAt(30_001)).toEqual({});
+    clock.mockReturnValue(31_002);
     await bravo.report({ packetLoss: 0.2 });
     expect(pipeline.getMetrics().telemetryOwner).toBe("10.0.0.7:1000");
-    expect(slot()).toEqual([{ packetLoss: 0.2, lastUpdate, receivedAt: 33_000 }, undefined]);
+    expect(shownAt(31_002)).toEqual({ packetLoss: 0.2 });
   });
 
   test("of two reports the later one counts, also when the clock was set back between them", async () => {

@@ -8,9 +8,9 @@ import { parseFlag } from "./shared/flag";
 import {
   RATE_LIMIT_WINDOW,
   RATE_LIMIT_MAX_REQUESTS,
-  RATE_LIMIT_MAX_KEYS,
-  REMOTE_TELEMETRY_TTL_MS
+  RATE_LIMIT_MAX_KEYS
 } from "./foundation/constants";
+import { currentReadings } from "./foundation/remote-quality";
 import {
   loadConfigFile as loadConfigFileShared,
   saveConfigFile as saveConfigFileShared
@@ -896,11 +896,8 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     metrics: Metrics,
     now: number = performance.now()
   ): EffectiveNetworkQuality {
-    const remote = metrics.remoteNetworkQuality || {};
-    const hasFreshRemote =
-      state.isServerMode &&
-      remote.receivedAt !== undefined &&
-      now - remote.receivedAt <= REMOTE_TELEMETRY_TTL_MS;
+    const remote = state.isServerMode ? currentReadings(metrics.remoteNetworkQuality, now) : {};
+    const hasFreshRemote = Object.keys(remote).length > 0;
 
     const clientRetransmitRate =
       metrics.bandwidth.packetsOut > 0
@@ -956,7 +953,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       retransmitRate: selectOptionalMetric(remote.retransmitRate, clientRetransmitRate),
       activeLink: hasFreshRemote ? remote.activeLink : localActiveLink,
       dataSource: hasFreshRemote ? "remote-client" : "local",
-      lastUpdate: hasFreshRemote ? remote.lastUpdate : 0,
+      lastUpdate: hasFreshRemote ? metrics.remoteNetworkQuality.lastUpdate : 0,
       // A server measures no latency itself, so its basis is telemetry that
       // actually CARRIES a measurement — fresh telemetry alone is not enough,
       // since a client with no samples still reports everything else. A client's

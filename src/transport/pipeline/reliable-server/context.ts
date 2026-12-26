@@ -32,16 +32,16 @@ import {
   UDP_RATE_LIMIT_MAX_PACKETS
 } from "../../../foundation/constants";
 
-type RemoteQuality = MetricsApi["metrics"]["remoteNetworkQuality"];
-
 /** A reading of its link that a client reported, and the performance.now() of that. */
-export interface Reading<T = number> {
-  value: T;
+export interface Reading {
+  value: number;
   at: number;
 }
 
-export type Readings = { [K in keyof RemoteQuality]?: Reading<NonNullable<RemoteQuality[K]>> };
-export type LinkReadings = Pick<Readings, "rtt" | "packetLoss">;
+export interface LinkReadings {
+  rtt?: Reading;
+  packetLoss?: Reading;
+}
 
 /** Who a client is, as its HELLO said. */
 export interface SenderId {
@@ -139,9 +139,9 @@ export interface ClientSession {
    *  ACK point, for the ACK's ackDelayMs field. */
   ackRecvTimes?: Map<number, number>;
   /** Telemetry this session's client reported (rtt, jitter, loss, ...). */
-  remoteTelemetry?: RemoteQuality | null;
-  /** The newest of each reading in those reports. */
-  readings?: Readings;
+  remoteTelemetry?: NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]> | null;
+  /** The newest of each reading in those reports, for the list of senders (senders.ts). */
+  readings?: LinkReadings;
   /** A path dictionary mismatch was already logged for this session. */
   pathDictionaryWarned?: boolean;
   /** Last FULL_STATUS_REQUEST sent because a dedup sentinel had no usable
