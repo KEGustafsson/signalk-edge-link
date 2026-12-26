@@ -57,7 +57,8 @@ All notable changes to signalk-edge-link are documented here.
   Advanced (v3) connection lost data for 30 seconds or more, and the server could
   take 5 minutes to learn who the client was. The client now introduces itself again
   when nothing has answered for 5 seconds, and sends again what the server has not
-  got.
+  got. After a longer outage, that is at least what it has sent in the last 10
+  seconds (`retransmitMinAge`).
 - After an outage of a few seconds, or of more than 5 minutes, a value that had
   changed only once could stay old at an Advanced (v3) server.
 - With more than five boats behind one router, an Advanced (v3) server closed their
