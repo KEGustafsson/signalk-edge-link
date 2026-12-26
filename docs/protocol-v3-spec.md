@@ -123,7 +123,7 @@ With `useValueDedup`, a value equal to the last value the sender sent for the sa
 - it holds no value for that path, or
 - a DATA sequence after the one that carried the cached value and before this packet has not been delivered (still missing, or given up). That packet may have carried a new absolute value, which the sentinel refers to.
 
-In both cases the value is dropped and the server sends FULL_STATUS_REQUEST (at most once per 30 s per session), which makes the client clear its dedup cache and resend absolute values. An absolute value from a sequence older than the one that wrote the cache is delivered but not cached. The server discards a session's cache when its tracker resynchronises (§6). A genuine value of exactly the shape `{"$$": "dup"}` cannot be distinguished from the sentinel; the sender sends it verbatim and uncached.
+In both cases the value is dropped and the server sends FULL_STATUS_REQUEST (at most once per 30 s per session), which makes the client clear its dedup cache and resend absolute values. An absolute value from a sequence older than the one that wrote the cache is delivered but not cached. A genuine value of exactly the shape `{"$$": "dup"}` cannot be distinguished from the sentinel; the sender sends it verbatim and uncached.
 
 #### DATA test vector
 
@@ -152,7 +152,7 @@ Payload, followed by a 16-byte HMAC-SHA256 authentication tag (see §5):
 | Bytes | Field         | Notes                                                                                                                                                                                |
 | ----- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 0-3   | ackedSeq      | uint32 cumulative acknowledged sequence. All packets up to and including it have been received (or given up on, §6).                                                                 |
-| 4-7   | receiveWindow | Optional uint32. The server sends `maxGapTracking` (1024): how many sequences ahead of `ackedSeq` it tracks before it resynchronises. Advisory; no client acts on it.                |
+| 4-7   | receiveWindow | Optional uint32. The server sends `maxGapTracking` (1024): how many sequences ahead of `ackedSeq` it tracks (§6). Advisory; no client acts on it.                                    |
 | 8-9   | ackDelayMs    | Optional uint16, present only with `receiveWindow`. Milliseconds from receipt of DATA `ackedSeq` to sending this ACK, clamped to 65535. Omitted when that receipt time is not known. |
 
 The server sends the 10-byte form when it knows when DATA `ackedSeq` arrived, and the 4-byte form otherwise. The client subtracts `ackDelayMs` from its RTT sample, because in-order data is acknowledged from the `ackInterval` timer and the sample would otherwise include up to that interval of hold time.
@@ -187,11 +187,11 @@ Tells the server which client this is and where it is. Payload: JSON string, fol
 }
 ```
 
-| Field       | Type   | Meaning                                                                                                                                                                                                                  |
-| ----------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `epoch`     | number | Names the run of the client: what it sends from one start to the next. All of its other packets are bound to it (§5.1).                                                                                                  |
-| `timestamp` | number | Milliseconds since 1970 by the client's clock, strictly increasing across the HELLOs of one run: a HELLO in the same millisecond as the previous one, or after a backward clock step, carries the previous value plus 1. |
-| `oldest`    | number | Sequence of the oldest DATA in the retransmission queue of the client: the oldest that is not acknowledged and that it still has. If there is none, that of the next DATA.                                               |
+| Field       | Type   | Meaning                                                                                                                                                                                                                                                                       |
+| ----------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `epoch`     | number | Names the run of the client: what it sends from one start to the next. All of its other packets are bound to it (§5.1).                                                                                                                                                       |
+| `timestamp` | number | Milliseconds since 1970 by the client's clock, strictly increasing across the HELLOs of one run: a HELLO in the same millisecond as the previous one, or after a backward clock step, carries the previous value plus 1. A value whose low 32 bits are 0 is left out, see §6. |
+| `oldest`    | number | Sequence of the oldest DATA in the retransmission queue of the client: the oldest that is not acknowledged and that it still has. If there is none, that of the next DATA.                                                                                                    |
 
 The server refuses a HELLO without one of these: it is of a version before 5.0.0. Optional fields (a receiver ignores fields it does not know):
 
@@ -350,7 +350,8 @@ state across a restart can rebuild it without waiting for the next live
 update on each path.
 
 The client rate-limits FULL_STATUS_REQUEST handling to at most one replay
-per 10 seconds. In multi-hop proxy chains, when a client-mode instance
+per 10 seconds, and answers a request that comes sooner when they are over.
+In multi-hop proxy chains, when a client-mode instance
 receives FULL_STATUS_REQUEST it MAY cascade the request to all clients
 connected to a co-located server-mode instance, so a tree restart at the
 top of the chain replays all the way to the leaves.
@@ -470,7 +471,7 @@ frame. Use v1 (Basic, no reliability layer) only on trusted/private links.
 - HELLO carries the sequence of the next DATA
 - METADATA, HEARTBEAT, FLEET_ACK and FLEET_NAK share another sequence, which starts at 0
 - FLEET_DATA has one for each stream, which starts at 0
-- What else the server sends to a client carries the low 32 bits of the `timestamp` of the last HELLO that it has had from this client
+- What else the server sends to a client carries the low 32 bits of the `timestamp` of the last HELLO that it has had from this client. A client refuses a 0 there, because version 4.5.0 with `epochBoundAuth` numbers all of these packets 0
 - Sequence wraparound occurs from 0xFFFFFFFF back to 0x00000000
 
 ### Replay Window
@@ -488,7 +489,7 @@ The receiver maintains a `SequenceTracker` that:
 3. Delivers a given-up sequence that arrives later, once, and asks for it again after a HELLO that says that the client still has it.
 4. Handles out-of-order delivery by buffering and advancing when contiguous.
 5. Discards a duplicate, and repeats the last ACK for it, at most once per `ackInterval`.
-6. Resynchronises to a new baseline on a gap above 1024.
+6. Does not track a gap above 1024. The server takes the packets after it, but acknowledges nothing until the next HELLO says from where on the client still has everything. A client goes on with its FLEET_DATA after the gap.
 
 ### Retransmission
 
@@ -731,7 +732,7 @@ Fleet sharing is an additive extension of protocol v3: the version byte stays `0
 
 ### 15.1 Negotiation
 
-1. A client with `fleetSharing.enabled` adds `"fleet-v1"` to the HELLO `capabilities` array and a `fleet` field (§15.2). If that makes the HELLO longer than 1200 bytes, the client leaves `fleet` out when it repeats this HELLO: a network that drops longer packets would else keep out its data, too. Without `fleet`, a server leaves the membership of the client as it is.
+1. A client with `fleetSharing.enabled` adds `"fleet-v1"` to the HELLO `capabilities` array and a `fleet` field (§15.2). If that makes the HELLO longer than 1200 bytes, the client repeats it as two: first one without `fleet`, then the whole. A network that drops longer packets would else keep out its data, too. A HELLO that has the capability but not `fleet` changes nothing about the vessel that the client has declared.
 2. A server that receives such a HELLO answers with HELLO_ACK (§15.3). `accepted` contains `"fleet-v1"` only when the server's own `fleetSharing.enabled` is true.
 3. The server sends FLEET_DATA only to sessions it has accepted. The client sends FLEET_ACK and FLEET_NAK only after it has received a HELLO_ACK accepting `fleet-v1`.
 4. On adopting a stream the client sends FLEET_ACK with that stream and cumulative sequence `0xFFFFFFFF` (nothing received yet). It also answers every later HELLO_ACK for that stream, keepalives included, with a FLEET_ACK, so a lost confirmation is repeated at the next keepalive. Until a FLEET_ACK or FLEET_NAK naming the stream arrives, the server has at most one FLEET_DATA in flight to the session and starts a new one at most once every 20 s (the keepalive interval), counting from the previous one even after it is abandoned. This proves the client receives at the address the HELLO came from, so a HELLO with a spoofed source draws one FLEET_DATA, with its retransmits, per 20 s.
@@ -815,7 +816,7 @@ The server retransmits on FLEET_NAK any sequence `received` does not report, and
 For an accepted session `s` the server sends a context `C` when all of these hold:
 
 1. `C` is not `s.self`.
-2. Scope `fleet` (default): `C` is the `self` of another client in the fleet of the same server instance, or `C` is the server's own vessel and `includeServerVessel` is true. Scope `all`: in addition, any other context, including AIS targets, except contexts that `s`'s vessel uplinked itself, as DATA or METADATA, in the last 24 h (its AIS targets, or vessels it relays from a fleet of its own). Sending a client its own uplink back would make the client treat those contexts as fleet data and stop uplinking them (§15.7). Members' vessels are always sent, in both scopes, even if `s` once uplinked a copy of them: their data enters the hub only from their owner. The server's own vessel is sent only when `includeServerVessel` is true, in either scope. While the server cannot yet resolve its own vessel ID and `includeServerVessel` is false, it leaves fleet HELLOs unanswered and scope `all` sends no other context, since any of them could be the server's own vessel; clients ask again every 60 s (§15.1) and join once the ID resolves.
+2. Scope `fleet` (default): `C` is the `self` of another client in the fleet of the same server instance, or `C` is the server's own vessel and `includeServerVessel` is true. Scope `all`: in addition, any other context, including AIS targets, except contexts that `s`'s vessel uplinked itself, as DATA or METADATA, in the last 24 h while it was in the fleet (its AIS targets, or vessels it relays from a fleet of its own). Sending a client its own uplink back would make the client treat those contexts as fleet data and stop uplinking them (§15.7). Members' vessels are always sent, in both scopes, even if `s` once uplinked a copy of them: their data enters the hub only from their owner. The server's own vessel is sent only when `includeServerVessel` is true, in either scope. While the server cannot yet resolve its own vessel ID and `includeServerVessel` is false, it leaves fleet HELLOs unanswered and scope `all` sends no other context, since any of them could be the server's own vessel; clients ask again every 60 s (§15.1) and join once the ID resolves.
 3. The path does not start with `networking.edgeLink.`.
 4. The path passes the server's `fleetSharing.pathFilter` and the client's requested `pathFilter`.
 
@@ -881,9 +882,9 @@ FLEET_DATA packets target 1400 bytes. A value whose packet alone exceeds 1400 by
 
 Key: the 32 bytes `00 01 02 … 1f` (hex key `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`). Epoch 3565158400123456. Header sequence 0 and flags `0x20` unless stated. Tags are HMAC-SHA256 over header bytes 0-12, the payload and the 8-byte big-endian epoch, truncated to 16 bytes; CRC is CRC-16/CCITT (polynomial 0x1021, initial 0xFFFF) over header bytes 0-12. These bytes were computed independently of the packet builder; `__tests__/v2/fleet-codec.test.js` checks the builder and parser against them.
 
-| Packet     | Inputs                                                                                                         | Bytes (hex)                                                                                                                                                                                                                                                                              |
-| ---------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| FLEET_ACK  | stream `0x01020304`, cumulative seq 16                                                                         | `534b030b200000000000000018df0101020304000000105344639aaa6904e2830679404a8cbb91`                                                                                                                                                                                                         |
-| FLEET_NAK  | stream `0x01020304`, missing 5 and 7                                                                           | `534b030c20000000000000001c837f0102030400000005000000073aced704c1b7b4a696fbf94a043d46ec`                                                                                                                                                                                                 |
-| HELLO_ACK  | `{"v":1,"accepted":["fleet-v1"],"nonce":"0011223344556677","fleet":{"stream":16909060,"maxBytesPerSec":4096}}` | `534b030920000000000000007c2da97b2276223a312c226163636570746564223a5b22666c6565742d7631225d2c226e6f6e6365223a2230303131323233333434353536363737222c22666c656574223a7b2273747265616d223a31363930393036302c226d61784279746573506572536563223a343039367d7d93c4c0313a4269c3d0b606b104a3742f` |
-| FLEET_DATA | stream `0x01020304`, seq 7, flags `0x23`, 16 bytes `0xaa` standing in for the AES-GCM output                   | `534b030a2300000007000000240d0b01020304aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa21965e8d160bb70005e637c6b6117062`                                                                                                                                                                                 |
+| Packet     | Inputs                                                                                                                                     | Bytes (hex)                                                                                                                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FLEET_ACK  | stream `0x01020304`, cumulative seq 16                                                                                                     | `534b030b200000000000000018df0101020304000000105344639aaa6904e2830679404a8cbb91`                                                                                                                                                                                                         |
+| FLEET_NAK  | stream `0x01020304`, missing 5 and 7                                                                                                       | `534b030c20000000000000001c837f0102030400000005000000073aced704c1b7b4a696fbf94a043d46ec`                                                                                                                                                                                                 |
+| HELLO_ACK  | Header sequence 1234567890, `{"v":1,"accepted":["fleet-v1"],"nonce":"0011223344556677","fleet":{"stream":16909060,"maxBytesPerSec":4096}}` | `534b030920499602d20000007c47f67b2276223a312c226163636570746564223a5b22666c6565742d7631225d2c226e6f6e6365223a2230303131323233333434353536363737222c22666c656574223a7b2273747265616d223a31363930393036302c226d61784279746573506572536563223a343039367d7dbcc0a8156cfb02480282fdd1529ed89a` |
+| FLEET_DATA | stream `0x01020304`, seq 7, flags `0x23`, 16 bytes `0xaa` standing in for the AES-GCM output                                               | `534b030a2300000007000000240d0b01020304aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa21965e8d160bb70005e637c6b6117062`                                                                                                                                                                                 |

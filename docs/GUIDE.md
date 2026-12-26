@@ -147,8 +147,8 @@ The token header is needed only when a management token is configured ([section 
 
 - Use Advanced for new deployments. Both ends must use the same mode; a mismatch drops every packet and raises `malformedPackets`.
 - Basic clients may set `testAddress`, `testPort` and `pingIntervalTime` for the ping monitor (published as `networking.modem.rtt`). Advanced configs must not contain these fields.
-- These must also match on both ends: `secretKey`, `stretchAsciiKey`, `useValueDedup`, `useCompactDeltas`.
-- In Basic mode set `useMsgpack` on both ends; in Advanced mode only the sender needs it. `usePathDictionary` is a sender setting in both modes.
+- `secretKey` and `stretchAsciiKey` must also match on both ends.
+- In Basic mode set `useMsgpack` on both ends; in Advanced mode only the sender needs it. `usePathDictionary` is a sender setting in both modes. `useValueDedup` and `useCompactDeltas`, which only Advanced mode has, are sender settings, too.
 
 How the two modes work: [protocol-v3.md](protocol-v3.md). Settings and defaults: [configuration-reference.md](configuration-reference.md).
 

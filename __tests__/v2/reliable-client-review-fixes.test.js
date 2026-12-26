@@ -791,6 +791,25 @@ describe("recovery burst with packets still too recent to retransmit", () => {
     pipeline.stop();
   });
 
+  test("sends nothing again that is newer than itself, though that always waits for an ACK", async () => {
+    const { pipeline, sent } = makeClient();
+    await pipeline.sendHello(PEER.address, PEER.port);
+    await sendDeltas(pipeline, 2);
+    mono += 5000;
+    await answerHello(pipeline, sent, FIRST_SEQ - 1);
+    // A fast client, and a long way to the server: two or three packets are always on their way.
+    for (let i = 2; i < 12; i++) {
+      await sendDeltas(pipeline, 1);
+      await deliver(pipeline, ack(FIRST_SEQ + i - 3));
+      mono += 250;
+      jest.advanceTimersByTime(200);
+      await flush();
+    }
+    const newer = dataSequences(sent).filter((seq) => seq > FIRST_SEQ + 1);
+    expect(newer).toEqual(Array.from({ length: 10 }, (_, i) => FIRST_SEQ + 2 + i));
+    pipeline.stop();
+  });
+
   test("stops once the packets it was started for have left the queue", async () => {
     const { pipeline, sent } = makeClient();
     await sendDeltas(pipeline, 1);

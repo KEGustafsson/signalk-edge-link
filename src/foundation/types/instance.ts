@@ -152,6 +152,8 @@ export interface InstanceState {
   lastMetaRequestAt: number;
   /** Timestamp (ms) of the last full-status replay triggered by FULL_STATUS_REQUEST. */
   lastFullStatusRequestAt: number;
+  /** Answers a FULL_STATUS_REQUEST that came too soon after the last replay; null when none waits. */
+  fullStatusTimer: ReturnType<typeof setTimeout> | null;
   /** Replicated and normalized server-side source registry snapshot state. */
   sourceRegistry: {
     upsertFromDelta(delta: Delta, sourceClientInstanceId: string): void;

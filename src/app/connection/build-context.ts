@@ -118,6 +118,7 @@ function createInitialState(
     metaSnapshotTimers: [],
     lastMetaRequestAt: 0,
     lastFullStatusRequestAt: 0,
+    fullStatusTimer: null,
     sourceRegistry: createSourceRegistry(app)
   };
 }

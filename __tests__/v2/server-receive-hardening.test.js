@@ -197,6 +197,28 @@ describe("F2: a HELLO says where the client goes on", () => {
     }
   );
 
+  // More is missing than the server can keep track of, and DATA is there before the HELLO.
+  test.each([[1100], [100_000]])(
+    "so after an outage of %d packets, the server acknowledges nothing until then",
+    async (gap) => {
+      const { ctx, client, receive, send, values, acked, missed, answers } = await connect();
+      await send([10, 10 + gap]);
+      jest.advanceTimersByTime(21);
+      await sendPeriodicACKs(ctx);
+      expect(values()).toEqual([10, 10 + gap]);
+      expect([acked(EPOCH), missed(EPOCH)]).toEqual([[10], []]);
+      await receive(client.hello({ oldest: 7 + gap }));
+      jest.advanceTimersByTime(21);
+      expect(missed(EPOCH)).toEqual([[7 + gap, 8 + gap, 9 + gap]]);
+      await send([7 + gap, 8 + gap, 9 + gap, 11 + gap]);
+      await sendPeriodicACKs(ctx);
+      expect(acked(EPOCH).at(-1)).toBe(11 + gap);
+      expect(values()).toHaveLength(6);
+      await new Promise(setImmediate);
+      expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(1);
+    }
+  );
+
   test("and the server knows it for as long as the client runs", async () => {
     const { send, endSessions, values, missed } = await connect();
     await send([10, 11]);
@@ -253,6 +275,28 @@ describe("F5: a value that is the same as the last one", () => {
       expect(answers(PacketType.FULL_STATUS_REQUEST, EPOCH)).toHaveLength(1);
     }
   );
+
+  // While nothing came, the server went on asking for 11. So it gives up 13 before that.
+  test("is known once everything has arrived, in whatever order it was given up", async () => {
+    const server = startServer();
+    const { receive, values, metrics } = server;
+    const client = startClient(EPOCH);
+    const send = (sequence, value = sequence, path = "other") =>
+      receive(client.data(value, { sequence, path }));
+    await receive(client.hello({ oldest: 10 }));
+    await send(10, "A", "speed");
+    await send(12);
+    await stayInContact({ client, receive }, 900);
+    jest.advanceTimersByTime(2400);
+    await send(14);
+    await stayInContact({ client, receive }, 3500);
+    expect(metrics.abandonedSequences).toBe(1);
+    for (const sequence of [16, 11, 13, 15]) {
+      await send(sequence);
+    }
+    await send(17, SAME, "speed");
+    expect(values()).toEqual(["A", 12, 14, 16, 11, 13, 15, "A"]);
+  });
 
   test("is known wherever the client is, but not from its last start", async () => {
     const { client, receive, values, answers } = await connect();

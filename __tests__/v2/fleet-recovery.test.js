@@ -28,7 +28,10 @@ const { processDelta } = require("../../src/app/connection/process-delta");
 const { LearnedContexts } = require("../../src/transport/pipeline/reliable-client/fleet-learned");
 const { createFleetClientRuntime } = require("../../src/transport/pipeline/reliable-client/fleet");
 const { ReplayWindow } = require("../../src/transport/reliability/replay-window");
-const { FLEET_MAX_INBOUND_PACKETS_PER_SEC } = require("../../src/foundation/constants");
+const {
+  FLEET_MAX_INBOUND_PACKETS_PER_SEC,
+  HELLO_SAFE_BYTES
+} = require("../../src/foundation/constants");
 
 /** The client's metrics tick (fleet maintenance runs in it). */
 function captureTick(c) {
@@ -125,6 +128,24 @@ describe("fleet client recovery", () => {
     // Maintenance no longer counts the unanswered HELLOs against it.
     tick();
     expect(a.metricsApi.metrics.fleet.state).toBe("active");
+  });
+
+  test("a HELLO that is too long for some networks is repeated in short, and then in full", async () => {
+    const allow = Array.from({ length: 24 }, (_, i) => `environment.sensor${i}.pressure`);
+    const boat = makeClient("230000001", 40001, { enabled: true, pathFilter: { allow } });
+    clients = [boat];
+    await boat.client.sendHello(HUB_ADDR, HUB_PORT);
+    await wait(1100);
+    const hellos = boat.toHub.map((packet) => ({
+      isLong: packet.length > HELLO_SAFE_BYTES,
+      ...JSON.parse(packet.subarray(15, -16))
+    }));
+    expect(hellos.map(({ isLong, fleet }) => [isLong, fleet !== undefined])).toEqual([
+      [true, true],
+      [false, false],
+      [true, true]
+    ]);
+    hellos.forEach(({ capabilities }) => expect(capabilities).toContain("fleet-v1"));
   });
 
   test("a keepalive for the current stream is acknowledged, so a lost confirmation is repeated", async () => {

@@ -212,14 +212,17 @@ async function runRecoveryBurst(ctx: ClientContext): Promise<void> {
     // retransmit spacing, and fresh ones sent within it: neither can have
     // been acknowledged yet. A burst sends each one once. If it gets lost
     // again, the server asks for it. If it has arrived, its ACK can still wait
-    // for an earlier one.
+    // for an earlier one. What was sent after the burst began only waits for its ACK.
     const spacing = Math.max(reliability.recoveryBurstIntervalMs, retransmitSpacingMs(ctx));
     const sinceRequest = performance.now() - mut.recoveryRequestedAt;
-    const pendingSeqs = retransmitQueue.getOldestSequences(
-      reliability.recoveryBurstSize,
-      Math.max(spacing, sinceRequest + 1),
-      spacing
-    );
+    const horizon = mut.recoveryHorizonSeq;
+    const pendingSeqs = retransmitQueue
+      .getOldestSequences(
+        reliability.recoveryBurstSize,
+        Math.max(spacing, sinceRequest + 1),
+        spacing
+      )
+      .filter((seq) => horizon !== null && !isSeqAhead(seq, horizon));
     if (pendingSeqs.length === 0) {
       // Nothing old enough to retransmit this tick. Keep the timer while a
       // packet the burst was started for is still queued: one too recent to

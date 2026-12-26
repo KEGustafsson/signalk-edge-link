@@ -45,7 +45,7 @@ export function evictIfTooMany(ctx: ServerContext): void {
 }
 
 /** A client never goes back in its sequence: that only happens with another run. */
-const NEVER = 0x7fffffff;
+const NEVER = 2 ** 30;
 
 /** The session of a client that has just sent something. If it has none, a new one. */
 export function sessionOf(ctx: ServerContext, run: ClientRun): ClientSession {

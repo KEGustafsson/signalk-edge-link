@@ -233,6 +233,12 @@ export class SequenceTracker {
     }
   }
 
+  /** Whether more is missing before a sequence than can be tracked. */
+  isTooFarAhead(sequence: number): boolean {
+    if (this.expectedSeq === null || !serialAhead(sequence >>> 0, this.expectedSeq)) return false;
+    return serialDistance(this.expectedSeq, sequence >>> 0) > this.maxGapTracking;
+  }
+
   /**
    * Process a received sequence number
    * @param sequence - The received sequence number
@@ -371,7 +377,7 @@ export class SequenceTracker {
   private _processAhead(sequence: number, result: ProcessSequenceResult): void {
     // Gap detected - record missing sequences
     const gapSize = serialDistance(this.expectedSeq!, sequence);
-    if (gapSize > this.maxGapTracking) {
+    if (this.isTooFarAhead(sequence)) {
       this._resync(sequence);
       result.inOrder = true;
       result.resynced = true;

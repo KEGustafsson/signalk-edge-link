@@ -244,8 +244,9 @@ test("nor when the HELLO is too long for the network, because of a filter for fl
   await startBoat({ fleetSharing: { enabled: true, pathFilter: { allow } } });
   await sail(8);
   expect(inOrder()).toEqual(all());
-  // That one got lost, and the next one is shorter.
-  expect(hellos).toHaveLength(2);
+  // That one got lost. So a shorter one follows, and then the long one again: it can get through,
+  // and without it, the boat gets no fleet data.
+  expect(hellos.map((time) => Math.round(time - hellos[0]))).toEqual([0, 1, 1]);
 });
 
 test("with a forced drain of the queue after five seconds, the boat says HELLO again as well", async () => {

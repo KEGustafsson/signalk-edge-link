@@ -49,19 +49,13 @@ import { serialAhead as isAhead } from "../../../foundation/serial";
 const DEDUP_RESYNC_REQUEST_INTERVAL_MS = 30_000;
 
 /** Update a session's packet-loss window for a freshly-accepted DATA seq. */
-function updateLossWindow(
-  ctx: ServerContext,
-  session: ClientSession,
-  dataSeq: number,
-  resynced: boolean
-): void {
-  if (resynced || session.lossBaseSeq === null) {
+function updateLossWindow(session: ClientSession, dataSeq: number): void {
+  if (session.lossBaseSeq === null) {
     session.lossBaseSeq = dataSeq;
     session.lossHighestSeq = dataSeq;
     session.lossReceivedCount = 1;
     session.lastLossExpected = 0;
     session.lastLossReceived = 0;
-    ctx.app.debug(`v2 sequence resync at seq=${dataSeq} for ${session.key}`);
   } else {
     session.lossReceivedCount++;
     if (isAhead(dataSeq, session.lossHighestSeq ?? 0)) {
@@ -221,21 +215,21 @@ function refuseCopy(ctx: ServerContext, { key }: ClientRun, sequence: number): v
 /** The bookkeeping for new DATA: sequence, counters and loss window. */
 function trackDataSequence(ctx: ServerContext, session: ClientSession, sequence: number): void {
   const { app, metrics } = ctx;
-  const { resynced, recovered } = session.sequenceTracker.processSequence(sequence);
-  recordDataReceipt(session, sequence, Date.now());
-  if (resynced) {
-    // The sender's dedup cache is not aligned with a stream the tracker
-    // just re-baselined on; expand nothing from the old cache.
-    session.valueDedupState = null;
-  }
-  if (recovered) {
-    app.debug(`v2 seq ${sequence} arrived after it was given up; delivering it`);
+  const { sequenceTracker } = session;
+  // After a long outage, more can be missing than can be tracked. Then this gets no ACK, and the
+  // next HELLO says from where on the client still has everything.
+  if (!sequenceTracker.isTooFarAhead(sequence)) {
+    const { recovered } = sequenceTracker.processSequence(sequence);
+    recordDataReceipt(session, sequence, Date.now());
+    if (recovered) {
+      app.debug(`v2 seq ${sequence} arrived after it was given up; delivering it`);
+    }
   }
 
   // Count valid DATA packets for accurate packet loss calculation
   metrics.dataPacketsReceived = (metrics.dataPacketsReceived ?? 0) + 1;
   session.hasReceivedData = true;
-  updateLossWindow(ctx, session, sequence, resynced);
+  updateLossWindow(session, sequence);
 }
 
 /** Log and record a DATA payload refused for exceeding MAX_PARSE_PAYLOAD_SIZE. */

@@ -250,7 +250,7 @@ function scheduleHelloRetry(
   ctx: ClientContext,
   udpAddress: string,
   udpPort: number,
-  isShort: boolean
+  isLong: boolean
 ): void {
   const { app, state, mut } = ctx;
   // This pipeline's own flag as well as `state.stopped`: a HELLO still in
@@ -265,7 +265,10 @@ function scheduleHelloRetry(
 
     (async () => {
       try {
-        await udpSendAsync(ctx, buildHello(ctx, isShort), udpAddress, udpPort);
+        // The long one can have got lost by chance, and only that one brings fleet data. If the
+        // network never lets it through, the short one before it is enough for the rest.
+        if (isLong) await udpSendAsync(ctx, buildHello(ctx, true), udpAddress, udpPort);
+        await udpSendAsync(ctx, buildHello(ctx, false), udpAddress, udpPort);
         state.lastPacketTime = Date.now();
         mut.lastHelloSentAt = performance.now();
         app.debug(`v3 HELLO retried (backoff ${mut.helloRetryDelay}ms)`);
@@ -273,7 +276,7 @@ function scheduleHelloRetry(
         app.debug(`v3 HELLO retry failed: ${err instanceof Error ? err.message : String(err)}`);
       }
       mut.helloRetryDelay = Math.min(mut.helloRetryDelay * 2, HELLO_RETRY_MAX_MS);
-      scheduleHelloRetry(ctx, udpAddress, udpPort, isShort);
+      scheduleHelloRetry(ctx, udpAddress, udpPort, isLong);
     })();
   }, mut.helloRetryDelay);
 

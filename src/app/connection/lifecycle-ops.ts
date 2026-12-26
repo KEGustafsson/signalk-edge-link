@@ -182,6 +182,8 @@ function teardownTimers(ctx: ConnectionContext): void {
   state.metaTimer = null;
   clearInterval(state.sourceSnapshotTimer ?? undefined);
   state.sourceSnapshotTimer = null;
+  clearTimeout(state.fullStatusTimer ?? undefined);
+  state.fullStatusTimer = null;
   clearTimeout(state.metaDiffFlushTimer ?? undefined);
   state.metaDiffFlushTimer = null;
   for (const h of state.metaSnapshotTimers) clearTimeout(h);
