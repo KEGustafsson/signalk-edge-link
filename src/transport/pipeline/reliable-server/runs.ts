@@ -63,6 +63,7 @@ function addRun(ctx: ServerContext, epoch: number, { address, port }: Place): Cl
     port,
     greetedAt: 0,
     heardAt: performance.now(),
+    inFleetAt: 0,
     clientId: null,
     sourceClientInstanceId: key,
     sender: { name: null, vessel: null },
@@ -126,9 +127,10 @@ export function runOfHello(
 }
 
 /**
- * A client has started, or has come to another address. So its last start has ended, and whoever
- * had the address before is gone: their sessions end now, and not only when they expire. The last
- * start also gives up the vessel, as this one can have fleet sharing switched off.
+ * A client has started, has come to another address, or says on which vessel it is, which it can
+ * have learnt since. So its last start has ended, and whoever had the address before is gone: their
+ * sessions end now, and not only when they expire. The last start also gives up the vessel, as this
+ * one can have fleet sharing switched off.
  *
  * But not that of a client that started later, because this HELLO can be late, or a recorded one.
  * If one of the others is still there, its next DATA or HELLO starts a new session.

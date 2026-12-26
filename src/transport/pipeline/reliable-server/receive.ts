@@ -71,8 +71,8 @@ async function handleHeartbeatProbe(
 const textOrNull = (value: unknown): string | null =>
   (typeof value === "string" && value.trim()) || null;
 
-/** Take over from a HELLO who the client is. */
-function identify(ctx: ServerContext, run: ClientRun, info: Record<string, unknown>): void {
+/** Take over from a HELLO who the client is. True if the server did not know its vessel before. */
+function identify(ctx: ServerContext, run: ClientRun, info: Record<string, unknown>): boolean {
   const { secretKey = "" } = ctx.state.options ?? {};
   run.clientId = textOrNull(info.clientId);
   const name = textOrNull(info.instanceId) ?? run.clientId;
@@ -81,7 +81,9 @@ function identify(ctx: ServerContext, run: ClientRun, info: Record<string, unkno
   run.sourceClientInstanceId = name ? `${name}@${run.key}` : run.key;
   // It can have learnt its vessel since the last HELLO.
   const vessel = decodeSenderIdentity(info.vessel, secretKey, keyOptions(ctx));
-  run.sender = { name, vessel: vessel ?? run.sender.vessel };
+  const known = run.sender.vessel;
+  run.sender = { name, vessel: vessel ?? known };
+  return run.sender.vessel?.context !== known?.context;
 }
 
 /** Log once per session when the client's path dictionary differs from ours. */
@@ -187,12 +189,10 @@ function handleHelloPacket(
     return;
   }
   const { run, isNewThere } = greeting;
-  identify(ctx, run, info);
+  const isIdentified = identify(ctx, run, info);
   const session = sessionOf(ctx, run);
-  if (isNewThere) {
-    endPredecessors(ctx, run);
-    startAnewThere(ctx, session);
-  }
+  if (isNewThere || isIdentified) endPredecessors(ctx, run);
+  if (isNewThere) startAnewThere(ctx, session);
   resumeData(session, info);
   checkPathDictionary(ctx, session, info);
   // The answer. If the client has waited for it, it sends again what is not acknowledged.

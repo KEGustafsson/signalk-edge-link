@@ -144,12 +144,12 @@ export async function retransmitStale(
 }
 
 /**
- * The fleet state of a session, if a packet names its stream. Then the client receives at its
- * address.
+ * The fleet state of a session, if a packet names its stream. Then the client is in the fleet, and
+ * receives at its address.
  */
 function confirmStream(
   ctx: ServerContext,
-  { fleet }: ClientSession,
+  { fleet, run }: ClientSession,
   stream: number
 ): FleetSessionState | null {
   if (!fleet) {
@@ -160,6 +160,7 @@ function confirmStream(
     return null;
   }
   fleet.confirmed = true;
+  run.inFleetAt = performance.now();
   return fleet;
 }
 

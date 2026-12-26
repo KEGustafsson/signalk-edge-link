@@ -412,6 +412,9 @@ describe("sessions", () => {
     jest.advanceTimersByTime(1);
     await receive(last.hello(), { ...HERE, port: 1 });
     expect(epochs()).toEqual([2, 1]);
+    // Or it is another device with the same settings, and goes on beside this one.
+    await receive(now.hello(), { ...HERE, port: 2 });
+    expect(epochs()).toEqual([2, 1]);
     // A client with another name on the vessel is another one.
     await receive(other.hello({ clientId: "spare", instanceId: "spare" }), { ...HERE, port: 3 });
     expect(epochs()).toEqual([2, 1, 3]);

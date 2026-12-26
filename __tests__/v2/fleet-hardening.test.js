@@ -282,7 +282,7 @@ describe("fleet HELLO hardening", () => {
     }
   );
 
-  test("a member that has nothing to send keeps its session by its heartbeats", async () => {
+  test("a member that has nothing to send keeps its session and its vessel", async () => {
     const { ctx, receive, client, session } = await makeServer({});
     const [date, time] = [now, performance.now()];
     const clock = jest.spyOn(performance, "now");
@@ -290,9 +290,13 @@ describe("fleet HELLO hardening", () => {
       now = date + ms;
       clock.mockReturnValue(time + ms);
       await receive(client.heartbeat());
+      // It confirms each keepalive of the server.
+      await receive(client.builder.buildFleetAckPacket(session.fleet.stream, NOTHING_YET));
       expireIdleSessions(ctx);
+      await fleetTick(ctx);
     }
     expect(ctx.clientSessions.get(session.key)).toBe(session);
+    expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
   });
 
   // Recorded ones have arrived before. Late ones have not, and another client has the address now.
@@ -304,6 +308,7 @@ describe("fleet HELLO hardening", () => {
     const { ctx, receive, client, session } = server;
     const { stream } = session.fleet;
     const make = () => [
+      client.data("1"),
       client.heartbeat(),
       client.builder.buildFleetAckPacket(stream, NOTHING_YET),
       client.builder.buildFleetNakPacket(stream, [0])
@@ -323,11 +328,16 @@ describe("fleet HELLO hardening", () => {
       await fleetTick(ctx);
       expect(ctx.fleet.members.size).toBe(count);
     }
-    expect(ctx.clientSessions.has(session.key)).toBe(false);
+    // Late DATA starts a session again, but not one that is in the fleet.
+    expect(ctx.clientSessions.has(session.key)).toBe(kind === "late");
+    // The client is back.
+    await receive(client.hello(asks()));
+    await fleetTick(ctx);
+    expect(ctx.fleet.members.size).toBe(1);
   });
 
   test.each([
-    ["nothing has come from it for 5 minutes", ({ later }) => later(5 * 60_000 + 1)],
+    ["it has not been in the fleet for 5 minutes", ({ later }) => later(5 * 60_000 + 1)],
     ["the server has forgotten it", ({ ctx }) => ctx.runs.delete(EPOCH)]
   ])("a member that has to make room keeps its vessel until %s", async (_, end) => {
     const { app, ctx, receive, metrics, session, client } = await makeServer({});
@@ -462,7 +472,12 @@ describe("the data of a vessel in the fleet", () => {
         return member.fleet.pending.size > 0;
       };
       expect(isShared()).toBe(true);
-      await receive(startClient(EPOCH + 1, { vessel }).hello(), { address: "10.0.0.7", port: 1 });
+      const restarted = startClient(EPOCH + 1, { vessel });
+      const elsewhere = { address: "10.0.0.7", port: 1 };
+      // At first, Signal K can have not known yet which vessel it is on.
+      await receive(restarted.hello({ vessel: undefined }), elsewhere);
+      expect(isShared()).toBe(true);
+      await receive(restarted.hello(), elsewhere);
       expect(isShared()).toBe(false);
     }
   );

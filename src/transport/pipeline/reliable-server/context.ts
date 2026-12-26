@@ -85,6 +85,8 @@ export interface ClientRun extends Place {
   greetedAt: number;
   /** The performance.now() of its last packet that was no copy, and had or started a session. */
   heardAt: number;
+  /** That of the last HELLO, FLEET_ACK or FLEET_NAK that showed that it is in the fleet. */
+  inFleetAt: number;
   clientId: string | null;
   /** The name of its connection, made unique, for the source registry. */
   sourceClientInstanceId: string;

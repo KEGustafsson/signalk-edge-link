@@ -87,6 +87,7 @@ function claimMembership(
     session.fleet = createSessionState(ctx, identity);
   }
   ctx.fleet!.members.set(identity.self, session.run.epoch);
+  session.run.inFleetAt = performance.now();
   refreshMemberCount(ctx);
   return !keepStream;
 }
