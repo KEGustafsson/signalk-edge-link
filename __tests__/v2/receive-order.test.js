@@ -45,9 +45,10 @@ test("on an Advanced server", async () => {
   const { app, pipeline } = makeServer(3);
   const sender = new PacketBuilder({
     protocolVersion: 3,
-    secretKey: SECRET_KEY
+    secretKey: SECRET_KEY,
+    authenticatedHeaders: true
   });
-  const hello = sender.buildHelloPacket({ clientId: "boat", instanceId: "boat" });
+  const hello = sender.buildHelloPacket({ clientId: "boat", instanceId: "boat", epoch: 1 });
   await pipeline.receivePacket(hello, SECRET_KEY, CLIENT);
   const packets = payloads().map((data) =>
     sender.buildDataPacket(data, { compressed: true, encrypted: true })

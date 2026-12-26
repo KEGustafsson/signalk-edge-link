@@ -30,9 +30,8 @@ const CLIENT_STATE_HINTS: Record<string, { cls: string; hint: string }> = {
   "not-offered": {
     cls: "error",
     hint:
-      "The server has not answered the fleet request. It was unreachable, it does not know its own vessel " +
-      "(set its MMSI or UUID in Signal K), or another connection sends for this vessel. This client asks " +
-      "again every minute. The uplink still works."
+      "The server has not answered the fleet request. Either it was unreachable (this client asks again " +
+      "every minute) or it runs a version before 4.4.0 and needs an upgrade. The uplink still works."
   },
   disabled: { cls: "", hint: "Fleet sharing is off for this connection." }
 };

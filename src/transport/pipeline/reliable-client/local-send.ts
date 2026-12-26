@@ -7,9 +7,13 @@
  * goes out from here, in sequence order: a packet's first send starts only
  * after every earlier packet's first send has completed. A packet whose send
  * fails on this host (socket error, ENOBUFS after the send retries) keeps its
- * place and is sent again before any later DATA. So the server does not take a
- * packet for lost that has not been sent yet. A retransmit must not send a
- * later packet first either (see {@link retransmitAllowed}).
+ * place and is sent again before any later DATA. Order matters: in a fresh
+ * session the first DATA the server receives sets its sequence baseline, so a
+ * later packet arriving first would make an earlier one invisible as a gap,
+ * and the ACK for the later packet would then remove the earlier one from the
+ * queue undelivered. Waiting for a NAK or a recovery burst cannot help in that
+ * case, and a retransmit must not send a later packet first either (see
+ * {@link retransmitAllowed}).
  *
  * Also owns the byte/packet accounting for DATA: a packet counts once in
  * `bandwidth.bytesOut` / `packetsOut`, when it first leaves this host, by

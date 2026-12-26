@@ -60,10 +60,11 @@ function currentFault(state: InstanceState, metrics: Metrics): string | null {
   return state.instanceStatus || "Not started";
 }
 
-/** The specific causes first. */
+/** The specific causes first: a mismatched option can also fail as a wrong key. */
 const REFUSALS: Array<[LinkEvent, RefusalReason]> = [
   ["refused-mode", "mode"],
-  ["refused-version", "version"],
+  ["refused-epoch", "epoch"],
+  ["refused-headers", "headers"],
   ["refused-key", "key"],
   ["refused-format", "format"]
 ];
@@ -124,7 +125,6 @@ function takeSnapshot(
     sendFailure: failure && { sinceMs: failure.sinceMs, error: failure.detail ?? "Unknown error" },
     foreignReplies: repeated("reply-foreign") !== null,
     unreadableReplies: repeated("reply-unreadable") !== null,
-    oldReplies: repeated("reply-version") !== null,
     bonding: bondingState(state, metrics),
     droppedUpdates: metrics.droppedDeltaCount ?? 0,
     fleetState: metrics.fleet?.state

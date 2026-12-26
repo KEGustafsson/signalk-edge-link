@@ -1,7 +1,12 @@
 # Conformance harness
 
-The wire/codec conformance suite. It is the **executable definition of
-"correct"**: the codec must reproduce every committed vector byte-for-byte.
+The frozen wire/codec conformance suite for the productization rewrite
+(see `docs/planning/rewrite/03-frozen-conformance-spec.md` and
+`docs/planning/rewrite/06-test-strategy.md`).
+
+It is the **executable definition of "correct"** that the rewrite targets:
+the new layered codec must reproduce every committed vector byte-for-byte,
+and every phase must keep this suite green.
 
 ## Files
 

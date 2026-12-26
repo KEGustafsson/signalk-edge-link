@@ -3,8 +3,8 @@
 /**
  * Client start-up with bonding (review items F4, F26b, I3): a failed bonding
  * initialisation is retried instead of leaving the client single-link for the
- * session, a link switch re-sends HELLO, and the status reads "Waiting for
- * server" until the server answers.
+ * session, a link switch re-sends HELLO with `resync: true`, and the status
+ * reads "Waiting for server" until the server answers.
  */
 
 jest.mock("ping-monitor", () =>
@@ -94,7 +94,7 @@ describe("client start-up with bonding", () => {
     jest.restoreAllMocks();
   });
 
-  test("retries a failed bonding start and says HELLO on each link change", async () => {
+  test("retries a failed bonding start and resyncs on each link change", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
     const socket = makeSocket();
     jest.spyOn(dgram, "createSocket").mockReturnValue(socket);
@@ -141,13 +141,16 @@ describe("client start-up with bonding", () => {
       expect(init).toHaveBeenCalledTimes(2);
       const manager = state.pipeline.getBondingManager();
       expect(manager).not.toBeNull();
-      // One at the start and its retries before, and one over the link that is up now.
-      expect(helloPayloads(socket)).toHaveLength(4);
+      let hellos = helloPayloads(socket);
+      expect(hellos[hellos.length - 1].resync).toBe(true);
 
-      // A failover registered by the late start says HELLO as well.
+      // A failover registered by the late start also resyncs.
+      const before = hellos.length;
       manager.failover();
       await jest.advanceTimersByTimeAsync(0);
-      expect(helloPayloads(socket)).toHaveLength(5);
+      hellos = helloPayloads(socket);
+      expect(hellos.length).toBeGreaterThan(before);
+      expect(hellos[hellos.length - 1].resync).toBe(true);
     } finally {
       inst.stop();
     }

@@ -52,7 +52,7 @@ Client, in order:
 7. AES-256-GCM encryption: `[12-byte IV][ciphertext][16-byte tag]`.
 8. Advanced (v3): 15-byte header, copy kept in the retransmit queue (default 5000 entries), then UDP send.
 
-Server, for each data packet (a DATA packet in Advanced mode, the whole datagram in Basic mode): an Advanced (v3) server checks which client it is of, refuses it if it has arrived before, and applies the rate limit; every server then decrypts it; an Advanced server tracks its sequence, asks for gaps and acknowledges it; finally the server decompresses it, decodes the deltas, restores `source` references (Advanced) and writes them into its local tree. In Advanced mode, control and METADATA packets are handled separately. The exact order, with each step's checks, limits and what it drops: [Server inbound (v3)](architecture-overview.md#server-inbound-v3).
+Server, for each data packet (a DATA packet in Advanced mode, the whole datagram in Basic mode): an Advanced (v3) server checks its header and applies the rate limit; every server then decrypts it; an Advanced server refuses it if it has arrived before, tracks its sequence, asks for gaps and acknowledges it; finally the server decompresses it, decodes the deltas, restores `source` references (Advanced) and writes them into its local tree. In Advanced mode, control and METADATA packets are handled separately. The exact order, with each step's checks, limits and what it drops: [Server inbound (v3)](architecture-overview.md#server-inbound-v3).
 
 Diagrams and module responsibilities: [architecture-overview.md](architecture-overview.md). Wire format: [protocol-v3-spec.md](protocol-v3-spec.md).
 
@@ -147,7 +147,7 @@ The token header is needed only when a management token is configured ([section 
 
 - Use Advanced for new deployments. Both ends must use the same mode; a mismatch drops every packet and raises `malformedPackets`.
 - Basic clients may set `testAddress`, `testPort` and `pingIntervalTime` for the ping monitor (published as `networking.modem.rtt`). Advanced configs must not contain these fields.
-- These must also match on both ends: `secretKey`, `stretchAsciiKey`, `useValueDedup`, `useCompactDeltas`.
+- These must also match on both ends: `secretKey`, `stretchAsciiKey`, `useValueDedup`, `useCompactDeltas`, `authenticatedHeaders`, `epochBoundAuth`.
 - In Basic mode set `useMsgpack` on both ends; in Advanced mode only the sender needs it. `usePathDictionary` is a sender setting in both modes.
 
 How the two modes work: [protocol-v3.md](protocol-v3.md). Settings and defaults: [configuration-reference.md](configuration-reference.md).
@@ -202,7 +202,7 @@ Several clients send to one shore server connection. All of them use that connec
   [Vessel C] ──┘
 ```
 
-- An Advanced (v3) server connection caps its client sessions and rate-limits each session's DATA and METADATA ([limits](architecture-overview.md#server-inbound-v3)).
+- An Advanced (v3) server connection caps its client sessions, and per source IP those of clients that send no `epoch` or have not said HELLO, and rate-limits each session's DATA and METADATA ([limits](architecture-overview.md#server-inbound-v3)).
 - To give vessels different keys, add one server connection per key, each on its own port.
 
 An Advanced (v3) server keeps a registry of the data sources seen across its clients, from normal DATA ingest (`update.source` / `$source`; it does not need metadata streaming). The full registry is `GET /sources`; merge counters are under `sourceReplication.metrics` in `GET /metrics`. Record fields: [metrics.md](metrics.md). Registry rules:
@@ -210,6 +210,7 @@ An Advanced (v3) server keeps a registry of the data sources seen across its cli
 - Key: `source-ref:<$source>` when `$source` is present, otherwise `source-identity:<sha256>` of the canonical identity (`identity.type`, `label`, `src`, `instance`, `pgn`, `deviceId`). Source fields are kept as the client sent them, including legacy `$source` values.
 - Merge: field by field; an empty or undefined incoming field never clears a stored value; conflicts go to the latest update timestamp (current time when there is none). A merge that changes nothing has an unchanged `mergeHash` and is counted in `noops`.
 - Clients send a `source` object in full when the server may need it (when it is new or changed, on the first update after an interval has passed since it was last sent, and after events that may have lost it), and otherwise a short reference to it. An update without a usable `$source`, and the few sources that cannot be referenced, always carry the object. The server replaces a reference with the exact object it names when it holds that object. An update whose reference it does not hold is still dispatched, but left out of the registry and counted in `unknownSourceRefs`, and the server asks that client, at a rate limited per session, to send its `source` objects again. When the full object is sent, and the limits: [Source elision](architecture-overview.md#source-elision).
+- A client before 4.5.0 sends `source` on every update. A server before 4.5.0 cannot resolve references: it merges an update with a reference as one whose label is `legacy:<$source>` and type is `legacy`. When the stored label and type came from a `source` object, such an update counts conflicts and, by the registry's merge rule, replaces them if it is not older than the record; a later update that carries the object switches them back the same way. Dispatch into the Signal K tree uses `$source` on every version and is not affected.
 - Each record keeps `raw.source` and `raw.$source`. Responses also carry legacy lookups `legacy.byLabel[label]` and `legacy.bySourceRef[$source]`, each mapping to the canonical key.
 
 **Check:** `GET /status` lists the server instance as healthy; `GET /sources` grows as vessels report. To have the vessels see each other, see [Fleet Sharing](#13-topology-fleet-sharing).
@@ -270,12 +271,12 @@ One Signal K server runs a server connection for the incoming hop and a client c
 }
 ```
 
-- The hops are independent: separate keys, handshakes and reliability settings. Each hop must agree with itself; the hops need not agree with each other.
+- The hops are independent: separate keys, handshakes, reliability settings and `epochBoundAuth` values. Each hop must agree with itself; the hops need not agree with each other.
 - `skipOwnData: true` on the relay's client keeps the relay's own `networking.edgeLink.*` metrics out of the forwarded data. Link telemetry the peer needs is still sent.
 - A relay may run more than one client connection, for example to a primary and a backup shore server.
 - When a connection has an instance ID, its Signal K paths are `networking.edgeLink.<instanceId>.*`, which keeps the two connections apart.
 
-**Check:** the relay's dashboard lists two connections. The server describes hop 1, with RTT and jitter reported by the vessel's client; the client describes hop 2, measured locally. A connection that is not working points at its hop. Symptom table: [troubleshooting.md](troubleshooting.md); dashboard reading: [web-ui.md](web-ui.md).
+**Check:** the relay's dashboard lists two connections. The server describes hop 1, with RTT and jitter reported by the vessel's client; the client describes hop 2, measured locally. A connection that is not working points at its hop. Both ends of a hop must run 4.0.0 or later before it reports RTT and jitter. Symptom table: [troubleshooting.md](troubleshooting.md); dashboard reading: [web-ui.md](web-ui.md).
 
 ## 13. Topology: Fleet Sharing
 
@@ -308,7 +309,7 @@ Enable it on the hub's server connection and on each client:
 }
 ```
 
-- Advanced mode only.
+- Advanced mode only, and every node (relays included) must run 4.4.0 or later. Older versions drop `fleetSharing` when the config is saved.
 - Each client needs its own vessel ID (`mmsi`, `uuid` or the Signal K `self` alias) and sends no fleet request until it has one.
 - A client with `bonding.enabled` cannot use fleet sharing.
 - On a relay, each connection's `fleetSharing` applies to its own hop only.
@@ -353,7 +354,7 @@ Metrics are available as JSON (`GET /metrics`), Prometheus text (`GET /prometheu
 | `networkQuality.linkQuality`                   | 70 or more | Below 50: delivery unreliable                             |
 | `networkQuality.queueDepth`                    | near `0`   | Rising with no `rtt`: data is sent but nothing comes back |
 | `stats.rejectedControlPackets` (client)        | `0`        | `udpAddress` is not the host the server replies from      |
-| `stats.packetsAbandoned`, `abandonedSequences` | `0`        | Data may have been lost                                   |
+| `stats.packetsAbandoned`, `abandonedSequences` | `0`        | Data was permanently lost                                 |
 
 Every metric, its meaning and the Prometheus names and scrape config: [metrics.md](metrics.md).
 
@@ -377,9 +378,17 @@ CLI commands: [management-tools.md](management-tools.md). Request and response s
 
 ## 18. Upgrades and Migration
 
-Upgrade the plugin from the App Store, or with `git pull && npm install && npm run build` in a source install, then restart Signal K. Upgrade both ends of a link together.
+Upgrade the plugin from the App Store, or with `git pull && npm install && npm run build` in a source install, then restart Signal K. Upgrade both ends of a link together. Version requirements:
 
-**5.0.0 needs 5.0.0 at the other end.** From this version on, an Advanced (v3) client and server refuse the packets of earlier versions ([why](security.md#packet-authentication)). So upgrade the vessels, the shore server and every relay between them at the same time: a link with an earlier version at one end does not work, and the [dashboard](web-ui.md#2-dashboard) names that end. Nothing has to be changed in the configuration. The settings `authenticatedHeaders` and `epochBoundAuth` no longer exist, and are ignored if they are still there. Basic (v1) links are not affected.
+| Feature                                    | Both ends of the link must run |
+| ------------------------------------------ | ------------------------------ |
+| `epochBoundAuth`                           | 4.0.0 or later                 |
+| RTT and jitter reported on the server side | 4.0.0 or later                 |
+| `fleetSharing`                             | 4.4.0 or later, every node     |
+
+Enable `epochBoundAuth` only after both ends of a hop are upgraded; an older peer computes the tag without the epoch, so every packet is dropped.
+
+A 4.5.0 client sends a repeated `source` object as a reference. An Advanced server before 4.5.0 still dispatches that data, but its source registry can show `legacy:<$source>` labels and count conflicts for those records ([§10](#10-topology-many-vessels-to-one-server)), so if both ends cannot be upgraded together, upgrade the server first.
 
 **Switching a link from Basic to Advanced:**
 
@@ -404,10 +413,10 @@ Check these first:
 1. Same plugin version on both ends (`npm list signalk-edge-link`).
 2. Same key, same key format and same `stretchAsciiKey` on both ends.
 3. Same `protocolVersion` and codec flags on both ends.
-4. The UDP port is open on the server's firewall, in both directions for Advanced (ACK and NAK return to the client).
+4. The UDP port is open on the server's firewall, in both directions for Advanced (ACK, NAK and heartbeats return to the client).
 5. The plugin is enabled, and Node.js is 24 or later.
 
-Error messages, symptom tables, relay diagnosis, fleet sharing, bonding and congestion control problems, and debug commands: [troubleshooting.md](troubleshooting.md). When reporting an issue, include `GET /metrics` and `GET /network-metrics` output and your configuration with `secretKey` removed.
+Error messages, symptom tables, relay diagnosis, `epochBoundAuth`, fleet sharing, bonding and congestion control problems, and debug commands: [troubleshooting.md](troubleshooting.md). When reporting an issue, include `GET /metrics` and `GET /network-metrics` output and your configuration with `secretKey` removed.
 
 ## 20. Developer Reference
 

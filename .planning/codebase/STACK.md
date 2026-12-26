@@ -68,7 +68,7 @@ scope: full repo
 
 **Internal Node capabilities:**
 
-- `node:crypto` / `crypto` - AES-256-GCM payload encryption, HMAC packet authentication, PBKDF2 key stretching, and timing-safe token checks.
+- `node:crypto` / `crypto` - AES-256-GCM payload encryption, HMAC control-packet authentication, PBKDF2 key stretching, and timing-safe token checks.
 - `node:zlib` / `zlib` - Brotli compression and decompression.
 - `dgram` - UDP client/server sockets.
 - `fs` and `fs.promises` - Runtime config files, atomic saves, file watchers, and migration helpers.

@@ -113,6 +113,8 @@ export interface ClientLinkStatus {
 export type LinkEvent =
   | "refused-key"
   | "refused-version"
+  | "refused-epoch"
+  | "refused-headers"
   | "refused-format"
   | "refused-mode"
   | "reply-unreadable"

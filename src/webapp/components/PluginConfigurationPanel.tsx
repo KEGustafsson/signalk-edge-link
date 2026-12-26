@@ -246,6 +246,8 @@ const uiSchemaClient: UiSchema = {
     "udpPort",
     "secretKey",
     "stretchAsciiKey",
+    "authenticatedHeaders",
+    "epochBoundAuth",
     "protocolVersion",
     "useMsgpack",
     "useValueDedup",
@@ -309,6 +311,8 @@ const uiSchemaServer: UiSchema = {
     "udpPort",
     "secretKey",
     "stretchAsciiKey",
+    "authenticatedHeaders",
+    "epochBoundAuth",
     "useMsgpack",
     "usePathDictionary",
     "protocolVersion",
@@ -341,9 +345,12 @@ const SHARED_FIELDS = ["name", ...Object.keys(commonConnectionProperties)];
 // Every advanced boolean the panel can render. `connectionUsesAdvanced` walks
 // this list to decide whether to open the Advanced section, so a key missing
 // here makes the panel claim a connection is at defaults when it is not —
-// which matters most for the options that both peers have to agree about.
+// which matters most for the two security/recovery flags, whose whole point is
+// that both peers agree about them.
 const ADVANCED_BOOL_KEYS = [
   "stretchAsciiKey",
+  "authenticatedHeaders",
+  "epochBoundAuth",
   "useMsgpack",
   "useValueDedup",
   "useCompactDeltas",
@@ -389,9 +396,9 @@ const ADVANCED_SCALAR_KEYS = [
  * does not indicate operator intent.
  *
  * Getting this wrong is easy and was: an earlier version treated any `true`
- * boolean as advanced, also one that defaults to `true`, so every loaded
- * connection reported "uses advanced options" and the progressive disclosure
- * never engaged for anything but a brand-new card.
+ * boolean as advanced, and `authenticatedHeaders` defaults to `true`, so every
+ * loaded connection reported "uses advanced options" and the progressive
+ * disclosure never engaged for anything but a brand-new card.
  */
 function schemaDefaultsFor(conn: ConnectionData): Record<string, unknown> {
   const isClient = conn.serverType !== "server";
@@ -750,8 +757,11 @@ function ConnectionCard({
     if (protocolNow < 2) {
       delete proposed.useValueDedup;
       delete proposed.useCompactDeltas;
-      // v3-only too, and the v1 form does not render it, so a stale `true`
+      // v3-only too, and the v1 form does not render them, so a stale `true`
       // would make the connection unsaveable with no visible field to fix.
+      if (proposed.epochBoundAuth === true) {
+        proposed.epochBoundAuth = false;
+      }
       const fleet = proposed.fleetSharing as Record<string, unknown> | undefined;
       if (fleet && typeof fleet === "object" && fleet.enabled === true) {
         proposed.fleetSharing = { ...fleet, enabled: false } as ConnectionData["fleetSharing"];

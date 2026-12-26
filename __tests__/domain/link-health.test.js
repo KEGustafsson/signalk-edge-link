@@ -21,7 +21,6 @@ const healthySender = {
   sendFailure: null,
   foreignReplies: false,
   unreadableReplies: false,
-  oldReplies: false,
   droppedUpdates: 0
 };
 const healthyReceiver = {
@@ -128,13 +127,11 @@ describe("a sender without an acknowledged delivery", () => {
     (linkState) => {
       expect(codes(sender({ linkState, foreignReplies: true }))).toEqual(["reply-address"]);
       expect(codes(sender({ linkState, unreadableReplies: true }))).toEqual(["reply-unreadable"]);
-      expect(codes(sender({ linkState, oldReplies: true }))).toEqual(["version-mismatch"]);
     }
   );
 
   test("the same replies say nothing once the link is connected", () => {
-    const replies = { foreignReplies: true, unreadableReplies: true, oldReplies: true };
-    expect(codes(sender(replies))).toEqual([]);
+    expect(codes(sender({ foreignReplies: true, unreadableReplies: true }))).toEqual([]);
   });
 
   test("a server that acknowledged data before is reported as lost, with the time", () => {
@@ -260,17 +257,18 @@ describe("a receiver", () => {
   });
 
   test.each([
-    ["version", "version-mismatch"],
+    ["epoch", "security-mismatch"],
+    ["headers", "security-mismatch"],
     ["mode", "mode-mismatch"]
-  ])("a refused %s fails the contact, unless another sender is there", (reason, code) => {
+  ])("a refused %s fails the contact, or the data when the handshake passes", (reason, code) => {
     const unheard = receiver({ ...silent, refusals: [reason] });
     expect(states(unheard)).toBe("pass fail waiting");
     expect(codes(unheard)).toEqual([code]);
 
     const heard = receiver({ ...silent, heardAgeMs: 500, refusals: [reason] });
-    expect(heard.level).toBe("idle");
-    expect(states(heard)).toBe("pass pass waiting");
-    expect(codes(heard)).toEqual(["data-stale", code]);
+    expect(heard.level).toBe("down");
+    expect(states(heard)).toBe("pass pass fail");
+    expect(codes(heard)).toEqual([code]);
   });
 
   // Anyone can send such packets, so they never make a link read "Not working".
@@ -317,8 +315,8 @@ describe("a receiver", () => {
   });
 
   test("the most telling refusal is reported", () => {
-    const health = receiver({ ...silent, refusals: ["version", "key"] });
-    expect(health.findings[0].detail).toMatch(/before 5\.0\.0/);
+    const health = receiver({ ...silent, refusals: ["epoch", "key"] });
+    expect(health.findings[0].detail).toMatch(/epoch-bound/);
   });
 
   test("another sender's refused packets are only noted while data is accepted", () => {
@@ -359,6 +357,10 @@ describe("a receiver", () => {
       title: "borealis has gone quiet",
       detail: "Last heard borealis: 3 hours ago. Other senders are in contact."
     });
+    // It may be this one, at a new address, until it says who it is.
+    const unnamed = { name: null, lastHeardMs: 100 };
+    const quiet = { name: "borealis", lastHeardMs: 3 * 60 * MINUTE };
+    expect(codes(receiver({ peers: [quiet, unnamed] }))).toEqual([]);
   });
 });
 

@@ -16,7 +16,7 @@ export const PACKET_LOSS_ATTENTION = 0.1;
 export const PACKET_LOSS_MIN_PACKETS = 50;
 
 /** Why packets that reach a server cannot be used. */
-export type RefusalReason = "mode" | "key" | "version" | "format";
+export type RefusalReason = "mode" | "key" | "epoch" | "headers" | "format";
 
 /** A sender in contact with a server, or one that was. */
 export interface PeerSnapshot {
@@ -56,8 +56,6 @@ export interface SenderSnapshot extends CommonSnapshot {
   foreignReplies: boolean;
   /** Replies arrive repeatedly, and do not authenticate. */
   unreadableReplies: boolean;
-  /** Replies arrive repeatedly, from a version before 5.0.0. */
-  oldReplies: boolean;
   /** Bonding: the link in use, the ones that are down, and why bonding cannot run. */
   bonding?: { active: string; down: string[]; error: string | null };
   droppedUpdates: number;

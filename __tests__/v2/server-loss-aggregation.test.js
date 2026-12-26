@@ -50,7 +50,7 @@ function addSession(ctx, key, fields) {
     lastLossReceived: 0,
     lastPacketTime: Date.now(),
     hasReceivedData: true,
-    sequenceTracker: { expectedSeq: 0 },
+    sequenceTracker: { expectedSeq: 0, getMissingSequences: () => [] },
     ...fields
   };
   ctx.clientSessions.set(key, session);

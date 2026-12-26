@@ -24,6 +24,8 @@ export const VALID_CONNECTION_KEYS: string[] = [
   "udpPort",
   "secretKey",
   "stretchAsciiKey",
+  "authenticatedHeaders",
+  "epochBoundAuth",
   "useMsgpack",
   "useValueDedup",
   "useCompactDeltas",
@@ -296,6 +298,10 @@ export function validateConnectionConfig(connection: unknown, prefix = ""): stri
     return `${p}serverType must be 'server' or 'client'`;
   }
 
+  if (conn.epochBoundAuth !== undefined && typeof conn.epochBoundAuth !== "boolean") {
+    return `${p}epochBoundAuth must be a boolean`;
+  }
+
   if (serverType === "server") {
     if (conn.congestionControl !== undefined) {
       return `${p}congestionControl is not supported in server mode`;
@@ -344,6 +350,17 @@ export function validateConnectionConfig(connection: unknown, prefix = ""): stri
   // Resolve string aliases before version-gated feature checks.
   const _pv =
     _rawPv === "basic" ? 1 : _rawPv === "advanced" ? 3 : typeof _rawPv === "number" ? _rawPv : 1;
+  // Gated on the RESOLVED version: `Number("basic")` is NaN, and `NaN < 2` is
+  // false, so checking the raw field let `protocolVersion: "basic"` carry
+  // epochBoundAuth straight past this gate onto the v1 pipeline.
+  if (conn.epochBoundAuth === true) {
+    if (conn.authenticatedHeaders === false) {
+      return `${p}epochBoundAuth requires authenticatedHeaders (the epoch is bound into that same tag)`;
+    }
+    if (_pv < 2) {
+      return `${p}epochBoundAuth requires protocolVersion 3`;
+    }
+  }
   if (conn.useValueDedup === true && _pv < 2) {
     return `${p}useValueDedup is only supported on reliable protocolVersion 3`;
   }
@@ -442,6 +459,9 @@ export function validateConnectionConfig(connection: unknown, prefix = ""): stri
   }
   if (conn.stretchAsciiKey !== undefined && typeof conn.stretchAsciiKey !== "boolean") {
     return `${p}stretchAsciiKey must be a boolean`;
+  }
+  if (conn.authenticatedHeaders !== undefined && typeof conn.authenticatedHeaders !== "boolean") {
+    return `${p}authenticatedHeaders must be a boolean`;
   }
   if (conn.enableNotifications !== undefined && typeof conn.enableNotifications !== "boolean") {
     return `${p}enableNotifications must be a boolean`;

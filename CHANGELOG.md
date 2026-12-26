@@ -4,23 +4,11 @@ All notable changes to signalk-edge-link are documented here.
 
 ## [Unreleased]
 
-### Breaking
-
-- **Boats, shore server and relays need the same version.** From this version on,
-  an Advanced (v3) client and server refuse the packets of earlier versions. Update
-  them at the same time: a connection with an earlier version at one end does not
-  work, and the dashboard says which end it is. Nothing has to be changed in the
-  configuration. Basic (v1) connections are not affected.
-- The options `authenticatedHeaders` and `epochBoundAuth` are gone. Every Advanced
-  packet is now authenticated as a whole and bound to its client, with no more bytes
-  than with the defaults before. A configuration that still has the options works;
-  they are ignored.
-
 ### Added
 
 - **The dashboard says whether each connection works.** The server diagnoses
   every connection and explains a problem with its likely cause and the steps to
-  fix it: a key, mode or version that differs, a server address that
+  fix it: a key, mode or security option that differs, a server address that
   cannot be found, a server that never answered, stopped answering or replies
   from an unexpected address, or a bonding link that is down. The result is
   `health` in `GET /connections` and the metrics responses.
@@ -53,18 +41,21 @@ All notable changes to signalk-edge-link are documented here.
   for.
 - An Advanced (v3) server dropped the session of an idle client after 5 minutes
   while its heartbeats still arrived.
-- When a server restarted, or a router gave a client another address or port, an
-  Advanced (v3) connection lost data for 30 seconds or more, and the server could
-  take 5 minutes to learn who the client was. The client now introduces itself again
-  when nothing has answered for 5 seconds, and sends again what the server has not
-  got.
-- After an outage of a few seconds, or of more than 5 minutes, a value that had
-  changed only once could stay old at an Advanced (v3) server.
+- After an outage, or when a client got a new address, an Advanced (v3) server
+  could take up to 5 minutes to learn who it was, and dropped its link telemetry
+  until then. The client now introduces itself again when the server
+  acknowledges data after 5 seconds or more without an answer.
+- When a router gave a client another port, an Advanced (v3) server lost 30 seconds
+  or more of its data, until the client noticed and introduced itself again. With
+  `epochBoundAuth` or fleet sharing, another IP address did the same. The server now
+  takes the client's data from there at once. The data of other boats still follows
+  only with the client's next introduction. With `authenticatedHeaders` off, all this
+  stays as it was.
 - With more than five boats behind one router, an Advanced (v3) server closed their
   sessions in turn, all the time. They got hardly any fleet data, and were asked for
-  their metadata again and again. There is no limit for one IP address any more.
-- When a boat was restarted with fleet sharing switched off, the server refused the
-  data about its vessel for 5 minutes.
+  their metadata again and again. The limit of five for one IP address now holds only
+  for clients before 3.0, and for others until they have introduced themselves to the
+  server. Clients before 4.1 do that only when they start.
 - An older value could replace a newer one when a small packet arrived right after
   a large one and was unpacked first. Each packet is now handled as it arrives,
   which also takes less computing time.
@@ -78,9 +69,15 @@ All notable changes to signalk-edge-link are documented here.
   client, or of an earlier run of the same one, sent again from the address of a
   client, could make the server refuse all data of that client until the client was
   restarted. The same could happen without an attacker, when a network gave a
-  client an address that another one had used before. Every packet is now bound to
-  one run of one client, and counts once. What recorded packets can still do is in
-  `docs/security.md`. Servers from 3.0.0 to 4.5.0 are affected.
+  client an address that another one had used before. The server now keeps that
+  record for each client, wherever its packets come from (what recorded packets
+  can still do: `docs/security.md`). It also keeps an ACK back while another client
+  can be at the address, as far as it knows, and does not repeat one for longer than
+  15 seconds after it last heard the client. Clients before 4.5.0 could take the ACK
+  of another client for their own, and dropped packets that had not arrived. Servers from
+  3.0.0 to 4.5.0 are affected. Clients need no update. One before 4.5.0 that uses
+  `forceDrainAfterAckIdle` needs a `forceDrainAfterMs` longer than its
+  `heartbeatInterval`, as with the defaults.
 
 ## [4.5.0] - 2026-12-09
 

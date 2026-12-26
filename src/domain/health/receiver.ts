@@ -25,24 +25,31 @@ function refusal(snap: ReceiverSnapshot, reason: RefusalReason): Explanation {
           : "This side uses Basic mode, and the sending side uses Advanced mode.",
         steps: ["Set the same mode on both ends. Advanced is the better choice over the internet."]
       };
-    case "version":
+    case "epoch":
       return {
-        code: "version-mismatch",
-        title: "The sending side runs an older version",
+        code: "security-mismatch",
+        title: "The two ends use different security options",
         detail:
-          "It uses a version of Edge Link before 5.0.0, so its packets are refused. Both ends need the same version.",
-        steps: ["Update Edge Link on the sending side."]
+          "This side requires epoch-bound authentication, and packets arrive without it, so they are refused.",
+        steps: ["Set the epoch-bound authentication option the same way on both ends."]
+      };
+    case "headers":
+      return {
+        code: "security-mismatch",
+        title: "The two ends use different security options",
+        detail: "Authenticated packet headers are on at one end and off at the other.",
+        steps: ["Set the authenticated packet headers option the same way on both ends."]
       };
     case "key":
       return {
         code: "wrong-key",
         title: "Data arrives, but it cannot be unlocked",
         detail: snap.reliable
-          ? `Packets reach ${portText(snap)}, but they were locked with a different key.`
+          ? `Packets reach ${portText(snap)}, but they were locked with a different key or security setting.`
           : `Packets reach ${portText(snap)}, but this key does not open them. They were locked with another key, or do not come from an Edge Link; Basic mode cannot tell.`,
         steps: [
           "Copy the encryption key from one end to the other again.",
-          "Use the same mode (Basic or Advanced) and the same setting of Stretch 32-char ASCII Key on both ends."
+          "Use the same mode (Basic or Advanced) and the same advanced security options on both ends."
         ]
       };
     case "format":
@@ -68,9 +75,10 @@ function refusalFinding(snap: ReceiverSnapshot, inContact: boolean): HealthFindi
   const explanation = refusal(snap, reason);
   // Anything on the internet can send these, so they say nothing about the link.
   if (reason === "format") return { ...explanation, severity: "info" };
-  // The sender that is in contact has the right key, mode and version, so these come from another.
+  // While this side accepts data, the rest comes from a second sender. So do
+  // packets with another key while a sender is in contact: that one has this key.
   const accepting = snap.acceptedAgeMs !== null && snap.acceptedAgeMs < DATA_STALE_MS;
-  if (accepting || inContact) {
+  if (accepting || (reason === "key" && inContact)) {
     return {
       ...explanation,
       severity: "info",
@@ -139,6 +147,8 @@ function peerLossFinding(peers: PeerSnapshot[]): HealthFinding | null {
 
 /** Senders that went quiet while others are in contact. Boats come and go, so this is no fault. */
 function quietPeersFinding(peers: PeerSnapshot[]): HealthFinding | null {
+  // One that has not said yet who it is can be the quiet one, at a new address.
+  if (peers.some((peer) => !isQuiet(peer) && peer.name === null)) return null;
   const quiet = peers.filter((peer) => isQuiet(peer) && peer.name !== null);
   if (quiet.length === 0) return null;
   const heard = quiet.map((p) => `${p.name}: ${describeDuration(p.lastHeardMs)} ago`).join(", ");
@@ -169,9 +179,15 @@ export function assessReceiver(snap: ReceiverSnapshot): LinkHealth {
   const inContact = snap.heardAgeMs !== null && snap.heardAgeMs < CONTACT_LOST_MS;
   const refused = refusalFinding(snap, inContact);
   if (refused?.severity === "down") {
-    return assemble("receiver", "", { running: "pass", contact: "fail", data: "waiting" }, [
-      refused
-    ]);
+    // In contact and refused: the handshake passes, the data does not.
+    return assemble(
+      "receiver",
+      "",
+      inContact
+        ? { running: "pass", contact: "pass", data: "fail" }
+        : { running: "pass", contact: "fail", data: "waiting" },
+      [refused]
+    );
   }
   if (!inContact) {
     const neverHeard = snap.heardAgeMs === null;
