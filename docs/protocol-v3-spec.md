@@ -454,7 +454,8 @@ carries it exactly.
 
 If the epochs of two clients are of the same second, chance decides which one counts
 as the later start. They are equal with a chance of 1 in 2^21: then the server takes
-the two for one client, until one is restarted.
+the two for one client, until one is restarted. What it sends goes to the one whose HELLO
+it has accepted last, also if it is about packets of the other one. So either can lose data.
 
 ### Why HMAC matters
 
