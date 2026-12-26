@@ -347,7 +347,11 @@ describe("createConnection", () => {
       )
     );
 
-    jest.advanceTimersByTime(1501);
+    jest.advanceTimersByTime(1500);
+    state.processDelta(JSON.parse(JSON.stringify(delta)));
+    expect(state.deltas).toHaveLength(1);
+
+    jest.advanceTimersByTime(1);
     state.processDelta(JSON.parse(JSON.stringify(delta)));
 
     expect(state.deltas).toHaveLength(2);

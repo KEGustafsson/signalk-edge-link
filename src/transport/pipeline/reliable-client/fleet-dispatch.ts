@@ -31,21 +31,24 @@ type MetaEntry = { path?: unknown; value?: unknown };
 
 /**
  * Whether a value is older than the last one. If the clock of its vessel was set back, all new ones
- * are. But then their times go on like the real time. When they have done so for a minute, they are
- * not late. Old values do not do that.
+ * are. But then their times go on like the real time. When three of them have done so, and for a
+ * minute, they are not late. Old values do not do that.
  */
 function isLate(applied: AppliedTime, at: number): boolean {
   if (at >= applied.at) return false;
   const now = performance.now();
   const { older } = applied;
   if (older) {
-    // The same one again, for example from a snapshot of the server.
-    if (at === older.last) return true;
-    older.last = at;
-    const passed = now - older.since;
-    if (Math.abs(at - older.at - passed) <= MAX_DELAY_MS) return passed < SET_BACK_AFTER_MS;
+    const { first, newest, since } = older;
+    // The same one again, for example from a snapshot of the server, or one that was sent again.
+    if (at >= first && at <= newest) return true;
+    const passed = now - since;
+    if (Math.abs(at - first - passed) <= MAX_DELAY_MS) {
+      older.newest = Math.max(newest, at);
+      return passed < SET_BACK_AFTER_MS || newest === first;
+    }
   }
-  applied.older = { at, since: now, last: at };
+  applied.older = { first: at, newest: at, since: now };
   return true;
 }
 

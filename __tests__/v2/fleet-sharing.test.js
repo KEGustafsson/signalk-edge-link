@@ -555,10 +555,9 @@ describe("fleet sharing end-to-end", () => {
       packets.push(builder.buildFleetDataPacket(stream, seq, encrypted));
     }
     const before = { ...a.metricsApi.metrics.fleet };
-    // All 260 inside one second of the client's clock, whatever the CI speed.
-    const realNow = Date.now;
-    let now = realNow();
-    Date.now = () => now;
+    // All 260 inside one second, whatever the CI speed.
+    const start = performance.now();
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(start);
     try {
       for (const pkt of packets.slice(0, 260)) {
         await a.client.handleControlPacket(pkt, { address: HUB_ADDR, port: HUB_PORT });
@@ -568,11 +567,11 @@ describe("fleet sharing end-to-end", () => {
       expect(accepted).toBe(200);
       expect(rejected).toBe(60);
       // The next second accepts again.
-      now += 1000;
+      elapsed.mockReturnValue(start + 1000);
       await a.client.handleControlPacket(packets[260], { address: HUB_ADDR, port: HUB_PORT });
       expect(a.metricsApi.metrics.fleet.packetsReceived - before.packetsReceived).toBe(201);
     } finally {
-      Date.now = realNow;
+      elapsed.mockRestore();
     }
   });
 

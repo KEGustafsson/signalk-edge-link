@@ -172,23 +172,29 @@ describe("pipeline-v2-server multi-client sessions", () => {
     expect(server.getMetrics().totalSessions).toBe(0);
   });
 
-  test("heartbeat probes are answered again after the clock was set back", async () => {
+  test("200 heartbeat probes a second are answered, whatever the clock says", async () => {
     const probe = makeHbProbe(SECRET);
     state.socketUdp = { send: jest.fn((data, port, address, cb) => cb(null)) };
-    const now = Date.now();
-    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+    const elapsed = jest.spyOn(performance, "now");
+    const clock = jest.spyOn(Date, "now");
     try {
-      await server.receivePacket(probe, SECRET, clientA);
-      clock.mockReturnValue(now - 3600_000);
-      // As many as in several seconds.
-      for (let i = 0; i < 500; i++) {
-        clock.mockReturnValue(now - 3600_000 + i * 10);
-        await server.receivePacket(probe, SECRET, clientA);
+      for (const [second, hours] of [
+        [1, 2],
+        [2, 1],
+        [3, 4]
+      ]) {
+        elapsed.mockReturnValue(second * 1000);
+        for (let i = 0; i < 250; i++) {
+          // It is set back, or forward, in the middle of each second.
+          clock.mockReturnValue((hours - (i > 100 ? 1 : 0)) * 3600_000);
+          await server.receivePacket(probe, SECRET, clientA);
+        }
       }
     } finally {
+      elapsed.mockRestore();
       clock.mockRestore();
     }
-    expect(state.socketUdp.send).toHaveBeenCalledTimes(501);
+    expect(state.socketUdp.send).toHaveBeenCalledTimes(600);
   });
 
   test("unauthenticated/forged bonding heartbeat probe is dropped (not reflected)", async () => {

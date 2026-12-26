@@ -14,6 +14,7 @@
  */
 
 import type { ServerContext, ClientSession } from "./context";
+import { isRecent } from "../../../foundation/elapsed";
 import type { Delta, DeltaValue, MetricsApi } from "../../../foundation/types";
 
 type RemoteQuality = NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]>;
@@ -23,9 +24,9 @@ function toFiniteNumber(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export function isFreshRemoteTelemetry(ctx: ServerContext, now: number = Date.now()): boolean {
+export function isFreshRemoteTelemetry(ctx: ServerContext): boolean {
   const last = ctx.metrics.remoteNetworkQuality && ctx.metrics.remoteNetworkQuality.lastUpdate;
-  return Number.isFinite(last) && last! > 0 && now - last! <= ctx.REMOTE_TELEMETRY_TTL_MS;
+  return Number.isFinite(last) && last! > 0 && isRecent(last!, ctx.REMOTE_TELEMETRY_TTL_MS);
 }
 
 type Metrics = MetricsApi["metrics"];
@@ -285,7 +286,7 @@ function consumeTelemetryUpdate(
     // refreshes the single slot, which would otherwise read as fresh.
     return { changed: false, sessionChanged: false, forward: null };
   }
-  const claim = claimTelemetrySlot(ctx, session, Date.now());
+  const claim = claimTelemetrySlot(ctx, session, performance.now());
   if (claim === "denied") {
     return { changed: false, sessionChanged: sessionResult.changed, forward: null };
   }

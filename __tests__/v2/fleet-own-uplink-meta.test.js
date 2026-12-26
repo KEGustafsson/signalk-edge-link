@@ -76,12 +76,17 @@ describe("a value older than the last one", () => {
       [520, "11:50:00"],
       [640, "11:40:00"],
       [760, "11:50:00"],
-      [800, "12:06:00"]
+      [800, "12:06:00"],
+      // By chance, the times of the two are as far apart as these packets.
+      [900, "11:40:00"],
+      [1000, "11:41:40"],
+      [1100, "11:40:00"],
+      [1200, "11:41:40"]
     ];
     expect(applied(values)).toEqual(["12:00:03", "12:05:00", "12:06:00"]);
   });
 
-  test("is applied if such ones go on like the real time for a minute: the clock was set back", () => {
+  test("is applied if three go on like the real time for a minute: the clock was set back", () => {
     const values = [
       [1, "12:00:00"],
       // A late one, from before.
@@ -95,23 +100,27 @@ describe("a value older than the last one", () => {
       [362, "11:01:02"],
       [363, "11:01:01"]
     ];
-    expect(applied(values)).toEqual(["12:00:00", "11:00:58", "11:01:02"]);
+    expect(applied(values)).toEqual(["12:00:00", "11:01:02"]);
   });
 
-  test("is applied a minute after the clock was set back for the second time", () => {
+  test("is applied after a second set-back, too", () => {
     const values = [
       [1, "12:00:00"],
       [10, "11:00:00"],
       [50, "11:00:40"],
       [60, "11:00:10"],
       [100, "11:00:50"],
-      [119, "11:01:09"],
-      [120, "11:01:10"]
+      [130, "11:01:20"],
+      [159, "11:01:49"],
+      [160, "11:01:50"],
+      [161, "10:00:00"],
+      [190, "10:00:29"],
+      [221, "10:01:00"]
     ];
-    expect(applied(values)).toEqual(["12:00:00", "11:01:10"]);
+    expect(applied(values)).toEqual(["12:00:00", "11:01:50", "10:01:00"]);
   });
 
-  test("is applied then with the next change after a minute if the value changes rarely", () => {
+  test("is applied with the third change after a minute if the value changes rarely", () => {
     const values = [
       [1, "12:00:00"],
       [300, "11:00:00"],
@@ -125,7 +134,7 @@ describe("a value older than the last one", () => {
   });
 
   test.each([
-    // [when the second one arrives in s, its time of day, whether it is applied]
+    // [when the third one arrives in s, its time of day, whether it is applied]
     [190, "11:01:00", true],
     [191, "11:01:00", false],
     [170, "11:01:40", true],
@@ -136,6 +145,7 @@ describe("a value older than the last one", () => {
       const values = [
         [1, "12:00:00"],
         [100, "11:00:00"],
+        [120, "11:00:20"],
         [at, time]
       ];
       expect(applied(values)).toEqual(["12:00:00", ...(isApplied ? [time] : [])]);

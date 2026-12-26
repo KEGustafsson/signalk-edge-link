@@ -152,16 +152,16 @@ describe("server packet-loss aggregation", () => {
     expect(publish.mock.calls.map(([values]) => values.downloadBandwidth)).toEqual([0, 500, 500]);
   });
 
-  test("what a client has reported is published for 15 seconds", () => {
+  test("what a client has reported is published for 15 seconds, and not after a set-back", () => {
     const ctx = makeCtx();
     const publish = jest.spyOn(ctx.metricsPublisher, "publish");
-    const ages = [14_000, 16_000];
+    const ages = [14_000, 16_000, -3600_000];
     for (const age of ages) {
       Object.assign(ctx.metrics.remoteNetworkQuality, { rtt: 80, lastUpdate: Date.now() - age });
       ctx.mut.lastMetricsTime = 0;
       publishServerMetrics(ctx);
     }
-    expect(publish.mock.calls.map(([{ rtt }]) => rtt)).toEqual([80, undefined]);
+    expect(publish.mock.calls.map(([{ rtt }]) => rtt)).toEqual([80, undefined, undefined]);
   });
 
   test("keeps the previous value when nothing was expected this period", () => {

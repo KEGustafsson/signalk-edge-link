@@ -54,7 +54,7 @@ describe("management auth failure budget", () => {
   let now;
   beforeEach(() => {
     now = 5_000_000;
-    jest.spyOn(Date, "now").mockImplementation(() => now);
+    jest.spyOn(performance, "now").mockImplementation(() => now);
   });
   afterEach(() => {
     jest.restoreAllMocks();
@@ -78,9 +78,10 @@ describe("management auth failure budget", () => {
   });
 
   test.each([
-    ["after a minute", 60_000],
-    ["when the clock is set back", -3600_000]
-  ])("a lockout ends %s, also the shared one", async (_when, step) => {
+    ["", 0],
+    [", also if the clock is set back", -3600_000],
+    [", also if the clock is set forward", 3600_000]
+  ])("a lockout lasts a minute%s; so does the shared one", async (_when, step) => {
     const { status } = setup(createRoutesWithMaxKeys(1));
     const guess = async (source) => {
       for (let i = 0; i < 10; i++) {
@@ -96,25 +97,15 @@ describe("management auth failure budget", () => {
     };
     await guess("192.0.2.1");
     await guess("192.0.2.2");
+    jest.spyOn(Date, "now").mockReturnValue(Date.now() + step);
+    now += 59_999;
     expect(await codes("192.0.2.1", "192.0.2.2", "192.0.2.3")).toEqual([429, 429, 429]);
 
-    now += step;
+    now += 1;
     expect(await codes("192.0.2.1", "192.0.2.2", "192.0.2.3")).toEqual([200, 200, 200]);
     // Another source gets the place of the one whose window is over.
     await guess("192.0.2.4");
     expect(await codes("192.0.2.4", "192.0.2.3")).toEqual([429, 200]);
-  });
-
-  test("guesses from before the clock was set back do not count later", async () => {
-    const { status } = setup();
-    for (let i = 0; i < 9; i++) {
-      await status("192.0.2.7", `guess-${i}`);
-    }
-    now -= 3600_000;
-    await status("192.0.2.7", "guess");
-    now += 3600_000;
-    await status("192.0.2.7", "guess");
-    expect((await status("192.0.2.7", TOKEN)).statusCode).toBe(200);
   });
 
   test("IPv6 sources in one /64 share a budget", async () => {
@@ -318,8 +309,31 @@ describe("management auth failure budget", () => {
     ]);
   });
 
+  test("the cleanup interval does not end a lockout early", async () => {
+    jest.useFakeTimers({
+      doNotFake: ["performance", "nextTick", "setImmediate", "queueMicrotask"]
+    });
+    const { routes, status } = setup();
+    routes.startRateLimitCleanup();
+    try {
+      now += 59_000;
+      jest.advanceTimersByTime(59_000);
+      for (let i = 0; i < 10; i++) {
+        await status("192.0.2.7", `guess-${i}`);
+      }
+      now += 1000;
+      jest.advanceTimersByTime(1000);
+      expect((await status("192.0.2.7", TOKEN)).statusCode).toBe(429);
+    } finally {
+      routes.stopRateLimitCleanup();
+      jest.useRealTimers();
+    }
+  });
+
   test("the cleanup interval keeps a suppressed denial count until it is reported", async () => {
-    jest.useFakeTimers({ doNotFake: ["Date", "nextTick", "setImmediate", "queueMicrotask"] });
+    jest.useFakeTimers({
+      doNotFake: ["performance", "nextTick", "setImmediate", "queueMicrotask"]
+    });
     const { app, routes, status } = setup();
     routes.startRateLimitCleanup();
     try {

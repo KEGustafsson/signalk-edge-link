@@ -150,7 +150,7 @@ describe("Metrics Reset", () => {
 
 test("the data rate and its history go on after the clock was set back", () => {
   const { metrics, updateBandwidthRates } = createMetrics();
-  const start = Date.now();
+  const start = metrics.bandwidth.lastRateCalcTime;
   const clock = jest.spyOn(Date, "now");
   const rates = [1, 2, -3600, -3599, -3598].map((seconds) => {
     clock.mockReturnValue(start + seconds * 1000);

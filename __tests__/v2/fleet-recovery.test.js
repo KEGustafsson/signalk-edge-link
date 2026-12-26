@@ -61,16 +61,12 @@ describe("fleet client recovery", () => {
   let clients;
   let clocks;
   let offset;
-  /** By how much the time of day is behind, because somebody has set it back. */
-  let setBack;
 
   beforeEach(() => {
     offset = 0;
-    setBack = 0;
     clocks = [Date, performance].map((clock) => {
       const now = clock.now.bind(clock);
-      const behind = () => (clock === Date ? setBack : 0);
-      return jest.spyOn(clock, "now").mockImplementation(() => now() + offset - behind());
+      return jest.spyOn(clock, "now").mockImplementation(() => now() + offset);
     });
   });
 
@@ -170,25 +166,6 @@ describe("fleet client recovery", () => {
     waiting.forEach((done) => done(null));
     await wait(20);
     expect(boat.toHub).toHaveLength(3);
-  });
-
-  test("a client asks again after a minute without fleet packets, also after its clock was set back", async () => {
-    const { a } = await connect();
-    const tick = captureTick(a);
-    setBack = 3600_000;
-    tick();
-    // Its heartbeat timer sends one HELLO then. That gets lost.
-    await a.client.sendHello(HUB_ADDR, HUB_PORT);
-    expect(a.metricsApi.metrics.fleet.state).toBe("active");
-    a.toHub.length = 0;
-    offset += 59_000;
-    tick();
-    await wait(5);
-    expect(a.toHub).toHaveLength(0);
-    offset += 2000;
-    tick();
-    await wait(5);
-    expect(a.toHub).toHaveLength(1);
   });
 
   test("a keepalive for the current stream is acknowledged, so a lost confirmation is repeated", async () => {

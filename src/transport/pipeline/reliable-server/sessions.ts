@@ -102,7 +102,7 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
     lastLossReceived: 0,
     // per-session UDP rate limiting
     rateLimitCount: 0,
-    rateLimitWindowStart: Date.now(),
+    rateLimitWindowStart: performance.now(),
     // META_REQUEST bookkeeping
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
@@ -382,8 +382,8 @@ export function isRateLimited(
   channel: "DATA" | "META"
 ): boolean {
   const { app, metrics } = ctx;
-  const now = Date.now();
-  if (hasPassed(session.rateLimitWindowStart, UDP_RATE_LIMIT_WINDOW, now)) {
+  const now = performance.now();
+  if (now - session.rateLimitWindowStart >= UDP_RATE_LIMIT_WINDOW) {
     session.rateLimitCount = 0;
     session.rateLimitWindowStart = now;
   }

@@ -106,7 +106,7 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
     // Session whose telemetry the single-slot fields (remoteNetworkQuality,
     // rtt, jitter, ...) currently describe; null when none is fresh.
     telemetryOwner:
-      owner && Date.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
+      owner && performance.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
         ? peerKeyOf(owner.run)
         : null,
     acksSent: metrics.acksSent,

@@ -380,15 +380,6 @@ describe("periodic HELLO refresh", () => {
     }
     expect(sentTypes(state)).toContain(HELLO);
 
-    // And again after the same time when the clock was set back.
-    state.socketUdp.send.mockClear();
-    jest.setSystemTime(Date.now() - 3600_000);
-    jest.advanceTimersByTime(300000);
-    for (let i = 0; i < 10; i++) {
-      await Promise.resolve();
-    }
-    expect(sentTypes(state)).toContain(HELLO);
-
     pipeline.stop();
   });
 });

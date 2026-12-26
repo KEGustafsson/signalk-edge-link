@@ -97,7 +97,7 @@ test("a new owner's report does not keep the previous owner's fields", async () 
   };
   const metricsApi = createMetrics();
   const pipeline = createPipeline(2, "server", app, state, metricsApi);
-  const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+  const clock = jest.spyOn(performance, "now").mockReturnValue(1_000_000);
   try {
     await report(pipeline, { address: "10.0.0.1", port: 1000 }, "alpha", 40, [
       { path: "networking.edgeLink.jitter", value: 7 }

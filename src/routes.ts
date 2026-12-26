@@ -11,7 +11,7 @@ import {
   RATE_LIMIT_MAX_KEYS,
   REMOTE_TELEMETRY_TTL_MS
 } from "./foundation/constants";
-import { hasPassed } from "./foundation/elapsed";
+import { isRecent } from "./foundation/elapsed";
 import {
   loadConfigFile as loadConfigFileShared,
   saveConfigFile as saveConfigFileShared
@@ -50,10 +50,6 @@ interface AuthFailureBudget {
   count: number;
   resetTime: number;
 }
-
-/** Whether a window of RATE_LIMIT_WINDOW is over: also if the clock was set back since it began. */
-const isWindowOver = ({ resetTime }: { resetTime: number }, now: number): boolean =>
-  hasPassed(resetTime - RATE_LIMIT_WINDOW, RATE_LIMIT_WINDOW, now);
 
 /** Invalid tokens one source may present per RATE_LIMIT_WINDOW before 429. */
 const AUTH_FAILURE_MAX_PER_WINDOW = 10;
@@ -613,18 +609,18 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   }
 
   function isLockedOut(budget: AuthFailureBudget, now: number): boolean {
-    return !isWindowOver(budget, now) && budget.count >= AUTH_FAILURE_MAX_PER_WINDOW;
+    return now < budget.resetTime && budget.count >= AUTH_FAILURE_MAX_PER_WINDOW;
   }
 
   function isAuthFailureBudgetExhausted(key: string): boolean {
     const budget = authFailureMap.get(key) ?? authFailureOverflow;
-    return !!budget && isLockedOut(budget, Date.now());
+    return !!budget && isLockedOut(budget, performance.now());
   }
 
   /** Drop one expired entry; false if every entry is still in its window. */
   function evictExpiredAuthFailureEntry(now: number): boolean {
     for (const [key, budget] of authFailureMap.entries()) {
-      if (isWindowOver(budget, now)) {
+      if (now >= budget.resetTime) {
         authFailureMap.delete(key);
         return true;
       }
@@ -633,16 +629,16 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   }
 
   function recordAuthFailure(key: string): void {
-    const now = Date.now();
+    const now = performance.now();
     const entry = authFailureMap.get(key);
-    if (entry && !isWindowOver(entry, now)) {
+    if (entry && now < entry.resetTime) {
       entry.count++;
       return;
     }
     // While the shared overflow budget is in its window, sources without their
     // own entry keep counting there even if an entry has since expired, so a
     // source cannot reset its count by moving out of the overflow budget.
-    const overflowActive = !!authFailureOverflow && !isWindowOver(authFailureOverflow, now);
+    const overflowActive = !!authFailureOverflow && now < authFailureOverflow.resetTime;
     if (
       !entry &&
       (overflowActive ||
@@ -676,7 +672,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     if (!app || typeof app.error !== "function") {
       return;
     }
-    const now = Date.now();
+    const now = performance.now();
     const line =
       `[management-api] denied request from ${printableAddress(address)} ` +
       `action=${normalizedAction} reason=${reason}`;
@@ -706,19 +702,19 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
    * @returns True if request should be allowed
    */
   function checkRateLimit(key: string): boolean {
-    const now = Date.now();
+    const now = performance.now();
     const clientData = rateLimitMap.get(key);
 
     // Compare against the stored resetTime (an absolute timestamp) rather than
     // relying on interval alignment.  This prevents a 2× burst that would
     // otherwise be possible when two requests straddle the cleanup boundary.
-    if (!clientData || isWindowOver(clientData, now)) {
+    if (!clientData || now >= clientData.resetTime) {
       // Bound the map even when the periodic cleanup is not running (the
       // routes keep serving while the plugin is stopped): drop expired
       // entries first, then the oldest, before admitting a new key.
       if (!clientData && rateLimitMap.size >= RATE_LIMIT_MAX_KEYS) {
         for (const [k, data] of rateLimitMap.entries()) {
-          if (isWindowOver(data, now)) {
+          if (now >= data.resetTime) {
             rateLimitMap.delete(k);
             break;
           }
@@ -799,18 +795,18 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       clearInterval(rateLimitCleanupInterval);
     }
     rateLimitCleanupInterval = setInterval(() => {
-      const now = Date.now();
+      const now = performance.now();
       for (const [key, data] of rateLimitMap.entries()) {
-        if (isWindowOver(data, now)) {
+        if (now > data.resetTime) {
           rateLimitMap.delete(key);
         }
       }
       for (const [key, data] of authFailureMap.entries()) {
-        if (isWindowOver(data, now)) {
+        if (now > data.resetTime) {
           authFailureMap.delete(key);
         }
       }
-      if (authFailureOverflow && isWindowOver(authFailureOverflow, now)) {
+      if (authFailureOverflow && now > authFailureOverflow.resetTime) {
         authFailureOverflow = null;
       }
       for (const [key, data] of authDenialLogMap.entries()) {
@@ -906,7 +902,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       state.isServerMode &&
       Number.isFinite(remote.lastUpdate) &&
       remote.lastUpdate > 0 &&
-      now - remote.lastUpdate <= REMOTE_TELEMETRY_TTL_MS;
+      isRecent(remote.lastUpdate, REMOTE_TELEMETRY_TTL_MS, now);
 
     const clientRetransmitRate =
       metrics.bandwidth.packetsOut > 0

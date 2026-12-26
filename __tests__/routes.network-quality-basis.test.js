@@ -174,6 +174,16 @@ describe("network quality measurement basis", () => {
     expect(body.networkQuality.dataSource).toBe("remote-client");
   });
 
+  test.each([
+    ["more than 15 seconds ago", -16_000],
+    ["before the clock was set back", 3600_000]
+  ])("a server does not report what a client has said %s", (_when, offset) => {
+    const remoteNetworkQuality = { rtt: 80, lastUpdate: Date.now() + offset };
+    const body = getMetrics(makeBundle({ isServerMode: true, metrics: { remoteNetworkQuality } }));
+    expect(body.networkQuality.rtt).toBeUndefined();
+    expect(body.networkQuality.dataSource).not.toBe("remote-client");
+  });
+
   // The scoring function itself: an unmeasured link must never outrank a
   // measured one. This is what made the bug invisible — 100 looked like a
   // healthy reading rather than a missing one.
