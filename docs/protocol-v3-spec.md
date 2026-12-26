@@ -693,7 +693,7 @@ v1 (Basic) packets have no magic bytes (they start with the random AES-GCM IV), 
 - The v1 (Basic) pipeline is unchanged and fully functional
 - A pipeline factory selects v1 or v3 based on configuration
 - v3 is selected via `protocolVersion: 3` (or `"advanced"`); a stored `protocolVersion: 2` is accepted and coerced to `3`
-- Both ends of a v3 connection need 5.0.0 or later. Each refuses the packets of an earlier version, and says so in the dashboard
+- Both ends of a v3 connection need 5.0.0 or later. Each refuses the packets of an earlier version and says so in the dashboard, except for a client whose server has `authenticatedHeaders` switched off
 
 ## 13. Implementation Files
 

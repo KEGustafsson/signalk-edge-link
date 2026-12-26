@@ -130,7 +130,7 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 ## Security
 
-- Every data packet is encrypted and authenticated with AES-256-GCM. In Advanced mode, every packet is authenticated as a whole and bound to the client that it is from or for.
+- Every data packet is encrypted and authenticated with AES-256-GCM. In Advanced mode, every packet is authenticated as a whole and, except for bonding probes, bound to the client that it is from or for.
 - Allow the UDP port only from addresses you trust where you can.
 - Details, limits and hardening steps: [`docs/security.md`](docs/security.md).
 
