@@ -1,7 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-import { forgetNotice, readNotice, reloadWith } from "../../src/webapp/utils/reload";
+import {
+  forgetNotice,
+  pageIsStale,
+  readNotice,
+  reloadWith,
+  trackSave
+} from "../../src/webapp/utils/reload";
 
 const notice = { message: "Configuration saved.", tokenNote: null };
 // The router of Signal K keeps its own state there.
@@ -55,4 +61,21 @@ test.each([
 ])("does not show %s that something else has stored", (_name, signalkEdgeLinkNotice) => {
   window.history.replaceState({ ...router, signalkEdgeLinkNotice }, "");
   expect(readNotice()).toBeNull();
+});
+
+test("the page is stale from the end of the first save that was stored", async () => {
+  expect(await pageIsStale()).toBe(false);
+  trackSave(Promise.resolve(false));
+  expect(await pageIsStale()).toBe(false);
+
+  let end = (_isStored: boolean): void => undefined;
+  trackSave(new Promise((resolve) => (end = resolve)));
+  const isStale = pageIsStale();
+  expect(await Promise.race([isStale, "under way"])).toBe("under way");
+  end(true);
+  expect(await isStale).toBe(true);
+
+  // A later save that fails changes nothing.
+  trackSave(Promise.resolve(false));
+  expect(await pageIsStale()).toBe(true);
 });

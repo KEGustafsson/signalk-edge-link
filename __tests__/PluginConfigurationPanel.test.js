@@ -24,6 +24,8 @@ jest.mock("../src/webapp/utils/apiFetch", () => ({
 
 // jsdom cannot load a page again.
 jest.mock("../src/webapp/utils/reload", () => ({
+  trackSave: jest.fn(),
+  pageIsStale: jest.fn(async () => false),
   reloadPage: jest.fn(),
   reloadWith: jest.fn(),
   readNotice: jest.fn(() => null),
@@ -68,7 +70,14 @@ jest.mock("@rjsf/validator-ajv8", () => ({
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 import { apiFetch } from "../src/webapp/utils/apiFetch";
-import { forgetNotice, readNotice, reloadPage, reloadWith } from "../src/webapp/utils/reload";
+import {
+  forgetNotice,
+  pageIsStale,
+  readNotice,
+  reloadPage,
+  reloadWith,
+  trackSave
+} from "../src/webapp/utils/reload";
 import PluginConfigurationPanel from "../src/webapp/components/PluginConfigurationPanel";
 
 function makeOk(data) {
@@ -1065,7 +1074,10 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
     });
 
-    const WARNING = /^Load this page again before you use the switch "Enabled"\./;
+    const WARNING = /^Load this page again before you use a switch at its top\./;
+
+    /** Whether the last save was stored, for a panel that is opened later. */
+    const lastSaveIsStored = () => trackSave.mock.lastCall[0];
 
     /** Save a new token at the second try, on a page that gets this one from elsewhere. */
     async function saveNewToken(injected) {
@@ -1093,6 +1105,7 @@ describe("PluginConfigurationPanel", () => {
       expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
       expect(screen.getByText(reason)).toBeVisible();
       expect(screen.getByText(WARNING)).toBeVisible();
+      expect(await lastSaveIsStored()).toBe(true);
     }
 
     test("a page that gets the old token from elsewhere stays, because it could not load again", async () => {
@@ -1103,11 +1116,8 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Forget stored token"));
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
       fireEvent.change(field, { target: { value: "another-token" } });
-      // Until the page is loaded again, the switch can have the old settings.
+      // Until the page is loaded again, the switches can have the old settings.
       expect(screen.getByText(WARNING)).toBeVisible();
-      expect(reloadPage).not.toHaveBeenCalled();
-      cleanup();
-      expect(reloadPage).toHaveBeenCalledTimes(1);
     });
 
     test("a page that cannot store the new token stays, because it could not load again", async () => {
@@ -1129,41 +1139,46 @@ describe("PluginConfigurationPanel", () => {
       expect(await screen.findByText(message)).toBeVisible();
       expect(screen.getByText(WARNING)).toBeVisible();
       expect(reloadWith).not.toHaveBeenCalled();
-      expect(reloadPage).not.toHaveBeenCalled();
     });
 
-    /** Save, and close the panel before the answer comes. Returns what gives the answer. */
-    function saveAndClose() {
-      let answer;
-      apiFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-      fireEvent.click(screen.getByText(/^Save (Changes|Configuration)$/));
-      cleanup();
-      expect(reloadPage).not.toHaveBeenCalled();
-      return (response) => act(async () => answer(response));
-    }
-
     test.each([
-      ["loads again after a save", makeOk({ success: true, message: "Saved." }), 1],
-      ["does not load again after an error", makeErr(500, "Disk full"), 0]
-    ])("a page whose panel is closed %s, without a notice", async (_name, response, loads) => {
-      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
+      ["was stored", makeOk({ success: true, message: "Saved." }), true, "new-token"],
+      ["was not stored", makeErr(500, "Disk full"), false, null]
+    ])(
+      "a panel that is closed before the answer only tells that the save %s",
+      async (_name, response, isStored, token) => {
+        let answer;
+        apiFetch
+          .mockResolvedValueOnce(makeOk(ONE_SERVER))
+          .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        render(React.createElement(PluginConfigurationPanel));
+        await waitFor(() => screen.getByText("shore-server"));
+        const field = screen.getByLabelText("Management API Token");
+        fireEvent.change(field, { target: { value: "new-token" } });
+        fireEvent.click(screen.getByText("Save Changes"));
+        cleanup();
+        answer(response);
+        expect(await lastSaveIsStored()).toBe(isStored);
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe(token);
+        // The user can have entries on another page.
+        expect(reloadWith).not.toHaveBeenCalled();
+        expect(reloadPage).not.toHaveBeenCalled();
+      }
+    );
+
+    test("a panel that is opened on a stale page loads the page again, and nothing else", async () => {
+      let end;
+      const isStale = new Promise((resolve) => (end = resolve));
+      pageIsStale.mockReturnValueOnce(isStale).mockReturnValueOnce(isStale);
       render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
-      await saveAndClose()(response);
-      expect(reloadPage).toHaveBeenCalledTimes(loads);
-      expect(reloadWith).not.toHaveBeenCalled();
-    });
-
-    test.each([
-      ["a newer token", makeOk({ success: true, message: "Saved." }), "newer-token"],
-      ["an error", makeErr(500, "Disk full"), "new-token"]
-    ])("a page that stays waits for %s when it is closed", async (_name, response, stored) => {
-      const field = await saveNewToken("old-token");
-      await staysWith(/gets another one/);
-      fireEvent.change(field, { target: { value: "newer-token" } });
-      await saveAndClose()(response);
+      cleanup();
+      render(React.createElement(PluginConfigurationPanel));
+      // A save of the panel before is under way.
+      expect(screen.getByText("Loading configuration...")).toBeVisible();
+      await act(async () => end(true));
+      // Once, and not for the panel that is closed again.
       expect(reloadPage).toHaveBeenCalledTimes(1);
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(stored);
+      expect(apiFetch).not.toHaveBeenCalled();
     });
 
     test("a page that gets the new token from elsewhere loads again", async () => {
@@ -1217,6 +1232,7 @@ describe("PluginConfigurationPanel", () => {
       });
       await waitFor(() => expect(reloadWith).toHaveBeenCalled());
       expect(apiFetch).toHaveBeenCalledTimes(3);
+      expect(await lastSaveIsStored()).toBe(true);
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeInTheDocument();
 

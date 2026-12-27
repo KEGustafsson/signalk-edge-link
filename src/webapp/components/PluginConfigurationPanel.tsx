@@ -18,7 +18,14 @@ import {
   readStoredToken,
   storeToken
 } from "../utils/authToken";
-import { forgetNotice, readNotice, reloadPage, reloadWith } from "../utils/reload";
+import {
+  forgetNotice,
+  pageIsStale,
+  readNotice,
+  reloadPage,
+  reloadWith,
+  trackSave
+} from "../utils/reload";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -874,29 +881,28 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
   // Set by a save after which this page sends another token than the server asks for. Loaded again,
-  // it could not read its settings, so that waits until the user leaves the panel.
+  // it could not read its settings, so that waits until the panel is opened the next time.
   const [mustReload, setMustReload] = useState(false);
-  const savingRef = useRef(false);
   const formRef = useRef<HTMLFieldSetElement>(null);
-  useEffect(() => {
-    if (!mustReload) return undefined;
-    return () => {
-      // A save that is under way does it at its end, when the browser has stored a new token.
-      if (!savingRef.current) reloadPage();
-    };
-  }, [mustReload]);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
   const [authRequired, setAuthRequired] = useState(false);
   const [tokenNote, setTokenNote] = useState(notice && notice.tokenNote);
   const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
   const [reloadKey, setReloadKey] = useState(0);
+  const savingRef = useRef(false);
   // Token value as loaded (redacted or ""), to tell a newly typed token apart.
   const loadedTokenRef = useRef("");
 
   // ── Load config ─────────────────────────────────────────────────────────────
   useEffect(() => {
+    let isOpen = true;
     async function load() {
+      // Signal K shows its switches above this panel. When the page is stale, they would write the
+      // settings from before a save back.
+      const isStale = await pageIsStale();
+      if (!isOpen) return;
+      if (isStale) return reloadPage();
       try {
         const res = await apiFetch(`${API_BASE}/plugin-config`);
         if (res.status === 401) {
@@ -957,6 +963,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
     }
     load();
+    return () => {
+      isOpen = false;
+    };
   }, [reloadKey]);
 
   function loadAgain() {
@@ -1025,9 +1034,10 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     setExpandedIndex((prev) => (prev === idx ? null : idx));
   }
 
-  const handleSave = useCallback(async () => {
+  /** Returns whether the server has stored the settings. */
+  const handleSave = useCallback(async (): Promise<boolean> => {
     if (savingRef.current) {
-      return;
+      return false;
     }
     if (connections.length === 0) {
       setInlineValidationMessage("At least one connection is required before saving.");
@@ -1035,7 +1045,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         type: "error",
         message: "Cannot save an empty configuration. Add at least one connection."
       });
-      return;
+      return false;
     }
 
     setInlineValidationMessage(null);
@@ -1044,7 +1054,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         type: "error",
         message: `Duplicate server ports detected: ${[...duplicatePortSet].join(", ")}. Each server must use a unique UDP port.`
       });
-      return;
+      return false;
     }
 
     savingRef.current = true;
@@ -1088,24 +1098,25 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           })
         : { note: null, hasAccess: true };
       const message = body.message || "Configuration saved. Plugin restarting...";
-      // The page of Signal K holds the settings from before the save, and its switch "Enabled"
-      // would write them back. So the page loads again also when the user has left this panel by
-      // now, although that loses entries on another one.
-      if (!formRef.current) return reloadPage();
-      if (hasAccess) return reloadWith({ message, tokenNote: note });
-      setMustReload(true);
-      setSaveStatus({ type: "success", message });
-      setIsDirty(false);
-      setAuthRequired(false);
-      setTokenNote(note);
-      setHasStoredToken(readStoredToken() !== "");
+      if (!hasAccess) {
+        setMustReload(true);
+        setSaveStatus({ type: "success", message });
+        setIsDirty(false);
+        setAuthRequired(false);
+        setTokenNote(note);
+        setHasStoredToken(readStoredToken() !== "");
+      } else if (formRef.current) {
+        // The page is stale now. When the user has left this panel, the next one loads it again.
+        reloadWith({ message, tokenNote: note });
+      }
+      return true;
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
-      if (mustReload && !formRef.current) reloadPage();
+      return false;
     } finally {
       savingRef.current = false;
     }
-  }, [connections, duplicatePortSet, managementApiToken, requireManagementApiToken, mustReload]);
+  }, [connections, duplicatePortSet, managementApiToken, requireManagementApiToken]);
 
   // ── Render ────────────────────────────────────────────────────────────────────
   if (loading) {
@@ -1159,7 +1170,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
       {mustReload && (
         <div className="skel-alert skel-alert-error">
-          Load this page again before you use the switch &quot;Enabled&quot;. It may still have the
+          Load this page again before you use a switch at its top. The switches may still have the
           settings from before the save.
         </div>
       )}
@@ -1255,7 +1266,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           onTokenSaved={() => {
             setHasStoredToken(true);
             setAuthRequired(false);
-            handleSave();
+            trackSave(handleSave());
           }}
         />
       )}
@@ -1269,7 +1280,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         </button>
         <button
           className="skel-btn skel-btn-primary"
-          onClick={handleSave}
+          onClick={() => trackSave(handleSave())}
           disabled={(saveStatus && saveStatus.type === "saving") || connections.length === 0}
         >
           {isDirty ? "Save Changes" : "Save Configuration"}
