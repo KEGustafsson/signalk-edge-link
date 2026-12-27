@@ -76,6 +76,12 @@ function register(router: Router, ctx: RouteContext): void {
     return options.configuration || {};
   }
 
+  /** Nothing was ever saved, and nobody has used the switch "Enabled" of Signal K. */
+  function isNewInstall(): boolean {
+    const options = typeof app.readPluginOptions === "function" ? app.readPluginOptions() : null;
+    return !!options && options.enabled === undefined && options.configuration === undefined;
+  }
+
   function getPersistedConnections(config: Record<string, unknown>): Record<string, unknown>[] {
     if (Array.isArray(config.connections)) {
       return config.connections.map((connection: unknown) => ({
@@ -416,6 +422,16 @@ function register(router: Router, ctx: RouteContext): void {
           persistedConfig.requireManagementApiToken !== null
         ) {
           finalConfig.requireManagementApiToken = persistedConfig.requireManagementApiToken;
+        }
+
+        // Only Signal K's own route can turn the plugin on, so the web pages store the first
+        // save there (src/webapp/utils/finishSave.ts). Until here, this one has checked it.
+        if (req.query?.firstSave === "check" && isNewInstall()) {
+          return res.json({
+            success: true,
+            firstSave: true,
+            managementTokenFromEnvironment: managementTokenFromEnvironment()
+          });
         }
 
         if (typeof pluginRef._restartPlugin === "function") {

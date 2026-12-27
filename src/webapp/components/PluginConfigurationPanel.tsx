@@ -18,7 +18,7 @@ import {
   readStoredToken,
   storeToken
 } from "../utils/authToken";
-import { startAfterFirstSave } from "../utils/startPlugin";
+import { finishSave, SAVE_URL } from "../utils/finishSave";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -101,6 +101,9 @@ function defaultServerConnection(name?: string): ConnectionData {
     protocolVersion: 1
   };
 }
+
+// How long the message about a save can be read before the page loads again.
+const RELOAD_DELAY_MS = 1500;
 
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
@@ -1011,14 +1014,15 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             ? rest.connectionId.trim()
             : _id
       }));
-      const res = await apiFetch(`${API_BASE}/plugin-config`, {
+      const configuration = {
+        connections: payload,
+        managementApiToken: managementApiToken,
+        requireManagementApiToken: requireManagementApiToken
+      };
+      const res = await apiFetch(SAVE_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          connections: payload,
-          managementApiToken: managementApiToken,
-          requireManagementApiToken: requireManagementApiToken
-        })
+        body: JSON.stringify(configuration)
       });
       if (res.status === 401) {
         setAuthRequired(true);
@@ -1031,12 +1035,15 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
       const body = await res.json();
       if (res.ok && body.success) {
-        // Only an explicit `restarting: false` means that the plugin is not running.
-        const message =
-          body.restarting === false
-            ? await startAfterFirstSave()
-            : body.message || "Configuration saved. Plugin restarting...";
-        setSaveStatus({ type: "success", message });
+        const message = await finishSave(body, configuration);
+        const isOff = body.restarting === false;
+        setSaveStatus({
+          type: "success",
+          message: isOff ? `${message} This page loads again now.` : message
+        });
+        // The page of Signal K holds the settings from before the save, and its switch
+        // "Enabled" would bring them back.
+        if (isOff) setTimeout(() => window.location.reload(), RELOAD_DELAY_MS);
         setIsDirty(false);
         setAuthRequired(false);
         // The server checks the new token from now on, also while the plugin is not

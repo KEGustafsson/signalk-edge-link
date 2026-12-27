@@ -959,34 +959,54 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
-    test.each([
-      ["starts with this save", {}, "Configuration saved. The plugin starts now."],
-      ["is switched off", { enabled: false }, /the plugin is not running/]
-    ])("a new token counts at once when the plugin %s", async (_name, options, message) => {
+    // The server checks a stored token at once, also while the plugin is not running.
+    const saveNewToken = async (answer) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
-      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
-        makeOk({
-          success: true,
-          message: "Configuration saved. Restart plugin to apply changes.",
-          restarting: false,
-          managementTokenFromEnvironment: false
-        })
-      );
-      global.fetch = jest.fn().mockResolvedValue(makeOk({ ...options, configuration: {} }));
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(makeOk({ success: true, ...answer }));
+      global.fetch = jest.fn().mockResolvedValue(makeOk({}));
       render(React.createElement(PluginConfigurationPanel));
       await waitFor(() => screen.getByText("shore-server"));
-
       fireEvent.change(screen.getByLabelText("Management API Token"), {
         target: { value: "new-token" }
       });
       await act(async () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
-
-      await waitFor(() => expect(screen.getByText(message)).toBeVisible());
-      // The server reads the stored token while the plugin is not running.
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
+    };
+    afterEach(() => {
       delete global.fetch;
+    });
+
+    test("the first save turns the plugin on, with what was entered", async () => {
+      await saveNewToken({ firstSave: true });
+      expect(screen.getByText("Configuration saved. The plugin starts now.")).toBeVisible();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      const { enabled, configuration } = JSON.parse(global.fetch.mock.calls[0][1].body);
+      expect(enabled).toBe(true);
+      expect(configuration).toMatchObject({
+        connections: [{ name: "shore-server" }],
+        managementApiToken: "new-token"
+      });
+    });
+
+    test("with the plugin switched off, the page loads again, so that its switch has the new settings", async () => {
+      jest.useFakeTimers();
+      // jsdom cannot load a page, and says so there.
+      const reported = jest.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await saveNewToken({ restarting: false });
+        expect(screen.getByText(/switched off.*This page loads again now/)).toBeVisible();
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(reported).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1500);
+        expect(String(reported.mock.calls[0][0])).toMatch(/navigation/);
+      } finally {
+        reported.mockRestore();
+        jest.useRealTimers();
+      }
     });
 
     test("a token saved with a restart is stored in the browser", async () => {

@@ -10,17 +10,11 @@ const configuration = { connections: [{ name: "Boats", serverType: "server", udp
 const answer = (body: unknown) => ({ ok: true, status: 200, json: () => Promise.resolve(body) });
 
 test.each([
-  [false, "Configuration saved. The plugin starts now."],
-  [true, "Configuration saved. Plugin restarting..."]
-])("tells what follows a save (restarting: %s)", async (restarting, message) => {
+  ["the first save", { firstSave: true }, "Configuration saved. The plugin starts now.", 1],
+  ["a later one", { restarting: true, message: "Restarting." }, "Restarting.", 0]
+])("tells what follows %s", async (_name, reply, message, writes) => {
   const fetchMock = jest.fn((url: string) =>
-    Promise.resolve(
-      answer(
-        url.endsWith("/plugin-config")
-          ? { success: true, restarting, message: "Configuration saved. Plugin restarting..." }
-          : { configuration }
-      )
-    )
+    Promise.resolve(answer(url.includes("/plugin-config") ? { success: true, ...reply } : {}))
   );
   global.fetch = fetchMock as unknown as typeof fetch;
   const notify = jest.fn();
@@ -37,8 +31,5 @@ test.each([
   );
   fireEvent.click(screen.getByText("Save Full Plugin Config"));
   await waitFor(() => expect(notify).toHaveBeenCalledWith(message, "success"));
-  // The options of Signal K are only touched while the plugin is not running.
-  expect(fetchMock.mock.calls.some(([url]) => url.endsWith("signalk-edge-link/config"))).toBe(
-    !restarting
-  );
+  expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("-link/config"))).toHaveLength(writes);
 });
