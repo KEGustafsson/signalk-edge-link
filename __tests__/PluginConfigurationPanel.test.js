@@ -19,7 +19,8 @@ jest.mock("../src/webapp/utils/apiFetch", () => ({
   // As in the real one: the page's own token has priority over the stored one.
   getAuthToken: () =>
     global.__EDGE_LINK_AUTH__?.token ||
-    global.localStorage.getItem("signalkEdgeLinkManagementToken")
+    global.localStorage.getItem("signalkEdgeLinkManagementToken") ||
+    ""
 }));
 
 // Lightweight RJSF mock – keeps tests fast and focused on panel logic,
@@ -628,22 +629,17 @@ describe("PluginConfigurationPanel", () => {
   test("what a save has led to is told until the settings could be loaded", async () => {
     apiFetch
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(
-        makeOk({ success: true, message: "Saved.", managementTokenFromEnvironment: true })
-      )
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
       .mockResolvedValueOnce(makeErr(503, "Starting"))
       .mockResolvedValueOnce(makeErr(503, "Starting"));
     render(React.createElement(SignalK));
     await screen.findByText("shore-server");
-    const field = screen.getByLabelText("Management API Token");
-    fireEvent.change(field, { target: { value: "new-token" } });
-    fireEvent.click(screen.getByText("Save Changes"));
+    fireEvent.click(screen.getByText("Save Configuration"));
 
     // Also when the user leaves the settings and comes back.
     for (let turn = 0; turn < 2; turn++) {
       await screen.findByText(/Starting/);
       expect(screen.getByText("Saved.")).toHaveClass("skel-alert-success");
-      expect(screen.getByText(/environment variable takes priority/)).toBeVisible();
       if (turn === 0) {
         await choose(OTHER_PLUGIN, "Other plugin");
         window.location.hash = SETTINGS;
@@ -748,6 +744,24 @@ describe("PluginConfigurationPanel", () => {
       screen.getByText(/^Go to another page of Signal K and come back before you use a switch/)
     ).toBeVisible();
     expect(window.location.hash).toBe(SETTINGS);
+  });
+
+  test("scrolls to what it says about a save, once", async () => {
+    const scrolled = [];
+    Element.prototype.scrollIntoView = function (options) {
+      scrolled.push([this.textContent.slice(0, 6), options]);
+    };
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeErr(500, "Disk full"));
+    render(React.createElement(SignalK));
+    await screen.findByText("shore-server");
+    expect(scrolled).toEqual([]);
+    fireEvent.click(screen.getByText("Save Configuration"));
+    await screen.findByText("Disk full");
+    delete Element.prototype.scrollIntoView;
+    // The result takes the place of that text.
+    expect(scrolled).toEqual([["Saving", { block: "nearest" }]]);
   });
 
   test("shows error message when save fails", async () => {
@@ -1128,109 +1142,10 @@ describe("PluginConfigurationPanel", () => {
       expect(screen.getByLabelText("Management API token")).toBeInTheDocument();
     });
 
-    test("saving a new token stores it in the browser and says so", async () => {
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting: true }));
-      render(React.createElement(SignalK));
-      await waitFor(() => screen.getByText("shore-server"));
-
-      fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "fresh-token" }
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
-
-      await opensAgain();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("fresh-token");
-      expect(screen.getByText(/new management token was stored in this browser/)).toBeVisible();
-
-      fireEvent.click(screen.getByText("Forget stored token"));
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
-    });
-
-    test("a token saved under an environment override keeps the browser's working token", async () => {
-      window.localStorage.setItem(TOKEN_KEY, "env-token");
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(
-          makeOk({ success: true, message: "Saved.", managementTokenFromEnvironment: true })
-        );
-      render(React.createElement(SignalK));
-      await waitFor(() => screen.getByText("shore-server"));
-
-      fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "plugin-token" }
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
-
-      await opensAgain();
-      expect(screen.getByText(/environment variable takes priority/)).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
-    });
-
-    test("a token saved without a restart keeps the browser's working token", async () => {
-      // Save-only: the running plugin keeps enforcing its current token until
-      // it restarts, so the browser must keep sending that one.
-      window.localStorage.setItem(TOKEN_KEY, "running-token");
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(
-          makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: false })
-        );
-      render(React.createElement(SignalK));
-      await waitFor(() => screen.getByText("shore-server"));
-
-      fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "next-token" }
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
-
-      await opensAgain();
-      expect(screen.getByText(/takes effect when the plugin restarts/)).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("running-token");
-    });
-
-    test("a token saved while the plugin is switched off is stored in the browser", async () => {
-      // The server checks it at once.
-      window.localStorage.setItem(TOKEN_KEY, "old-token");
-      let answer;
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-      render(React.createElement(SignalK));
-      await waitFor(() => screen.getByText("shore-server"));
-      const field = screen.getByLabelText("Management API Token");
-      fireEvent.change(field, { target: { value: "next-token" } });
-      fireEvent.click(screen.getByText("Save Changes"));
-      // What is entered now would be lost, because the settings are opened again.
-      expect(field).toBeDisabled();
-
-      answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
-      await opensAgain();
-      expect(screen.getByText("Saved.")).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
-    });
-
-    /** Null: the token is forgotten. The browser can report the change later. */
-    function changeInAnotherTab(token, isReported) {
-      if (token === null) {
-        window.localStorage.removeItem(TOKEN_KEY);
-      } else {
-        window.localStorage.setItem(TOKEN_KEY, token);
-      }
-      if (isReported) {
-        window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY }));
-      }
-    }
+    const SAVED = { success: true, message: "Saved." };
 
     /** Save a new token that the server asks for at once. */
-    async function saveNewToken(answer = makeOk({ success: true, message: "Saved." })) {
+    async function saveNewToken(answer = makeOk(SAVED)) {
       serverToken = "new-token";
       apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockReturnValueOnce(answer);
       render(React.createElement(SignalK));
@@ -1242,97 +1157,160 @@ describe("PluginConfigurationPanel", () => {
       });
     }
 
-    const WARNING = /^Go to another page of Signal K and come back before you use a switch/;
+    /** After a change of the token, the settings stay, because the page may send the old one still. */
+    function expectSettingsOnScreen(note) {
+      expect(screen.getByText("shore-server")).toBeVisible();
+      expect(screen.getByText("Saved.")).toBeVisible();
+      expect(screen.getByText(note)).toBeVisible();
+      expect(
+        screen.getByText(/^Go to another page of Signal K and come back before you use a switch/)
+      ).toBeVisible();
+      expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
+      expect(openings).toBe(1);
+    }
+
+    /** The text tells what the user sees then: the settings, or the form for the token. */
+    async function comesBack(text) {
+      const requests = apiFetch.mock.calls.length;
+      await choose(OTHER_PLUGIN, "Other plugin");
+      await choose(SETTINGS, text);
+      expect(openings).toBe(2);
+      expect(screen.getByText("Saved.")).toBeVisible();
+      // The page does not send by itself what the server refuses now, because that blocks an address
+      // that sends too many of these.
+      expect(apiFetch).toHaveBeenCalledTimes(requests + (text === "shore-server" ? 1 : 0));
+    }
+
+    const FORM = "Save token and retry";
+
+    test("saving a new token stores it in the browser and says so", async () => {
+      await saveNewToken();
+      expectSettingsOnScreen(/new management token was stored in this browser/);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
+      await comesBack("shore-server");
+      fireEvent.click(screen.getByText("Forget stored token"));
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+    });
+
+    test("the next save is an ordinary one again", async () => {
+      await saveNewToken();
+      apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved again." }));
+      fireEvent.click(screen.getByText("Save Configuration"));
+      await opensAgain();
+      expect(screen.getByText("Saved again.")).toBeVisible();
+    });
+
+    test.each([
+      [
+        "under an environment override",
+        { managementTokenFromEnvironment: true },
+        /environment variable takes priority/
+      ],
+      ["without a restart", { restarting: false, switchedOff: false }, /when the plugin restarts/]
+    ])("a token saved %s keeps the browser's working token", async (_name, response, note) => {
+      window.localStorage.setItem(TOKEN_KEY, "working-token");
+      await saveNewToken(makeOk({ ...SAVED, ...response }));
+      serverToken = "working-token";
+      expectSettingsOnScreen(note);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("working-token");
+      await comesBack("shore-server");
+    });
+
+    test("a token saved while the plugin is switched off is asked for, and not stored", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "old-token");
+      let answer;
+      await saveNewToken(new Promise((resolve) => (answer = resolve)));
+      // What is entered now would be lost, because the settings are opened again.
+      expect(screen.getByLabelText("Management API Token")).toBeDisabled();
+      await act(async () => answer(makeOk({ ...SAVED, restarting: false, switchedOff: true })));
+      expectSettingsOnScreen("The server asks for the new management token from now on.");
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("old-token");
+
+      await comesBack(FORM);
+      fireEvent.change(screen.getByLabelText("Management API token"), {
+        target: { value: "new-token" }
+      });
+      fireEvent.click(screen.getByText(FORM));
+      expect(await screen.findByText("shore-server")).toBeVisible();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
+    });
+
+    test("a user who has left before a new token counts is asked for it, too", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "old-token");
+      let answer;
+      await saveNewToken(new Promise((resolve) => (answer = resolve)));
+      await choose(OTHER_PLUGIN, "Other plugin");
+      await choose(SETTINGS, "Loading configuration...");
+      answer(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
+      expect(await screen.findByText(FORM)).toBeVisible();
+      expect(openings).toBe(2);
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+      // The user can still try it.
+      serverToken = "old-token";
+      fireEvent.click(screen.getByText("Try again"));
+      expect(await screen.findByText("shore-server")).toBeVisible();
+    });
 
     test.each([
       ["gets the old one from elsewhere", { token: "old-token" }, false, /change it there, too/],
       ["cannot store it", undefined, true, /refused to store the new management token/]
-    ])("a page keeps its settings on screen when it %s", async (_name, auth, isBlocked, note) => {
+    ])("asks for a new token when the page %s", async (_name, auth, isBlocked, note) => {
       window.__EDGE_LINK_AUTH__ = auth;
       if (isBlocked) {
         blockStorage();
       }
       // The first try is refused. The user puts the token of the page right, and saves again.
       await saveNewToken(makeErr(401, "Unauthorized"));
-      expect(await screen.findByText("Save token and retry")).toBeVisible();
-      apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+      expect(await screen.findByText(FORM)).toBeVisible();
+      apiFetch.mockResolvedValueOnce(makeOk(SAVED));
       await act(async () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
-      // It could not read them again.
-      expect(screen.getByText("shore-server")).toBeVisible();
-      expect(screen.getByText("Saved.")).toBeVisible();
-      expect(screen.getByText(note)).toBeVisible();
-      expect(screen.getByText(WARNING)).toBeVisible();
-      expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
-      expect(screen.queryAllByText("Forget stored token")).toHaveLength(isBlocked ? 0 : 1);
-      expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
-      expect(openings).toBe(1);
-      expect(apiFetch).toHaveBeenCalledTimes(3);
+      expectSettingsOnScreen(note);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe(isBlocked ? null : "new-token");
-      expect(window.__EDGE_LINK_AUTH__).toEqual(auth);
-
-      // When it is opened the next time, it says why it asks for the token.
-      await choose(OTHER_PLUGIN, "Other plugin");
-      await choose(SETTINGS, "Save token and retry");
-      expect(openings).toBe(2);
+      expect(screen.queryAllByText("Forget stored token")).toHaveLength(isBlocked ? 0 : 1);
+      await comesBack(FORM);
       expect(screen.getByText(note)).toBeVisible();
+      // With the new one, it opens the settings at once.
       window.__EDGE_LINK_AUTH__ = { token: "new-token" };
-      fireEvent.click(screen.getByText("Try again"));
-      expect(await screen.findByText("shore-server")).toBeVisible();
+      await comesBack("shore-server");
     });
 
-    test("a page that gets the new token from elsewhere does not have to store it", async () => {
+    test("a page that has sent the new token already is not asked for it", async () => {
+      // The server had no token before, so it took every request.
       window.__EDGE_LINK_AUTH__ = { token: "new-token" };
-      blockStorage();
-      await saveNewToken();
-      await opensAgain();
-      expect(screen.getByText("Saved.")).toBeVisible();
-      expect(document.querySelector(".skel-token-note")).not.toBeInTheDocument();
+      await saveNewToken(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
+      await comesBack("shore-server");
     });
 
-    const STORED = /was stored in this browser/;
+    // The first token is that of the page, the second one is what another tab has stored before.
+    const STORED = /^The new management token was stored in this browser/;
     const NOT_STORED = /^Another tab of this browser has stored another management token/;
     test.each([
-      ["stores a newer token", ["newest-token"], NOT_STORED, true],
-      ["stores one that is not reported yet", ["newest-token"], NOT_STORED, false],
-      [
-        "stores the new token and then the old one again",
-        ["new-token", "old-token"],
-        NOT_STORED,
-        true
-      ],
-      ["stores the new token, too", ["new-token"], STORED, true],
-      ["forgets the token", [null], STORED, true]
-    ])("a late answer respects that another tab %s", async (_name, changes, note, isReported) => {
-      window.localStorage.setItem(TOKEN_KEY, "old-token");
-      let answer;
-      await saveNewToken(new Promise((resolve) => (answer = resolve)));
-      for (const token of changes) {
-        changeInAnotherTab(token, isReported);
+      ["a newer token", "old-token", "old-token", "newest-token", "newest-token", NOT_STORED],
+      ["the new token, too", "old-token", "old-token", "new-token", "new-token", STORED],
+      ["the token of this page", "page-token", "", "page-token", "new-token", STORED],
+      ["the token from before", "page-token", "old-token", "old-token", "new-token", STORED],
+      ["no token any more", "old-token", "old-token", "", "new-token", STORED]
+    ])(
+      "a late answer respects that another tab has stored %s",
+      async (_name, page, before, meanwhile, kept, note) => {
+        window.localStorage.setItem(TOKEN_KEY, before);
+        if (page !== before) {
+          window.__EDGE_LINK_AUTH__ = { token: page };
+        }
+        let answer;
+        await saveNewToken(new Promise((resolve) => (answer = resolve)));
+        window.localStorage.setItem(TOKEN_KEY, meanwhile);
+        await act(async () => answer(makeOk(SAVED)));
+        expectSettingsOnScreen(note);
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe(kept);
       }
-      // The server asks for the token that was saved last.
-      serverToken = changes.at(-1) ?? "new-token";
-      answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
-      await opensAgain();
-      expect(screen.getByText(note)).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(serverToken);
-    });
-
-    test("a page with an old token from elsewhere sends it no more after a late answer", async () => {
-      window.__EDGE_LINK_AUTH__ = { token: "old-token" };
-      let answer;
-      await saveNewToken(new Promise((resolve) => (answer = resolve)));
-      changeInAnotherTab("newest-token", true);
-      await act(async () => answer(makeOk({ success: true, message: "Saved." })));
-      expect(screen.getByText(NOT_STORED)).toHaveTextContent(/change it there, too\.$/);
-      expect(screen.getByText(WARNING)).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("newest-token");
-      expect(apiFetch).toHaveBeenCalledTimes(2);
-    });
+    );
 
     test.each([
-      ["success", makeOk({ success: true, message: "Saved." }), "Saved.", "new-token"],
+      ["success", makeOk(SAVED), "Saved.", "new-token"],
       ["failure", makeErr(500, "Disk full"), "The last save ended with an error: Disk full", null]
     ])(
       "a user who has left during a save stays there, and is told of its %s on return",

@@ -3,6 +3,8 @@ export interface Notice {
   type: "success" | "error";
   message: string;
   tokenNote: string | null;
+  /** The token of this page, if the save has made it invalid. */
+  replacedToken: string | null;
 }
 
 /** The browser itself waits minutes for a server that is gone. */

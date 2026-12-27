@@ -16,8 +16,7 @@ import {
   forgetStoredToken,
   readRuntimeAuthConfig,
   readStoredToken,
-  storeToken,
-  watchStoredToken
+  storeToken
 } from "../utils/authToken";
 import {
   comeBack,
@@ -111,65 +110,50 @@ function defaultServerConnection(name?: string): ConnectionData {
   };
 }
 
+/** For a message above the form. The button to save is below it, often out of sight of that. */
+function scrollToIt(message: HTMLElement | null): void {
+  message?.scrollIntoView?.({ block: "nearest" });
+}
+
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
 
-const HAS_PRIORITY =
-  "But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too.";
-
-interface Adoption {
-  /** What to tell the user. */
-  note: string | null;
-  /** False when this page still sends a token that the server refuses now. */
-  hasAccess: boolean;
-}
-
 /**
  * After a save that changed managementApiToken, store it in this browser so
- * later requests authenticate. Not when the server reports
+ * the restarted plugin's requests authenticate. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out.
+ * Returns what to tell the user.
  */
 function adoptSavedToken(
   token: string,
-  { envOverrides, inUse, isChanged }: { envOverrides: boolean; inUse: boolean; isChanged: boolean }
-): Adoption {
+  {
+    envOverrides,
+    restarting,
+    switchedOff,
+    before
+  }: { envOverrides: boolean; restarting: boolean; switchedOff: boolean; before: string[] }
+): string {
   if (envOverrides) {
-    return {
-      note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.",
-      hasAccess: true
-    };
+    return "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.";
   }
-  if (!inUse) {
-    // The running plugin keeps enforcing its current token, so storing the new
-    // one now would lock this browser out.
-    return {
-      note: "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.",
-      hasAccess: true
-    };
+  if (switchedOff) {
+    return "The server asks for the new management token from now on.";
   }
-  const stored = readStoredToken();
-  if (stored && stored !== token && isChanged) {
-    const hasAccess = getAuthToken() === stored;
-    const note =
-      "Another tab of this browser has stored another management token during the save, so this one was not stored.";
-    return { note: hasAccess ? note : `${note} ${HAS_PRIORITY}`, hasAccess };
+  if (!restarting) {
+    // Saved without a restart: the running plugin keeps enforcing its current
+    // token, so storing the new one now would lock this browser out.
+    return "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.";
   }
-  const isStored = storeToken(token);
-  if (getAuthToken() === token) {
-    return {
-      note: isStored
-        ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate.`
-        : null,
-      hasAccess: true
-    };
+  if (!["", token, ...before].includes(readStoredToken())) {
+    return "Another tab of this browser has stored another management token during the save, so this one was not stored.";
   }
-  return {
-    note: isStored
-      ? `The new management token was stored in this browser. ${HAS_PRIORITY}`
-      : "This browser refused to store the new management token (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.",
-    hasAccess: false
-  };
+  if (!storeToken(token)) {
+    return "This browser refused to store the new management token (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.";
+  }
+  return getAuthToken() === token
+    ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`
+    : "The new management token was stored in this browser. But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too.";
 }
 
 /**
@@ -563,6 +547,8 @@ const css = `
   border-radius: 4px;
   margin-bottom: 14px;
   font-size: 0.9rem;
+  /* Signal K has a header that stays at the top. */
+  scroll-margin-top: 80px;
 }
 .skel-alert-success { background: #d1e7dd; color: #0a3622; border: 1px solid #a3cfbb; }
 .skel-alert-error   { background: #f8d7da; color: #58151c; border: 1px solid #f1aeb5; }
@@ -908,12 +894,17 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         comeBack();
         setMustReopen(true);
       }
-      showNotice();
+      const notice = showNotice();
       try {
         if (hasEnded === false) {
           throw new Error(
             "The last save has not ended yet. Try again in a moment. Until then, do not use a switch at the top of this page."
           );
+        }
+        if (reloadKey === 0 && notice?.replacedToken === getAuthToken()) {
+          // The server would refuse it, and it blocks an address that sends too many of these.
+          setAuthRequired(true);
+          throw new Error("Enter the new management token.");
         }
         const res = await apiFetch(`${API_BASE}/plugin-config`);
         if (res.status === 401) {
@@ -986,6 +977,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     setSaveStatus(notice);
     setTokenNote(notice && notice.tokenNote);
     setHasStoredToken(readStoredToken() !== "");
+    return notice;
   }
 
   function loadAgain() {
@@ -1072,7 +1064,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     }
 
     savingRef.current = true;
-    const hasTokenChanged = watchStoredToken();
+    const sentToken = getAuthToken();
+    const storedToken = readStoredToken();
     forgetNotice();
     setSaveStatus({
       type: "saving",
@@ -1110,30 +1103,38 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       const newToken = managementApiToken.trim();
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
-      const { note, hasAccess } = isNewToken
-        ? adoptSavedToken(newToken, {
-            envOverrides: body.managementTokenFromEnvironment === true,
-            // A plugin that is switched off checks the stored token at once.
-            inUse: body.restarting !== false || body.switchedOff === true,
-            isChanged: hasTokenChanged()
-          })
-        : { note: null, hasAccess: true };
       const message = body.message || "Configuration saved. Plugin restarting...";
-      tellLater({ type: "success", message, tokenNote: note });
-      // Neither way does anything when the user has left this panel. The next one loads again.
-      if (hasAccess) {
+      if (!isNewToken) {
+        tellLater({ type: "success", message, tokenNote: null, replacedToken: null });
+        // Does nothing when the user has left this panel. The next one sees to it then.
         loadAgain();
-      } else {
-        showNotice();
-        setMustReopen(true);
-        setIsDirty(false);
-        setAuthRequired(false);
+        return;
       }
+      // The settings stay on screen, because this page may send the old token still.
+      const envOverrides = body.managementTokenFromEnvironment === true;
+      // Only an explicit `restarting: false` (save-only) keeps the old token.
+      const restarting = body.restarting !== false;
+      const switchedOff = body.switchedOff === true;
+      const before = [sentToken, storedToken];
+      const tokenNote = adoptSavedToken(newToken, {
+        envOverrides,
+        restarting,
+        switchedOff,
+        before
+      });
+      const isReplaced = !envOverrides && (restarting || switchedOff) && sentToken !== newToken;
+      const replacedToken = isReplaced ? sentToken : null;
+      tellLater({ type: "success", message, tokenNote, replacedToken });
+      loadedTokenRef.current = managementApiToken;
+      showNotice();
+      setMustReopen(true);
+      setIsDirty(false);
+      setAuthRequired(false);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setSaveStatus({ type: "error", message });
       const later = `The last save ended with an error: ${message}`;
-      tellLater({ type: "error", message: later, tokenNote: null });
+      tellLater({ type: "error", message: later, tokenNote: null, replacedToken: null });
     } finally {
       savingRef.current = false;
     }
@@ -1141,7 +1142,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
   // ── Render ────────────────────────────────────────────────────────────────────
   const saveAlert = saveStatus && (
-    <div className={`skel-alert skel-alert-${saveStatus.type}`}>{saveStatus.message}</div>
+    <div ref={scrollToIt} className={`skel-alert skel-alert-${saveStatus.type}`}>
+      {saveStatus.message}
+    </div>
   );
 
   if (loading) {
@@ -1202,14 +1205,14 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         </div>
       )}
 
+      {saveAlert}
+
       {mustReopen && (
         <div className="skel-alert skel-alert-error">
           Go to another page of Signal K and come back before you use a switch at the top of this
           page. The switches may still have the settings from before the save.
         </div>
       )}
-
-      {saveAlert}
 
       {/* Plugin-level security settings */}
       <div className="skel-plugin-settings">
@@ -1230,8 +1233,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           <div className="skel-field-desc">
             Shared secret to protect the management API endpoints. Strongly recommended for
             production. Can also be set via the <code>SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN</code>{" "}
-            environment variable (env var takes priority). Leave empty to allow open access. This
-            browser stores a new token when the server uses it, so the panel keeps working.
+            environment variable (env var takes priority). Leave empty to allow open access. Saving
+            a new token also stores it in this browser so the panel keeps working after the plugin
+            restarts.
           </div>
           {tokenHint}
           {hasStoredToken && (
