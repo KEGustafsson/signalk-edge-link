@@ -17,9 +17,8 @@ jest.mock("../src/webapp/utils/apiFetch", () => ({
   apiFetch: jest.fn(),
   MANAGEMENT_TOKEN_ERROR_MESSAGE: "Management token required/invalid.",
   // As in the real one: the page's own token has priority over the stored one.
-  getAuthToken: () =>
-    global.__EDGE_LINK_AUTH__?.token ??
-    global.localStorage.getItem("signalkEdgeLinkManagementToken")
+  getAuthToken: (config = global.__EDGE_LINK_AUTH__) =>
+    config?.token || global.localStorage.getItem("signalkEdgeLinkManagementToken")
 }));
 
 // jsdom cannot load a page again.
@@ -586,23 +585,28 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument();
   });
 
-  test("what a save has led to is told at once, also when the page cannot load its settings", async () => {
-    readNotice.mockReturnValueOnce({ type: "error", message: "Failed.", tokenNote: "Set it." });
-    let answer;
-    apiFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  test("what a save has led to is told until the page could load its settings", async () => {
+    const notice = { type: "error", message: "Failed.", tokenNote: "Set it." };
+    readNotice.mockReturnValueOnce(notice).mockReturnValueOnce(notice);
+    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
     render(React.createElement(PluginConfigurationPanel));
-    expect(forgetNotice).not.toHaveBeenCalled();
-
-    await act(async () => answer(makeErr(503, "Starting")));
-    for (const text of [/Starting/, "Failed.", "Set it."]) {
+    await waitFor(() => screen.getByText(/Starting/));
+    for (const text of ["Failed.", "Set it."]) {
       expect(screen.getByText(text)).toBeVisible();
     }
-    expect(forgetNotice).toHaveBeenCalled();
+
+    // The user loads the page again, and that fails, too.
+    expect(forgetNotice).not.toHaveBeenCalled();
+    cleanup();
+    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("Failed."));
 
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
     fireEvent.click(screen.getByText("Try again"));
     await waitFor(() => screen.getByText("shore-server"));
     expect(screen.getByText("Failed.")).toHaveClass("skel-alert-error");
+    expect(forgetNotice).toHaveBeenCalled();
   });
 
   test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
@@ -1118,7 +1122,7 @@ describe("PluginConfigurationPanel", () => {
 
     test("a page that gets the old token from elsewhere stays, because it could not load again", async () => {
       const field = await saveNewToken("old-token");
-      await staysWith(/gets another one from window\.__EDGE_LINK_AUTH__/);
+      await staysWith(/has priority, so change it there/);
       // Other pages can use it, such as the dashboard in another tab.
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
       fireEvent.click(screen.getByText("Forget stored token"));
@@ -1141,12 +1145,12 @@ describe("PluginConfigurationPanel", () => {
       ["an error", makeErr(401, "Unauthorized"), /^Management token required/]
     ])("a page that stays also stays after %s", async (_name, response, message) => {
       await saveNewToken("old-token");
-      await staysWith(/gets another one/);
+      await staysWith(/has priority, so change it there/);
       apiFetch.mockResolvedValueOnce(response);
       fireEvent.click(screen.getByText("Save Configuration"));
       expect(await screen.findByText(message)).toBeVisible();
       expect(screen.getByText(WARNING)).toBeVisible();
-      expect(tellLater.mock.lastCall[0].tokenNote).toMatch(/gets another one/);
+      expect(tellLater.mock.lastCall[0].tokenNote).toMatch(/has priority, so change it there/);
       expect(reloadPage).not.toHaveBeenCalled();
     });
 
@@ -1159,7 +1163,7 @@ describe("PluginConfigurationPanel", () => {
         SAVED,
         "success",
         "Saved.",
-        /gets another one/,
+        /has priority, so change it there/,
         "new-token"
       ],
       [
@@ -1223,6 +1227,45 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Try again"));
       await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
     });
+
+    test("a late answer does not replace a newer token that another tab has stored", async () => {
+      let answer;
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+      const field = screen.getByLabelText("Management API Token");
+      fireEvent.change(field, { target: { value: "new-token" } });
+      fireEvent.click(screen.getByText("Save Changes"));
+      window.localStorage.setItem(TOKEN_KEY, "newest-token");
+      answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
+      await loadsAgain();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("newest-token");
+      expect(tellLater.mock.lastCall[0].tokenNote).toBeNull();
+    });
+
+    test.each([
+      ["no token", undefined],
+      ["an old token", { token: "old-token" }]
+    ])(
+      "a page that was loaded with %s, and has got the right one since then, stays",
+      async (_name, onLoad) => {
+        window.__EDGE_LINK_AUTH__ = onLoad;
+        // The browser has the right one, too, but the page gets the old one first when it loads again.
+        window.localStorage.setItem(TOKEN_KEY, onLoad ? "by-hand" : "");
+        apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
+        render(React.createElement(PluginConfigurationPanel));
+        await waitFor(() => screen.getByText("Save token and retry"));
+        window.__EDGE_LINK_AUTH__ = { token: "by-hand" };
+        apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
+        fireEvent.click(screen.getByText("Try again"));
+        await waitFor(() => screen.getByText("shore-server"));
+        apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+        fireEvent.click(screen.getByText("Save Configuration"));
+        await staysWith(/Set it there again after the next load/);
+      }
+    );
 
     test("a page that gets the new token from elsewhere loads again", async () => {
       // It does not matter then that the browser cannot store it, and nothing says that it did.

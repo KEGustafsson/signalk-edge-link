@@ -50,8 +50,7 @@ function attachAuthHeaders(headers: Headers, token: string, headerMode: string):
   return headers;
 }
 
-export function getAuthToken(): string {
-  const config = readRuntimeAuthConfig();
+export function getAuthToken(config = readRuntimeAuthConfig()): string {
   return resolveToken(config);
 }
 
