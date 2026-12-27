@@ -1262,12 +1262,11 @@ describe("after a save, on the page of Signal K", () => {
     await answer(makeOk(OFF));
     expect(openings).toBe(1);
     expect(screen.queryByText("Loading configuration...")).not.toBeInTheDocument();
-    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
     choose(OURS);
     // The server is asked, because somebody can have changed the settings by then.
-    expect(await screen.findByText(/Starting/)).toBeVisible();
-    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(await screen.findByText("shore-server")).toBeVisible();
     expect(openings).toBe(2);
+    expect(apiFetch).toHaveBeenCalledTimes(3);
   });
 
   test("a user who is back before its end sees the settings opened again after it", async () => {

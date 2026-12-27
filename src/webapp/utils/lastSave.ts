@@ -1,9 +1,9 @@
-/** What a save has led to, for the panel that shows the settings after it. */
+/** What a save has led to, for the panel that Signal K opens right after it. */
 export interface Saved {
   message: string;
   tokenNote: string | null;
   /** What the server has stored. */
-  configuration?: Record<string, any>;
+  configuration: Record<string, any>;
 }
 
 /** The start page of Signal K. */
@@ -27,13 +27,13 @@ function reopenSettings(): void {
 }
 
 export function afterSave(result: Saved): void {
-  saved = result;
   mustReopen = true;
+  // Without a panel, the next one does it.
   if (isPanelOpen) {
+    saved = result;
+    // Later, somebody can have changed it.
+    setTimeout(takeSaved, 5_000);
     reopenSettings();
-  } else {
-    // The next panel does it, and asks the server, because somebody can have changed it by then.
-    saved.configuration = undefined;
   }
 }
 

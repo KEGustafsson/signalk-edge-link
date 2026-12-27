@@ -1097,7 +1097,6 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     return (
       <div style={{ padding: "20px" }}>
         <style>{css}</style>
-        {saveStatus && <div className="skel-alert skel-alert-success">{saveStatus.message}</div>}
         <div className="skel-alert skel-alert-error">
           <strong>Error loading configuration:</strong> {loadError}
         </div>
