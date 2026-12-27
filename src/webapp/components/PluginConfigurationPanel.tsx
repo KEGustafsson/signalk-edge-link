@@ -21,10 +21,8 @@ import {
 import {
   forgetNotice,
   lastSaveHasEnded,
-  type Notice,
   readNotice,
   reloadPage,
-  reloadWith,
   tellLater,
   trackSave
 } from "../utils/reload";
@@ -149,7 +147,7 @@ function adoptSavedToken(
   if (getAuthToken() === token) {
     return {
       note: isStored
-        ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`
+        ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate.`
         : null,
       hasAccess: true
     };
@@ -1100,30 +1098,24 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             inUse: body.restarting !== false || body.switchedOff === true
           })
         : { note: null, hasAccess: true };
-      const result: Notice = {
-        type: "success",
-        message: body.message || "Configuration saved. Plugin restarting...",
-        tokenNote: note
-      };
-      if (!formRef.current) {
-        tellLater(result);
-      } else if (hasAccess) {
-        reloadWith(result);
-      } else {
+      const message = body.message || "Configuration saved. Plugin restarting...";
+      tellLater({ type: "success", message, tokenNote: note });
+      if (!hasAccess) {
         setMustReload(true);
-        setSaveStatus(result);
+        setSaveStatus({ type: "success", message });
         setIsDirty(false);
         setAuthRequired(false);
         setTokenNote(note);
         setHasStoredToken(readStoredToken() !== "");
+      } else if (formRef.current) {
+        // When the user has left this panel, the next one loads the page again.
+        reloadPage();
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setSaveStatus({ type: "error", message });
-      if (!formRef.current) {
-        const later = `The last save ended with an error: ${message}`;
-        tellLater({ type: "error", message: later, tokenNote: null });
-      }
+      const later = `The last save ended with an error: ${message}`;
+      tellLater({ type: "error", message: later, tokenNote: null });
     } finally {
       savingRef.current = false;
     }
@@ -1293,7 +1285,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         <button
           className="skel-btn skel-btn-primary"
           onClick={() => trackSave(handleSave())}
-          disabled={(saveStatus && saveStatus.type === "saving") || connections.length === 0}
+          disabled={connections.length === 0}
         >
           {isDirty ? "Save Changes" : "Save Configuration"}
         </button>

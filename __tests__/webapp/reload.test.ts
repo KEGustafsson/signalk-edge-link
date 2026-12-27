@@ -7,7 +7,6 @@ import {
   lastSaveHasEnded,
   readNotice,
   reloadPage,
-  reloadWith,
   tellLater,
   trackSave
 } from "../../src/webapp/utils/reload";
@@ -25,7 +24,8 @@ afterEach(() => {
 test("the page loads again, and has the notice until it is forgotten", () => {
   // jsdom cannot load a page, and reports each try.
   const reported = jest.spyOn(console, "error").mockImplementation(() => undefined);
-  reloadWith(notice);
+  tellLater(notice);
+  reloadPage();
   expect(reported.mock.calls.map(([error]) => String(error?.message))).toEqual([
     expect.stringMatching(/navigation/)
   ]);
@@ -42,7 +42,8 @@ test("a browser that refuses to keep the notice loads the page all the same", ()
   jest.spyOn(window.history, "replaceState").mockImplementation(() => {
     throw new DOMException("Too many calls", "SecurityError");
   });
-  reloadWith(notice);
+  tellLater(notice);
+  reloadPage();
   expect(reported).toHaveBeenCalledTimes(1);
   expect(readNotice()).toBeNull();
   // Nor does it matter when the notice cannot be taken away.
@@ -95,7 +96,7 @@ test("waits for the end of the last save, but not for ever", async () => {
   // Two clicks: the second save does nothing while the first is under way.
   trackSave(Promise.resolve());
   const hasEnded = lastSaveHasEnded();
-  await jest.advanceTimersByTimeAsync(14_999);
+  await jest.advanceTimersByTimeAsync(4_999);
   expect(await Promise.race([hasEnded, "waits"])).toBe("waits");
   await jest.advanceTimersByTimeAsync(1);
   expect(await hasEnded).toBe(false);

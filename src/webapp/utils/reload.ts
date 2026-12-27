@@ -16,7 +16,7 @@ function replaceState(state: object): void {
 }
 
 /** The browser itself waits minutes for a server that is gone. */
-const WAIT_FOR_SAVE_MS = 15_000;
+const WAIT_FOR_SAVE_MS = 5_000;
 
 // A save goes on when the user leaves its panel, and the next panel has to know of it.
 let lastSave: Promise<unknown> | null = null;
@@ -26,14 +26,14 @@ export function trackSave(save: Promise<void>): void {
   lastSave = Promise.all([lastSave, save]);
 }
 
-/** Waits for a save that is under way, but not for ever. Null when this page has saved nothing. */
+/** Waits for a save that is under way, but not for ever. Null when no save was tried. */
 export function lastSaveHasEnded(): Promise<boolean | null> {
   if (!lastSave) return Promise.resolve(null);
   const limit = new Promise<boolean>((resolve) => setTimeout(resolve, WAIT_FOR_SAVE_MS, false));
   return Promise.race([lastSave.then(() => true), limit]);
 }
 
-/** For a save whose panel is closed: the next panel loads the page again, and tells it then. */
+/** For the next load of the page: at once, or when the user opens the settings again. */
 export function tellLater(notice: Notice): void {
   untold = notice;
 }
@@ -45,11 +45,6 @@ export function tellLater(notice: Notice): void {
 export function reloadPage(): void {
   if (untold) replaceState({ ...window.history.state, [KEY]: untold });
   window.location.reload();
-}
-
-export function reloadWith(notice: Notice): void {
-  tellLater(notice);
-  reloadPage();
 }
 
 /**

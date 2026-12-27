@@ -27,7 +27,6 @@ jest.mock("../src/webapp/utils/reload", () => ({
   trackSave: jest.fn(),
   lastSaveHasEnded: jest.fn(async () => null),
   reloadPage: jest.fn(),
-  reloadWith: jest.fn(),
   tellLater: jest.fn(),
   readNotice: jest.fn(() => null),
   forgetNotice: jest.fn()
@@ -76,7 +75,6 @@ import {
   lastSaveHasEnded,
   readNotice,
   reloadPage,
-  reloadWith,
   tellLater,
   trackSave
 } from "../src/webapp/utils/reload";
@@ -166,8 +164,8 @@ const TWO_CONNECTIONS = {
 describe("PluginConfigurationPanel", () => {
   /** The page after a save: it loads again, and tells then what the save has led to. */
   async function loadsAgain() {
-    await waitFor(() => expect(reloadWith).toHaveBeenCalledTimes(1));
-    readNotice.mockReturnValueOnce(reloadWith.mock.calls[0][0]);
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+    readNotice.mockReturnValueOnce(tellLater.mock.lastCall[0]);
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
     cleanup();
     render(React.createElement(PluginConfigurationPanel));
@@ -455,7 +453,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
     const [, postCall] = apiFetch.mock.calls;
     expect(postCall[1].method).toBe("POST");
     const body = JSON.parse(postCall[1].body);
@@ -494,7 +492,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
     const body = JSON.parse(apiFetch.mock.calls[1][1].body);
     const saved = body.connections[0];
     expect(saved).not.toHaveProperty("_id");
@@ -530,7 +528,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
     const body = JSON.parse(apiFetch.mock.calls[1][1].body);
     expect(body.managementApiToken).toBe("secret-token");
     expect(body.requireManagementApiToken).toBe(true);
@@ -564,7 +562,7 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save Configuration"));
       });
 
-      await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+      await waitFor(() => expect(reloadPage).toHaveBeenCalled());
       const body = JSON.parse(apiFetch.mock.calls[1][1].body);
       expect(body.requireManagementApiToken).toBe(expected);
     }
@@ -589,14 +587,14 @@ describe("PluginConfigurationPanel", () => {
   });
 
   test("what a save has led to is told at once, also when the page cannot load its settings", async () => {
-    readNotice.mockReturnValueOnce({ type: "success", message: "Saved.", tokenNote: "Set it." });
+    readNotice.mockReturnValueOnce({ type: "error", message: "Failed.", tokenNote: "Set it." });
     let answer;
     apiFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     render(React.createElement(PluginConfigurationPanel));
     expect(forgetNotice).not.toHaveBeenCalled();
 
     await act(async () => answer(makeErr(503, "Starting")));
-    for (const text of [/Starting/, "Saved.", "Set it."]) {
+    for (const text of [/Starting/, "Failed.", "Set it."]) {
       expect(screen.getByText(text)).toBeVisible();
     }
     expect(forgetNotice).toHaveBeenCalled();
@@ -604,7 +602,7 @@ describe("PluginConfigurationPanel", () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
     fireEvent.click(screen.getByText("Try again"));
     await waitFor(() => screen.getByText("shore-server"));
-    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(screen.getByText("Failed.")).toHaveClass("skel-alert-error");
   });
 
   test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
@@ -633,9 +631,8 @@ describe("PluginConfigurationPanel", () => {
     });
 
     await waitFor(() => expect(screen.getByText("Database write failed")).toBeInTheDocument());
-    // The entries stay, and nothing is left to be told.
-    expect(reloadWith).not.toHaveBeenCalled();
-    expect(tellLater).not.toHaveBeenCalled();
+    // The entries stay.
+    expect(reloadPage).not.toHaveBeenCalled();
   });
 
   test("shows 401 error message when save is unauthorised", async () => {
@@ -886,7 +883,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.udpPort).toBe(5000);
     expect(saved.useMsgpack).toBe(true);
@@ -931,7 +928,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved).not.toHaveProperty("useValueDedup");
@@ -1105,8 +1102,7 @@ describe("PluginConfigurationPanel", () => {
 
     async function staysWith(reason) {
       expect(await screen.findByText("Saved.")).toBeVisible();
-      expect(reloadWith).not.toHaveBeenCalled();
-      expect(tellLater).not.toHaveBeenCalled();
+      expect(reloadPage).not.toHaveBeenCalled();
       expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
       expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
       expect(screen.getByText(reason)).toBeVisible();
@@ -1143,7 +1139,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Configuration"));
       expect(await screen.findByText(message)).toBeVisible();
       expect(screen.getByText(WARNING)).toBeVisible();
-      expect(reloadWith).not.toHaveBeenCalled();
+      expect(reloadPage).not.toHaveBeenCalled();
     });
 
     const SAVED = makeOk({ success: true, message: "Saved." });
@@ -1190,7 +1186,7 @@ describe("PluginConfigurationPanel", () => {
         expect(tellLater.mock.calls).toEqual([[{ type, message, tokenNote }]]);
         expect(window.localStorage.getItem(TOKEN_KEY)).toBe(token);
         // The user can have entries on another page.
-        expect(reloadWith).not.toHaveBeenCalled();
+        expect(reloadPage).not.toHaveBeenCalled();
       }
     );
 
@@ -1269,7 +1265,7 @@ describe("PluginConfigurationPanel", () => {
       await act(async () => {
         fireEvent.click(screen.getByText("Save token and retry"));
       });
-      await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+      await waitFor(() => expect(reloadPage).toHaveBeenCalled());
       expect(apiFetch).toHaveBeenCalledTimes(3);
       expect(trackSave).toHaveBeenCalledTimes(2);
       await loadsAgain();
@@ -1381,7 +1377,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
+    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved.fleetSharing?.enabled).not.toBe(true);
