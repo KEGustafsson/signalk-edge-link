@@ -137,8 +137,8 @@ function adoptSavedToken(
     return "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.";
   }
   const stored = readStoredToken();
-  if (stored && stored !== storedBefore) {
-    return "Another tab of this browser has stored a management token since then, so this one was not stored.";
+  if (stored && stored !== storedBefore && stored !== token) {
+    return "Another tab of this browser has stored another management token during the save, so this one was not stored.";
   }
   const isStored = storeToken(token);
   if (getAuthToken() === token) {
@@ -150,7 +150,7 @@ function adoptSavedToken(
   window.__EDGE_LINK_AUTH__ = { ...window.__EDGE_LINK_AUTH__, token };
   return isStored
     ? "The new management token was stored in this browser. But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too, before you load this page again."
-    : "This browser refused to store the new management token (storage disabled or private mode). This page asks for it when you have loaded it again.";
+    : "This browser refused to store the new management token (storage disabled or private mode). This page has it until you load it again. Let the browser store data before that, or set window.__EDGE_LINK_AUTH__.token after it.";
 }
 
 /**
@@ -886,6 +886,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         // The switches of Signal K above this panel can write the settings from before the save.
         await reopenSettings();
         if (!isOpen) return;
+        comeBack();
         setMustReload(true);
       }
       const notice = readNotice();
@@ -1049,7 +1050,12 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
     savingRef.current = true;
     const storedBefore = readStoredToken();
-    setSaveStatus({ type: "saving", message: "Saving configuration..." });
+    forgetNotice();
+    setSaveStatus({
+      type: "saving",
+      message:
+        "Saving configuration... Until this has ended, do not use a switch at the top of this page."
+    });
     try {
       const payload = connections.map(({ _id, ...rest }) => ({
         ...rest,

@@ -702,10 +702,14 @@ describe("PluginConfigurationPanel", () => {
     let answer;
     apiFetch
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeErr(500, "Disk full"))
       .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     render(React.createElement(SignalK));
     await screen.findByText("shore-server");
     fireEvent.click(screen.getByText("Save Configuration"));
+    await screen.findByText("Disk full");
+    fireEvent.click(screen.getByText("Save Configuration"));
+    expect(screen.getByText(/^Saving configuration\.\.\. .* do not use a switch/)).toBeVisible();
     await choose(OTHER_PLUGIN, "Other plugin");
     jest.useFakeTimers();
     await act(async () => {
@@ -716,6 +720,8 @@ describe("PluginConfigurationPanel", () => {
     expect(
       screen.getByText(/^The last save has not ended yet\..* do not use a switch/)
     ).toBeVisible();
+    // The result of the save before that one says nothing about it.
+    expect(screen.queryByText(/Disk full/)).not.toBeInTheDocument();
     expect(openings).toBe(1);
     answer(makeOk({ success: true, message: "Saved." }));
     fireEvent.click(screen.getByText("Try again"));
@@ -741,6 +747,8 @@ describe("PluginConfigurationPanel", () => {
     expect(
       screen.getByText(/^Load this page again before you use a switch at its top\./)
     ).toBeVisible();
+    // That loads the settings, and not the page that Signal K should have opened.
+    expect(window.location.hash).toBe(SETTINGS);
   });
 
   test("shows error message when save fails", async () => {
@@ -1250,9 +1258,13 @@ describe("PluginConfigurationPanel", () => {
 
     test.each([
       ["has stored a newer one", "newest-token", "newest-token", /^Another tab of this browser/],
-      ["has forgotten the old one", "", "new-token", /was stored in this browser/]
+      ["has stored the same one", "new-token", "new-token", /has priority, so change it there/],
+      ["has forgotten the old one", "", "new-token", /has priority, so change it there/]
     ])("a late answer respects that another tab %s", async (_name, stored, kept, note) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
+      if (kept === "new-token") {
+        window.__EDGE_LINK_AUTH__ = { token: "old-token" };
+      }
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
       window.localStorage.setItem(TOKEN_KEY, stored);
