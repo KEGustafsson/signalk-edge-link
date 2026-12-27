@@ -148,11 +148,12 @@ describe("config route error contract", () => {
     expect(_restartPlugin).not.toHaveBeenCalled();
   });
 
-  test("POST /plugin-config says that it has saved when only the restart fails", async () => {
+  test("POST /plugin-config logs why a restart fails, and says that it is still to be done", async () => {
     const savePluginOptions = jest.fn((config, cb) => cb(null));
     const { router, app } = registerRoutes({
       app: { savePluginOptions },
       pluginRef: {
+        _currentOptions: {},
         _restartPlugin: () => Promise.reject(new Error("ENOSPC: no space left on device"))
       }
     });
@@ -178,11 +179,12 @@ describe("config route error contract", () => {
       },
       res
     );
-    expect(res.statusCode).toBe(500);
+    expect(res.statusCode).toBe(200);
     expect(savePluginOptions).toHaveBeenCalledTimes(1);
-    expect(res.body).toEqual({
-      success: false,
-      error: "Configuration saved, but the plugin could not be restarted"
+    expect(res.body).toMatchObject({
+      success: true,
+      restarting: false,
+      message: "Configuration saved. Restart plugin to apply changes."
     });
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("ENOSPC"));
   });

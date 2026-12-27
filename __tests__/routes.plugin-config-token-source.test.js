@@ -32,10 +32,9 @@ function setup(pluginRefExtras) {
   };
   const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
   const router = makeRouter();
-  createRoutes(app, registry, { _currentOptions: null, ...pluginRefExtras }).registerWithRouter(
-    router
-  );
-  return { router, app };
+  const pluginRef = { _currentOptions: null, ...pluginRefExtras };
+  createRoutes(app, registry, pluginRef).registerWithRouter(router);
+  return { router, app, pluginRef };
 }
 
 function save(router, headers = {}) {
@@ -99,13 +98,30 @@ describe("POST /plugin-config says which management token counts:", () => {
     expect(res.body.managementTokenFromEnvironment).toBe(true);
   });
 
+  // The answers to requests without a token, with the old and with the new one.
+  const OLD_COUNTS = [401, 200, 401];
+  const NEW_COUNTS = [401, 401, 200];
+  const off = { _currentOptions: null };
+  const on = { _currentOptions: { managementApiToken: "old-token" } };
   test.each([
-    ["switched off", null, true, /turn on "Enabled"/, [401, 401, 200]],
-    ["running", { managementApiToken: "old-token" }, false, /Restart plugin/, [401, 200, 401]]
+    ["is switched off", off, null, [false, true], /turn on "Enabled"/, NEW_COUNTS],
+    // Signal K has stopped the plugin when its restart handler returns, and starts it later.
+    [
+      "restarts",
+      on,
+      (pluginRef) => Object.assign(pluginRef, off),
+      [true, false],
+      /Plugin restarting/,
+      NEW_COUNTS
+    ],
+    // Signal K could not store the configuration once more, and has only logged that.
+    ["goes on", on, () => undefined, [false, false], /Restart plugin to apply/, OLD_COUNTS],
+    ["has no restart handler", on, null, [false, false], /Restart plugin to apply/, OLD_COUNTS]
   ])(
-    "without a restart, a plugin that is %s says so, and which token counts",
-    async (_state, _currentOptions, switchedOff, message, statuses) => {
-      const { router, app } = setup({ _currentOptions });
+    "a plugin that %s after the save says so, and which token counts",
+    async (_name, state, restart, [restarting, switchedOff], message, statuses) => {
+      const { router, app, pluginRef } = setup(state);
+      pluginRef._restartPlugin = restart && (() => restart(pluginRef));
       let configuration = { connections: [connection], managementApiToken: "old-token" };
       app.readPluginOptions = () => ({ configuration });
       app.savePluginOptions = (saved, done) => {
@@ -113,9 +129,8 @@ describe("POST /plugin-config says which management token counts:", () => {
         done(null);
       };
       const { body } = await save(router, { authorization: "Bearer old-token" });
-      expect(body).toMatchObject({ success: true, restarting: false, switchedOff });
+      expect(body).toMatchObject({ success: true, restarting, switchedOff });
       expect(body.message).toMatch(message);
-      // The new token counts at once only while the plugin is switched off.
       const answers = ["", "Bearer old-token", "Bearer new-token"].map((authorization) =>
         invoke(
           router.routes.get("GET /plugin-config"),

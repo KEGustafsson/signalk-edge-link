@@ -924,10 +924,14 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     load();
   }, [reloadKey]);
 
-  function retryLoadWithToken() {
-    setHasStoredToken(true);
+  function loadAgain() {
     setLoading(true);
     setReloadKey((k) => k + 1);
+  }
+
+  function retryLoadWithToken() {
+    setHasStoredToken(true);
+    loadAgain();
   }
 
   // ── Duplicate server-port detection ─────────────────────────────────────────
@@ -1071,12 +1075,16 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         <div className="skel-alert skel-alert-error">
           <strong>Error loading configuration:</strong> {loadError}
         </div>
-        {authRequired && (
+        {authRequired ? (
           <TokenPrompt
             idPrefix="skel-load"
             message="Enter the management API token to load the configuration."
             onTokenSaved={retryLoadWithToken}
           />
+        ) : (
+          <button type="button" className="skel-btn skel-btn-secondary" onClick={loadAgain}>
+            Load again
+          </button>
         )}
       </div>
     );

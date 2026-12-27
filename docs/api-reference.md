@@ -180,9 +180,15 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-The config is saved first; after that, a running plugin restarts with it. When saving fails, the response is `500 Failed to save configuration`, nothing is stored, and the plugin goes on as before. When the restart handler reports an error, it is `500 Configuration saved, but the plugin could not be restarted`. Signal K's own restart handler reports errors only to its log, so `restarting: true` does not prove the restart; the [status of the connections](#connection-health) shows it.
+The config is saved first; after that, a running plugin restarts with it. When saving fails, the response is `500 Failed to save configuration`, nothing is stored, and the plugin goes on as before. Without a save handler: `503`.
 
-Without a restart handler, `restarting` is `false`, and `message` says what to do. Only then, the response also has `switchedOff`: with `true`, the plugin is switched off, and a new `managementApiToken` counts at once. Without a save handler: `503`.
+`message` says what happened and what to do:
+
+| `restarting` | `switchedOff` | Meaning                                                                                                                                                                                                      |
+| ------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `true`       | `false`       | The plugin restarts with the saved config. The [status of the connections](#connection-health) shows whether they start.                                                                                     |
+| `false`      | `true`        | The plugin is switched off and stays off.                                                                                                                                                                    |
+| `false`      | `false`       | The plugin runs on with its previous config: there is no restart handler, or it failed. The log of the server has the error. A new `managementApiToken` counts after a restart; in the other cases, at once. |
 
 ---
 

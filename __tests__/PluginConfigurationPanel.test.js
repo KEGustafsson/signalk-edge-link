@@ -579,11 +579,9 @@ describe("PluginConfigurationPanel", () => {
     render(React.createElement(PluginConfigurationPanel));
     await waitFor(() => screen.getByText(/Starting/));
     expect(forgetNotice).not.toHaveBeenCalled();
-    cleanup();
 
-    readNotice.mockReturnValueOnce(notice);
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    fireEvent.click(screen.getByText("Load again"));
     await waitFor(() => expect(screen.getByText("Turn it on.")).toBeVisible());
     expect(forgetNotice).toHaveBeenCalled();
   });

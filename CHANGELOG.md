@@ -40,8 +40,9 @@ time: boats, shore server and relays.
 - `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
   `If-Match`. The dashboard uses it, so a save cannot undo a change that was made
   after the page was opened.
-- When `POST /plugin-config` stores without a restart, the response has `switchedOff`, and
-  `message` says when the plugin has to be turned on.
+- The response of `POST /plugin-config` has `switchedOff`, and `message` says when the plugin
+  has to be turned on.
+- The settings page has a button to try again when it could not load the configuration.
 - **Copy report for support** collects a connection's state and counters.
 
 ### Changed
@@ -107,8 +108,8 @@ time: boats, shore server and relays.
   counted at once, but the browser kept the old one and was asked for the new one with its
   next request. It stores the new one now.
 - When Signal K could not write its files while the plugin was running, `POST /plugin-config`
-  still answered that the configuration was saved. It answers with an error now, the plugin
-  goes on as before, and the settings page keeps the entries.
+  still answered that the configuration was saved and the plugin restarts. It answers with an
+  error now, the plugin goes on as before, and the settings page keeps the entries.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

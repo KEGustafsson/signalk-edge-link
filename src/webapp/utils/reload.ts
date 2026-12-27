@@ -6,13 +6,12 @@ export interface Notice {
 
 const KEY = "signalkEdgeLinkNotice";
 
-/** Loads the page again. The browser keeps the notice, because the page forgets everything. */
+/**
+ * Loads the page again. The notice waits in the history entry of the page: that stays through a
+ * reload, also in a browser that blocks its storage.
+ */
 export function reloadWith(notice: Notice): void {
-  try {
-    sessionStorage.setItem(KEY, JSON.stringify(notice));
-  } catch {
-    // The browser blocks the storage: the page loads again without the notice.
-  }
+  window.history.replaceState({ ...window.history.state, [KEY]: notice }, "");
   window.location.reload();
 }
 
@@ -21,21 +20,11 @@ export function reloadWith(notice: Notice): void {
  * page and throw that away before it renders the one that is shown.
  */
 export function readNotice(): Notice | null {
-  try {
-    const { message, tokenNote } = JSON.parse(sessionStorage.getItem(KEY) ?? "{}");
-    // Every script of this server can write there, and React cannot show an object.
-    const isNotice =
-      typeof message === "string" && (tokenNote === null || typeof tokenNote === "string");
-    return isNotice ? { message, tokenNote } : null;
-  } catch {
-    return null;
-  }
+  return window.history.state?.[KEY] ?? null;
 }
 
 export function forgetNotice(): void {
-  try {
-    sessionStorage.removeItem(KEY);
-  } catch {
-    // Blocked, so there is none.
-  }
+  if (!readNotice()) return;
+  const { [KEY]: _shown, ...state } = window.history.state;
+  window.history.replaceState(state, "");
 }

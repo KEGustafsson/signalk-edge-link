@@ -884,8 +884,8 @@ describe("SignalK Data Connector Plugin", () => {
     });
 
     test("should call restartPlugin with sanitized config after save", async () => {
-      // Start the plugin to set state.restartPlugin
-      const mockRestartPlugin = jest.fn();
+      // Signal K stops the plugin at once, and starts it later.
+      const mockRestartPlugin = jest.fn(() => plugin.stop());
       await plugin.start(
         {
           secretKey: "12345678901234567890123456789012",

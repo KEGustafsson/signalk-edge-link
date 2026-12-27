@@ -4,46 +4,29 @@
 import { forgetNotice, readNotice, reloadWith } from "../../src/webapp/utils/reload";
 
 const notice = { message: "Configuration saved.", tokenNote: null };
-// jsdom cannot load a page, and reports each try.
-let reported: jest.SpyInstance;
-const loads = () =>
-  reported.mock.calls.filter(([error]) => /navigation/.test(String(error?.message))).length;
-
-beforeEach(() => {
-  reported = jest.spyOn(console, "error").mockImplementation(() => undefined);
-});
-afterEach(() => jest.restoreAllMocks());
 
 test("the page loads again, and has the notice until it is forgotten", () => {
+  // jsdom cannot load a page, and reports each try.
+  const reported = jest.spyOn(console, "error").mockImplementation(() => undefined);
+  // The router of Signal K keeps its own state there.
+  window.history.replaceState({ key: "abc", idx: 1 }, "");
+  expect(readNotice()).toBeNull();
   reloadWith(notice);
-  expect(loads()).toBe(1);
+  expect(reported.mock.calls.map(([error]) => String(error?.message))).toEqual([
+    expect.stringMatching(/navigation/)
+  ]);
+  reported.mockRestore();
   expect(readNotice()).toEqual(notice);
   // React can render twice before the page is on screen.
   expect(readNotice()).toEqual(notice);
   forgetNotice();
   expect(readNotice()).toBeNull();
+  expect(window.history.state).toEqual({ key: "abc", idx: 1 });
 });
 
-test.each([
-  "",
-  "null",
-  "{}",
-  '{"message":{},"tokenNote":null}',
-  '{"message":"Saved.","tokenNote":{}}'
-])("takes nothing else for a notice: %j", (stored) => {
-  sessionStorage.setItem("signalkEdgeLinkNotice", stored);
+test("without a notice, the history stays as it is", () => {
+  window.history.replaceState(null, "");
   expect(readNotice()).toBeNull();
   forgetNotice();
-});
-
-test("a browser that blocks the storage loads the page all the same", () => {
-  for (const method of ["setItem", "getItem", "removeItem"] as const) {
-    jest.spyOn(Storage.prototype, method).mockImplementation(() => {
-      throw new Error("blocked");
-    });
-  }
-  reloadWith(notice);
-  expect(loads()).toBe(1);
-  expect(readNotice()).toBeNull();
-  expect(forgetNotice).not.toThrow();
+  expect(window.history.state).toBeNull();
 });
