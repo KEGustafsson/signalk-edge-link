@@ -1143,12 +1143,16 @@ describe("PluginConfigurationPanel", () => {
     expect(currentRjsfFormData().serverType).toBe(badge.toLowerCase());
   });
 
-  test("loads a legacy flat config with serverType false as a client", async () => {
+  test.each([
+    ["flat", "flat"],
+    // The name that the plugin runs it with.
+    [undefined, "default"]
+  ])("loads a legacy flat client with the name %s as %s", async (stored, shown) => {
     apiFetch.mockResolvedValueOnce(
       makeOk({
         success: true,
         configuration: {
-          name: "flat",
+          name: stored,
           serverType: false,
           udpPort: 4446,
           udpAddress: "10.0.0.1",
@@ -1157,7 +1161,7 @@ describe("PluginConfigurationPanel", () => {
       })
     );
     render(React.createElement(PluginConfigurationPanel));
-    await waitFor(() => screen.getByText("flat"));
+    await waitFor(() => screen.getByText(shown));
     expect(currentRjsfFormData().udpAddress).toBe("10.0.0.1");
   });
 

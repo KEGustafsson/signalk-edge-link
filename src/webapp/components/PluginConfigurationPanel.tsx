@@ -886,8 +886,10 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           cfg.serverType !== null &&
           cfg.serverType !== ""
         ) {
-          // `serverType: false` is a legacy client, not "no connection".
-          list = [withSchemaDefaults(withId(normalizeLoadedConnection(cfg)))];
+          // `serverType: false` is a legacy client, not "no connection". Without a name, it runs
+          // as "default".
+          const connection = { ...cfg, name: cfg.name || "default" };
+          list = [withSchemaDefaults(withId(normalizeLoadedConnection(connection)))];
         } else {
           list = [defaultClientConnection()];
         }
