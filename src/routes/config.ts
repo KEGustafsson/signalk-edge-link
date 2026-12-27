@@ -16,6 +16,7 @@ import {
   fileTag,
   readRuntimeConfigFile,
   sendWriteProblem,
+  storeAndRestart,
   wrap,
   writeRuntimeConfigFile
 } from "./handler-utils";
@@ -419,16 +420,7 @@ function register(router: Router, ctx: RouteContext): void {
         }
 
         if (typeof pluginRef._restartPlugin === "function") {
-          const before = pluginRef._currentOptions;
-          // Await so a promise-returning restart handler (tests, future server
-          // versions) surfaces failures as a 500.
-          await pluginRef._restartPlugin(finalConfig);
-          // signalk-server's handler stores the configuration, then calls stop(),
-          // which drops the live options, and returns. When it cannot store it, it
-          // only logs that, and the plugin goes on with the same live options.
-          if (before && pluginRef._currentOptions === before) {
-            throw new Error("signalk-server could not store it; its own error is above");
-          }
+          await storeAndRestart(ctx, finalConfig);
           return res.json({
             success: true,
             message: "Configuration saved. Plugin restarting...",

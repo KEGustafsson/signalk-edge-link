@@ -33,6 +33,9 @@ test("a browser that refuses to keep the notice loads the page all the same", ()
   reloadWith(notice);
   expect(reported).toHaveBeenCalledTimes(1);
   expect(readNotice()).toBeNull();
+  // Nor does it matter when the notice cannot be taken away.
+  jest.spyOn(window.history, "state", "get").mockReturnValue({ signalkEdgeLinkNotice: notice });
+  expect(forgetNotice).not.toThrow();
 });
 
 test("without a notice, the history stays as it is", () => {

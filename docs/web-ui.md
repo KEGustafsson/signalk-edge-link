@@ -49,8 +49,8 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
-- A successful save restarts the plugin with the new configuration. A plugin that is switched off, as after the install, stays off: turn on **Enabled** at the top of the page. If a running plugin cannot be restarted, the message says so.
-- After a successful save, the page loads again, so that Signal K shows the switch **Enabled** and gives it the new settings. Other browser tabs with this page have to be loaded again, too, before the switch is used there. If the page could not read the configuration any more, for example with an old token in `window.__EDGE_LINK_AUTH__`, it stays and says so.
+- A successful save restarts the plugin with the new configuration. A plugin that is switched off, as after the install, stays off: turn on **Enabled** at the top of the page. If Signal K cannot store the configuration, the panel says so and keeps the entries.
+- After a successful save, the page loads again, so that Signal K shows the switch **Enabled** and gives it the new settings. Other browser tabs with this page have to be loaded again, too, before the switch is used there. After a change of the management token, the page stays if it gets another token from `window.__EDGE_LINK_AUTH__` or its address: change it there, then load the page again.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser

@@ -15,7 +15,11 @@ import { orderProperties } from "@rjsf/utils";
 
 jest.mock("../src/webapp/utils/apiFetch", () => ({
   apiFetch: jest.fn(),
-  MANAGEMENT_TOKEN_ERROR_MESSAGE: "Management token required/invalid."
+  MANAGEMENT_TOKEN_ERROR_MESSAGE: "Management token required/invalid.",
+  // As in the real one: the page's own token has priority over the stored one.
+  getAuthToken: () =>
+    global.__EDGE_LINK_AUTH__?.token ??
+    global.localStorage.getItem("signalkEdgeLinkManagementToken")
 }));
 
 // jsdom cannot load a page again.
@@ -160,8 +164,6 @@ describe("PluginConfigurationPanel", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    // After a save, the page can read its settings.
-    apiFetch.mockResolvedValue({ ok: true });
     mockRjsfForms.length = 0;
   });
 
@@ -588,28 +590,6 @@ describe("PluginConfigurationPanel", () => {
     expect(forgetNotice).toHaveBeenCalled();
   });
 
-  test.each([
-    ["is refused", () => makeErr(401, "Unauthorized"), /The server says: HTTP 401$/],
-    ["gets no answer", () => Promise.reject(new TypeError("Failed to fetch")), /does not answer/]
-  ])("a page that %s after the save stays, and says so", async (_name, again, reason) => {
-    apiFetch
-      .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting: true }))
-      .mockImplementationOnce(again);
-    render(React.createElement(PluginConfigurationPanel));
-    await waitFor(() => screen.getByText("shore-server"));
-    fireEvent.change(screen.getByLabelText("Management API Token"), {
-      target: { value: "new-token" }
-    });
-    fireEvent.click(screen.getByText("Save Changes"));
-    // For example, the page gets the old token from window.__EDGE_LINK_AUTH__.
-    const text = await screen.findByText(/^Configuration saved, but this page cannot read it/);
-    expect(text).toHaveTextContent(reason);
-    expect(reloadWith).not.toHaveBeenCalled();
-    expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
-    expect(screen.getByText("shore-server")).toBeVisible();
-  });
-
   test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
     apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
     render(React.createElement(PluginConfigurationPanel));
@@ -944,7 +924,10 @@ describe("PluginConfigurationPanel", () => {
 
   describe("management token entry", () => {
     const TOKEN_KEY = "signalkEdgeLinkManagementToken";
-    beforeEach(() => window.localStorage.clear());
+    beforeEach(() => {
+      window.localStorage.clear();
+      delete window.__EDGE_LINK_AUTH__;
+    });
     afterAll(() => window.localStorage.clear());
 
     test("a 401 on load offers a token form that stores the token and retries", async () => {
@@ -1074,6 +1057,53 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
     });
 
+    /** Save a new token, on a page that gets this one from elsewhere. */
+    async function saveNewToken(injected) {
+      if (injected) {
+        window.__EDGE_LINK_AUTH__ = { token: injected };
+      }
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting: true }));
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+      const field = screen.getByLabelText("Management API Token");
+      fireEvent.change(field, { target: { value: "new-token" } });
+      fireEvent.click(screen.getByText("Save Changes"));
+      return field;
+    }
+
+    async function staysWith(field, reason) {
+      expect(await screen.findByText("Saved.")).toBeVisible();
+      expect(reloadWith).not.toHaveBeenCalled();
+      expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
+      // The next change does not take the warning away: it is true until the page is loaded again.
+      fireEvent.change(field, { target: { value: "another-token" } });
+      const note = screen.getByText(reason);
+      expect(note).toHaveTextContent(/Load this page again before you use the switch "Enabled"\.$/);
+    }
+
+    test("a page that gets the old token from elsewhere stays, because it could not load again", async () => {
+      const field = await saveNewToken("old-token");
+      await staysWith(field, /gets another one from window\.__EDGE_LINK_AUTH__/);
+      expect(screen.getByText("Forget stored token")).toBeVisible();
+    });
+
+    test("a page that cannot store the new token stays, because it could not load again", async () => {
+      const setItem = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+      const field = await saveNewToken();
+      await staysWith(field, /refused to store the new management token/);
+      setItem.mockRestore();
+    });
+
+    test("a page that gets the new token from elsewhere loads again", async () => {
+      await saveNewToken("new-token");
+      await loadsAgain();
+      expect(screen.getByText("Saved.")).toBeVisible();
+    });
+
     test("saving with the redacted token unchanged stores nothing", async () => {
       apiFetch
         .mockResolvedValueOnce(
@@ -1115,7 +1145,7 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save token and retry"));
       });
       await waitFor(() => expect(reloadWith).toHaveBeenCalled());
-      expect(apiFetch).toHaveBeenCalledTimes(4);
+      expect(apiFetch).toHaveBeenCalledTimes(3);
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeInTheDocument();
 

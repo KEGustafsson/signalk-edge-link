@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Form from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
 import { RJSFSchema, UiSchema, ValidatorType, getDefaultFormState } from "@rjsf/utils";
-import { apiFetch, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "../utils/apiFetch";
+import { apiFetch, getAuthToken, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "../utils/apiFetch";
 import { readErrorMessage } from "../hooks/useApi";
 import {
   buildWebappConnectionSchema,
@@ -105,32 +105,51 @@ function defaultServerConnection(name?: string): ConnectionData {
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
 
-/** The page stays then: loaded again, it would show nothing but the error. */
-const CANNOT_READ_AGAIN =
-  'Configuration saved, but this page cannot read it any more. If its management token comes from window.__EDGE_LINK_AUTH__ or its address, change it there. Load the page again before you use the switch "Enabled".';
+interface Adoption {
+  /** What to tell the user. */
+  note: string;
+  /** False when this page still sends another token than the server asks for. */
+  hasAccess: boolean;
+}
 
 /**
  * After a save that changed managementApiToken, store it in this browser so
  * later requests authenticate. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
- * browser's working token with the saved one would lock the panel out. Returns
- * what to tell the user.
+ * browser's working token with the saved one would lock the panel out.
  */
 function adoptSavedToken(
   token: string,
   { envOverrides, inUse }: { envOverrides: boolean; inUse: boolean }
-): string {
+): Adoption {
   if (envOverrides) {
-    return "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.";
+    return {
+      note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.",
+      hasAccess: true
+    };
   }
   if (!inUse) {
     // The running plugin keeps enforcing its current token, so storing the new
     // one now would lock this browser out.
-    return "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.";
+    return {
+      note: "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.",
+      hasAccess: true
+    };
   }
-  return storeToken(token)
-    ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`
+  const isStored = storeToken(token);
+  if (getAuthToken() === token) {
+    return {
+      note: `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`,
+      hasAccess: true
+    };
+  }
+  const reason = isStored
+    ? "The token was saved, but this page gets another one from window.__EDGE_LINK_AUTH__ or its address, and that has priority. Change it there."
     : "This browser refused to store the new management token; enter it when prompted.";
+  return {
+    note: `${reason} Load this page again before you use the switch "Enabled".`,
+    hasAccess: false
+  };
 }
 
 /**
@@ -1046,31 +1065,31 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
       const body = await res.json();
       if (!res.ok || !body.success) throw new Error(body.error || "Failed to save");
-      setIsDirty(false);
       const newToken = managementApiToken.trim();
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
-      const tokenNote = isNewToken
+      const { note, hasAccess } = isNewToken
         ? adoptSavedToken(newToken, {
             envOverrides: body.managementTokenFromEnvironment === true,
             // A plugin that is switched off checks the stored token at once.
             inUse: body.restarting !== false || body.switchedOff === true
           })
-        : null;
-      const again = await apiFetch(`${API_BASE}/plugin-config`).catch(() => null);
-      if (!again?.ok) {
-        const reason = again
-          ? `The server says: ${await readErrorMessage(again, `HTTP ${again.status}`)}`
-          : "The server does not answer.";
-        throw new Error(`${CANNOT_READ_AGAIN} ${reason}`);
-      }
+        : { note: null, hasAccess: true };
+      const message = body.message || "Configuration saved. Plugin restarting...";
       // The page of Signal K holds the settings from before the save, and its switch "Enabled"
       // would write them back. So this is needed also when another plugin is on the screen by now.
-      // Only the notice is lost then.
-      reloadWith({
-        message: body.message || "Configuration saved. Plugin restarting...",
-        tokenNote
-      });
+      // The notice is lost then, and so are entries there.
+      if (hasAccess) {
+        reloadWith({ message, tokenNote: note });
+        return;
+      }
+      // Loaded again, the page could not read its settings.
+      setSaveStatus({ type: "success", message });
+      setIsDirty(false);
+      setAuthRequired(false);
+      setTokenNote(note);
+      setHasStoredToken(readStoredToken() !== "");
+      loadedTokenRef.current = managementApiToken;
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
     } finally {

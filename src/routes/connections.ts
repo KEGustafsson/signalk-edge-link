@@ -12,6 +12,7 @@ import {
   fileTag,
   readRuntimeConfigFile,
   sendWriteProblem,
+  storeAndRestart,
   wrap,
   writeRuntimeConfigFile
 } from "./handler-utils";
@@ -111,7 +112,7 @@ function register(router: Router, ctx: RouteContext): void {
         : {};
     const nextOptions = { ...currentOptions, connections: sanitizedConnections };
 
-    await pluginRef._restartPlugin(nextOptions);
+    await storeAndRestart(ctx, nextOptions);
     pluginRef._currentOptions = nextOptions as typeof pluginRef._currentOptions;
     return res.status(successStatus).json({ success: true });
   }
