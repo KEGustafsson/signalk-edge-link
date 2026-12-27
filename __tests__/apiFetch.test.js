@@ -179,16 +179,6 @@ describe("apiFetch module", () => {
   });
 
   describe("apiFetch – request forwarding", () => {
-    it("sends another token than that of the page when the caller gives one", async () => {
-      window.__EDGE_LINK_AUTH__ = { token: "of-the-page" };
-      await apiFetch("/api/test", {}, "new-token");
-      const { headers } = global.fetch.mock.calls[0][1];
-      expect(headers.get("X-Edge-Link-Token")).toBe("new-token");
-      expect(headers.get("Authorization")).toBe("Bearer new-token");
-      await apiFetch("/api/test", {}, undefined);
-      expect(global.fetch.mock.calls[1][1].headers.get("X-Edge-Link-Token")).toBe("of-the-page");
-    });
-
     it("passes through the url and init options to fetch", async () => {
       window.__EDGE_LINK_AUTH__ = { token: "t" };
       await apiFetch("/api/data", { method: "POST", body: '{"a":1}' });

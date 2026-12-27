@@ -145,13 +145,18 @@ describe("POST /plugin-config says which management token counts:", () => {
       expect(statusCode).toBe(expected.success ? 200 : 500);
       expect(body).toMatchObject(expected);
       expect(body.message ?? "").toMatch(message ?? "");
-      const answers = ["", "Bearer old-token", "Bearer new-token"].map((authorization) =>
+      const requests = ["", "Bearer old-token", "Bearer new-token"].map((authorization) =>
         invoke(
           router.routes.get("GET /plugin-config"),
           makeReq(undefined, { headers: { authorization } })
         )
       );
-      expect((await Promise.all(answers)).map((res) => res.statusCode)).toEqual(statuses);
+      const answers = await Promise.all(requests);
+      expect(answers.map((res) => res.statusCode)).toEqual(statuses);
+      // The answer to the save has what is stored now, as the answer to a request for it.
+      const stored = answers.find((res) => res.statusCode === 200).body.configuration;
+      expect(body.configuration).toEqual(expected.success ? stored : undefined);
+      expect(JSON.stringify(body)).not.toMatch(/(old|new)-token/);
     }
   );
 });

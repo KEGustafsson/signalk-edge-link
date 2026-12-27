@@ -1169,7 +1169,11 @@ describe("after a save, on the page of Signal K", () => {
   const PAGE = "#/apps/configuration/";
   const OURS = "signalk-edge-link";
   const TOKEN_KEY = "signalkEdgeLinkManagementToken";
-  const SAVED = { success: true, message: "Saved." };
+  const SAVED = {
+    success: true,
+    message: "Saved.",
+    configuration: TWO_CONNECTIONS.configuration
+  };
   const OFF = { ...SAVED, restarting: false };
   let openings;
 
@@ -1229,7 +1233,6 @@ describe("after a save, on the page of Signal K", () => {
     async (id) => {
       window.history.replaceState(null, "", PAGE + id);
       const answer = await startSave();
-      apiFetch.mockResolvedValueOnce(makeOk(TWO_CONNECTIONS));
       await answer(makeOk(SAVED));
       expect(await screen.findByText("srv1")).toBeVisible();
       expect(screen.getByText("Saved.")).toBeVisible();
@@ -1253,24 +1256,18 @@ describe("after a save, on the page of Signal K", () => {
     expect(openings).toBe(1);
   });
 
-  test("says that it is saved when the settings cannot be read after it", async () => {
-    const answer = await startSave();
-    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
-    await answer(makeOk(SAVED));
-    expect(await screen.findByText(/Starting/)).toBeVisible();
-    expect(screen.getByText("Saved.")).toBeVisible();
-  });
-
   test("a user who has left stays there, and Signal K opens its page again later", async () => {
     const answer = await startSave();
     choose("other-plugin");
     await answer(makeOk(OFF));
     expect(openings).toBe(1);
     expect(screen.queryByText("Loading configuration...")).not.toBeInTheDocument();
+    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
     choose(OURS);
-    expect(await screen.findByText("Saved.")).toBeVisible();
+    // The server is asked, because somebody can have changed the settings by then.
+    expect(await screen.findByText(/Starting/)).toBeVisible();
+    expect(screen.getByText("Saved.")).toBeVisible();
     expect(openings).toBe(2);
-    expect(apiFetch.mock.calls.at(-1)[2]).toBeUndefined();
   });
 
   test("a user who is back before its end sees the settings opened again after it", async () => {
@@ -1281,21 +1278,23 @@ describe("after a save, on the page of Signal K", () => {
     expect(openings).toBe(1);
     await answer(makeOk(OFF));
     expect(await screen.findByText("Saved.")).toBeVisible();
+    expect(screen.getByText("srv1")).toBeVisible();
     expect(openings).toBe(2);
-    expect(apiFetch.mock.calls.at(-1)[2]).toBe("new-token");
   });
 
   test.each([
-    ["the plugin is switched off", OFF, "new-token", /or at once while the plugin is switched off/],
-    ["the plugin restarts", SAVED, "new-token", /^The new management token was stored/],
-    ["the environment has one", { ...OFF, managementTokenFromEnvironment: true }, undefined, /env/]
-  ])("a new token is used for the next request or not: %s", async (_name, body, token, note) => {
-    window.localStorage.setItem(TOKEN_KEY, "old-token");
-    const answer = await startSave();
-    await answer(makeOk(body));
-    await waitFor(() => expect(openings).toBe(2));
-    expect(await screen.findByText(note, { selector: ".skel-token-note" })).toBeVisible();
-    expect(apiFetch.mock.calls.at(-1)[2]).toBe(token);
-    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(body === SAVED ? "new-token" : "old-token");
-  });
+    ["is switched off", OFF, "old-token", /at once while the plugin is switched off/],
+    ["restarts", SAVED, "new-token", /^The new management token was stored/]
+  ])(
+    "no request follows, whatever token counts when the plugin %s",
+    async (_name, body, token, note) => {
+      window.localStorage.setItem(TOKEN_KEY, "old-token");
+      const answer = await startSave();
+      await answer(makeOk(body));
+      await waitFor(() => expect(openings).toBe(2));
+      expect(await screen.findByText(note, { selector: ".skel-token-note" })).toBeVisible();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(token);
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+    }
+  );
 });

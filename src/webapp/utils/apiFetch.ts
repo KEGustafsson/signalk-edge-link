@@ -70,13 +70,9 @@ export function getTokenHelpText(): string {
   return `The server-side token is configured in plugin settings (managementApiToken) or via the SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable. To authenticate from the browser, enter the token in the prompt this page shows after a 401/403 (it is stored under localStorage key "${config.localStorageKey}"), or provide it using window.__EDGE_LINK_AUTH__.token${queryHint}. Requests send ${modeText} when a token is available.`;
 }
 
-/** `token` is only for a request that needs another one than this page has. */
-export function apiFetch(
-  input: string | Request,
-  init: RequestInit = {},
-  token: string = getAuthToken()
-): Promise<Response> {
+export function apiFetch(input: string | Request, init: RequestInit = {}): Promise<Response> {
   const config = readRuntimeAuthConfig();
+  const token = resolveToken(config);
   const headers = new Headers(init.headers || {});
   attachAuthHeaders(headers, token, config.headerMode);
 

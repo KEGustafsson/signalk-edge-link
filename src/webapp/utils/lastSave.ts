@@ -2,8 +2,8 @@
 export interface Saved {
   message: string;
   tokenNote: string | null;
-  /** The new token, if the server asks for it from now on. The page may not have it. */
-  token?: string;
+  /** What the server has stored. */
+  configuration?: Record<string, any>;
 }
 
 /** The start page of Signal K. */
@@ -32,8 +32,8 @@ export function afterSave(result: Saved): void {
   if (isPanelOpen) {
     reopenSettings();
   } else {
-    // The next panel does it, and uses the token of the page as in every visit.
-    saved.token = undefined;
+    // The next panel does it, and asks the server, because somebody can have changed it by then.
+    saved.configuration = undefined;
   }
 }
 

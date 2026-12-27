@@ -872,31 +872,33 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       setSaveStatus({ type: "success", message: saved.message });
       setTokenNote(saved.tokenNote);
     }
+    async function askServer() {
+      const res = await apiFetch(`${API_BASE}/plugin-config`);
+      if (res.status === 401) {
+        setAuthRequired(true);
+        throw new Error(MANAGEMENT_TOKEN_ERROR_MESSAGE);
+      }
+      if (res.status === 403) {
+        const message = await readErrorMessage(res, MANAGEMENT_TOKEN_ERROR_MESSAGE);
+        setAuthRequired(true);
+        throw new Error(message);
+      }
+      if (!res.ok) {
+        // Prefer the server's own explanation. A 403 here is the fail-closed
+        // lockout (`requireManagementApiToken` on, no token set) and its body
+        // says how to get back in; rendering "HTTP 403: Forbidden" instead
+        // left the operator who just locked themselves out with no next step.
+        throw new Error(await readErrorMessage(res, `HTTP ${res.status}: ${res.statusText}`));
+      }
+      const body = await res.json();
+      if (!body.success) {
+        throw new Error(body.error || "Failed to load configuration");
+      }
+      return body.configuration || {};
+    }
     async function load() {
       try {
-        const res = await apiFetch(`${API_BASE}/plugin-config`, {}, saved?.token);
-        if (res.status === 401) {
-          setAuthRequired(true);
-          throw new Error(MANAGEMENT_TOKEN_ERROR_MESSAGE);
-        }
-        if (res.status === 403) {
-          const message = await readErrorMessage(res, MANAGEMENT_TOKEN_ERROR_MESSAGE);
-          setAuthRequired(true);
-          throw new Error(message);
-        }
-        if (!res.ok) {
-          // Prefer the server's own explanation. A 403 here is the fail-closed
-          // lockout (`requireManagementApiToken` on, no token set) and its body
-          // says how to get back in; rendering "HTTP 403: Forbidden" instead
-          // left the operator who just locked themselves out with no next step.
-          throw new Error(await readErrorMessage(res, `HTTP ${res.status}: ${res.statusText}`));
-        }
-        const body = await res.json();
-        if (!body.success) {
-          throw new Error(body.error || "Failed to load configuration");
-        }
-
-        const cfg = body.configuration || {};
+        const cfg = saved?.configuration || (await askServer());
         let list: ConnectionData[];
         if (Array.isArray(cfg.connections) && cfg.connections.length > 0) {
           list = cfg.connections.map((c: Omit<ConnectionData, "_id">) =>
@@ -1051,7 +1053,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       if (res.ok && body.success) {
         const saved: Saved = {
           message: body.message || "Configuration saved. Plugin restarting...",
-          tokenNote: null
+          tokenNote: null,
+          configuration: body.configuration
         };
         setSaveStatus({ type: "success", message: saved.message });
         setIsDirty(false);
@@ -1064,9 +1067,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           newToken !== REDACTED_SECRET &&
           managementApiToken !== loadedTokenRef.current
         ) {
-          const envOverrides = body.managementTokenFromEnvironment === true;
           const outcome = adoptSavedToken(newToken, {
-            envOverrides,
+            envOverrides: body.managementTokenFromEnvironment === true,
             // Only an explicit `restarting: false` (save-only) keeps the old token.
             restarting: body.restarting !== false
           });
@@ -1074,7 +1076,6 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           setTokenNote(outcome.note);
           loadedTokenRef.current = managementApiToken;
           saved.tokenNote = outcome.note;
-          if (!envOverrides) saved.token = newToken;
         }
         afterSave(saved);
       } else {

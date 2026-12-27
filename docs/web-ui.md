@@ -49,10 +49,10 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
-- A successful save restarts the plugin with the new configuration. A plugin that is switched off, as after the install, stays off, and the configuration is saved but not active: turn on **Enabled** at the top of the page. If Signal K cannot store the configuration, the panel says so and keeps the entries.
+- A successful save restarts the plugin with the new configuration. A plugin that is switched off, as after the install, stays off: turn on **Enabled** at the top of the page. If the server cannot restart a running one, the configuration is saved but not active until somebody restarts the plugin. If Signal K cannot store the configuration, the panel says so and keeps the entries.
 - After a successful save, the panel makes Signal K open its page with the plugin settings again, and shows what the server has stored. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
 - If the link to the server breaks right after the save, Signal K can show its page without the panel. Open it again when the link is back, to see what is stored.
-- Stay on the page until a save has ended. If you leave it before, the panel says when you come back that the configuration was saved, but not when the save has failed.
+- Stay on the page until a save has ended. If you leave it before, nothing says when the save has failed, and what you enter after coming back before its end is lost.
 - While the plugin is switched off, a new management token counts at once. The browser does not store it then, so the panel asks for it when it needs it the next time.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
