@@ -53,7 +53,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 - After a successful save, the panel makes Signal K open its page with the plugin settings again. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
 - If the link to the server breaks right after the save, Signal K can show its page without the panel. Open it again when the link is back, to see what is stored.
 - If you go to another page of Signal K before a save has ended, all this happens when you open the settings the next time.
-- After a change of the management token, the panel keeps the settings on screen if the page still sends the old one: it gets that from `window.__EDGE_LINK_AUTH__` or its address, or the browser refuses to store the new one. The note under the field says where to set it. Load the page again after that, before you use a switch.
+- After a change of the management token, the panel keeps the settings on screen if the page still sends the old one: it gets that from `window.__EDGE_LINK_AUTH__` or its address, or the browser refuses to store the new one. The note under the field says where to set it. After that, go to another page of Signal K and come back before you use a switch.
 - A token that another browser tab has stored during the save stays.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 

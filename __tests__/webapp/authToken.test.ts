@@ -7,7 +7,8 @@ import {
   onAuthRequired,
   readStoredToken,
   reportAuthRequired,
-  storeToken
+  storeToken,
+  watchStoredToken
 } from "../../src/webapp/utils/authToken";
 import { getAuthToken } from "../../src/webapp/utils/apiFetch";
 
@@ -43,14 +44,22 @@ describe("authToken", () => {
     expect(() => forgetStoredToken()).not.toThrow();
   });
 
-  test("counts a change that another tab makes to the stored token", () => {
+  test("watchStoredToken notices a change by its value or by the report of the browser", () => {
     window.__EDGE_LINK_AUTH__ = { localStorageKey: "customKey" };
-    const before = currentTokenGeneration();
     // Null: the other tab has cleared the storage.
-    for (const key of ["customKey", null, "anotherKey"]) {
+    for (const [key, isChange] of [
+      ["anotherKey", false],
+      ["customKey", true],
+      [null, true]
+    ] as const) {
+      const hasChanged = watchStoredToken();
       window.dispatchEvent(new StorageEvent("storage", { key }));
+      expect(hasChanged()).toBe(isChange);
     }
-    expect(currentTokenGeneration()).toBe(before + 2);
+    const hasChanged = watchStoredToken();
+    expect(hasChanged()).toBe(false);
+    window.localStorage.setItem("customKey", "newer");
+    expect(hasChanged()).toBe(true);
   });
 
   test("a 401 for a request sent before the token changed is ignored", () => {

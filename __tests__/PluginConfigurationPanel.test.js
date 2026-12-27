@@ -745,9 +745,8 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("shore-server")).toBeVisible();
     expect(screen.getByText("Saved.")).toBeVisible();
     expect(
-      screen.getByText(/^Load this page again before you use a switch at its top\./)
+      screen.getByText(/^Go to another page of Signal K and come back before you use a switch/)
     ).toBeVisible();
-    // That loads the settings, and not the page that Signal K should have opened.
     expect(window.location.hash).toBe(SETTINGS);
   });
 
@@ -1218,14 +1217,16 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
     });
 
-    /** The browser reports it to this page. Null: the token is forgotten. */
-    function changeInAnotherTab(token) {
+    /** Null: the token is forgotten. The browser can report the change later. */
+    function changeInAnotherTab(token, isReported) {
       if (token === null) {
         window.localStorage.removeItem(TOKEN_KEY);
       } else {
         window.localStorage.setItem(TOKEN_KEY, token);
       }
-      window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY, newValue: token }));
+      if (isReported) {
+        window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY }));
+      }
     }
 
     /** Save a new token that the server asks for at once. */
@@ -1241,7 +1242,7 @@ describe("PluginConfigurationPanel", () => {
       });
     }
 
-    const WARNING = /^Load this page again before you use a switch at its top\./;
+    const WARNING = /^Go to another page of Signal K and come back before you use a switch/;
 
     test.each([
       ["gets the old one from elsewhere", { token: "old-token" }, false, /change it there, too/],
@@ -1293,16 +1294,22 @@ describe("PluginConfigurationPanel", () => {
     const STORED = /was stored in this browser/;
     const NOT_STORED = /^Another tab of this browser has stored another management token/;
     test.each([
-      ["stores a newer token", ["newest-token"], NOT_STORED],
-      ["stores the new token and then the old one again", ["new-token", "old-token"], NOT_STORED],
-      ["stores the new token, too", ["new-token"], STORED],
-      ["forgets the token", [null], STORED]
-    ])("a late answer respects that another tab %s", async (_name, changes, note) => {
+      ["stores a newer token", ["newest-token"], NOT_STORED, true],
+      ["stores one that is not reported yet", ["newest-token"], NOT_STORED, false],
+      [
+        "stores the new token and then the old one again",
+        ["new-token", "old-token"],
+        NOT_STORED,
+        true
+      ],
+      ["stores the new token, too", ["new-token"], STORED, true],
+      ["forgets the token", [null], STORED, true]
+    ])("a late answer respects that another tab %s", async (_name, changes, note, isReported) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
       for (const token of changes) {
-        changeInAnotherTab(token);
+        changeInAnotherTab(token, isReported);
       }
       // The server asks for the token that was saved last.
       serverToken = changes.at(-1) ?? "new-token";
@@ -1316,9 +1323,9 @@ describe("PluginConfigurationPanel", () => {
       window.__EDGE_LINK_AUTH__ = { token: "old-token" };
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
-      changeInAnotherTab("newest-token");
+      changeInAnotherTab("newest-token", true);
       await act(async () => answer(makeOk({ success: true, message: "Saved." })));
-      expect(screen.getByText(NOT_STORED)).toBeVisible();
+      expect(screen.getByText(NOT_STORED)).toHaveTextContent(/change it there, too\.$/);
       expect(screen.getByText(WARNING)).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("newest-token");
       expect(apiFetch).toHaveBeenCalledTimes(2);

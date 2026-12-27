@@ -13,11 +13,11 @@ import { parseFlag } from "../../shared/flag";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { TokenPrompt } from "./TokenPrompt";
 import {
-  currentTokenGeneration,
   forgetStoredToken,
   readRuntimeAuthConfig,
   readStoredToken,
-  storeToken
+  storeToken,
+  watchStoredToken
 } from "../utils/authToken";
 import {
   comeBack,
@@ -114,6 +114,9 @@ function defaultServerConnection(name?: string): ConnectionData {
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
 
+const HAS_PRIORITY =
+  "But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too.";
+
 interface Adoption {
   /** What to tell the user. */
   note: string | null;
@@ -129,7 +132,7 @@ interface Adoption {
  */
 function adoptSavedToken(
   token: string,
-  { envOverrides, inUse, generation }: { envOverrides: boolean; inUse: boolean; generation: number }
+  { envOverrides, inUse, isChanged }: { envOverrides: boolean; inUse: boolean; isChanged: boolean }
 ): Adoption {
   if (envOverrides) {
     return {
@@ -146,11 +149,11 @@ function adoptSavedToken(
     };
   }
   const stored = readStoredToken();
-  if (stored && stored !== token && currentTokenGeneration() !== generation) {
-    return {
-      note: "Another tab of this browser has stored another management token during the save, so this one was not stored.",
-      hasAccess: getAuthToken() === stored
-    };
+  if (stored && stored !== token && isChanged) {
+    const hasAccess = getAuthToken() === stored;
+    const note =
+      "Another tab of this browser has stored another management token during the save, so this one was not stored.";
+    return { note: hasAccess ? note : `${note} ${HAS_PRIORITY}`, hasAccess };
   }
   const isStored = storeToken(token);
   if (getAuthToken() === token) {
@@ -163,7 +166,7 @@ function adoptSavedToken(
   }
   return {
     note: isStored
-      ? "The new management token was stored in this browser. But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too."
+      ? `The new management token was stored in this browser. ${HAS_PRIORITY}`
       : "This browser refused to store the new management token (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.",
     hasAccess: false
   };
@@ -881,7 +884,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
-  const [mustReload, setMustReload] = useState(false);
+  const [mustReopen, setMustReopen] = useState(false);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
   const [authRequired, setAuthRequired] = useState(false);
@@ -903,7 +906,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         await reopenSettings();
         if (!isOpen) return;
         comeBack();
-        setMustReload(true);
+        setMustReopen(true);
       }
       showNotice();
       try {
@@ -1069,7 +1072,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     }
 
     savingRef.current = true;
-    const generation = currentTokenGeneration();
+    const hasTokenChanged = watchStoredToken();
     forgetNotice();
     setSaveStatus({
       type: "saving",
@@ -1112,7 +1115,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             envOverrides: body.managementTokenFromEnvironment === true,
             // A plugin that is switched off checks the stored token at once.
             inUse: body.restarting !== false || body.switchedOff === true,
-            generation
+            isChanged: hasTokenChanged()
           })
         : { note: null, hasAccess: true };
       const message = body.message || "Configuration saved. Plugin restarting...";
@@ -1122,7 +1125,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         loadAgain();
       } else {
         showNotice();
-        setMustReload(true);
+        setMustReopen(true);
         setIsDirty(false);
         setAuthRequired(false);
       }
@@ -1199,10 +1202,10 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         </div>
       )}
 
-      {mustReload && (
+      {mustReopen && (
         <div className="skel-alert skel-alert-error">
-          Load this page again before you use a switch at its top. The switches may still have the
-          settings from before the save.
+          Go to another page of Signal K and come back before you use a switch at the top of this
+          page. The switches may still have the settings from before the save.
         </div>
       )}
 

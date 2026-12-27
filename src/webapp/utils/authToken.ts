@@ -106,15 +106,28 @@ export function hasInjectedToken(): boolean {
 // token form the operator just filled in.
 let tokenGeneration = 0;
 
+export function currentTokenGeneration(): number {
+  return tokenGeneration;
+}
+
+let changesByOtherTabs = 0;
+
 if (typeof window !== "undefined") {
-  // The browser tells this page when another tab has changed the storage.
+  // The browser reports what other tabs change.
   window.addEventListener("storage", ({ key }) => {
-    if (key === null || key === readRuntimeAuthConfig().localStorageKey) tokenGeneration++;
+    if (key === null || key === readRuntimeAuthConfig().localStorageKey) changesByOtherTabs++;
   });
 }
 
-export function currentTokenGeneration(): number {
-  return tokenGeneration;
+/**
+ * The returned function tells whether the stored token has been changed since this call. It needs
+ * both: another tab can change the token and change it back, and the report can come after the
+ * value.
+ */
+export function watchStoredToken(): () => boolean {
+  const token = readStoredToken();
+  const changes = changesByOtherTabs;
+  return () => readStoredToken() !== token || changesByOtherTabs !== changes;
 }
 
 type AuthRequiredListener = (message: string) => void;
