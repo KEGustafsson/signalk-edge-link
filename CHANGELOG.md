@@ -102,7 +102,7 @@ time: boats, shore server and relays.
   the save, if the plugin was off or Signal K older than 2.28. The page loads again after a
   save now.
 - The settings page refused to save a connection without a name, as older versions stored it:
-  "no stored secretKey exists for this connection identity".
+  "no stored secretKey exists for this connection identity". It finds the stored key now.
 - A management API token that was set while the plugin was switched off counted at once, but
   the browser kept the old one and was asked for the new one with its next request. It
   stores the new one now.
