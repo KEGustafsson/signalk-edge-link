@@ -909,8 +909,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         const token = newToken?.replaces === getAuthToken() ? newToken.token : undefined;
         const res = await apiFetch(`${API_BASE}/plugin-config`, {}, token);
         if (res.status === 401) {
-          if (notice && token) {
-            // Somebody else has changed the token again.
+          if (notice?.newToken) {
+            // Only what the user enters counts now, and the note about the new token can be wrong.
             notice.newToken = null;
             notice.tokenNote = null;
             setTokenNote(null);

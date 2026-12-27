@@ -1317,10 +1317,13 @@ describe("PluginConfigurationPanel", () => {
       expect(apiFetch).toHaveBeenCalledTimes(3);
     });
 
-    test("after such a save, the token that the user enters counts", async () => {
+    test.each([
+      ["switched off", { restarting: false, switchedOff: true }],
+      ["running", {}]
+    ])("with the plugin %s, an entered token counts after a refusal", async (_name, state) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       // A page of Signal K that was opened before the save has set the old one again.
-      await saveNewToken(makeOk({ ...SAVED, restarting: false, switchedOff: true }), "old-token");
+      await saveNewToken(makeOk({ ...SAVED, ...state }), "old-token");
       const field = await screen.findByLabelText("Management API token");
       const note = document.getElementsByClassName("skel-token-note");
       expect(note).toHaveLength(0);
