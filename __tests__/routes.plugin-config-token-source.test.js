@@ -112,7 +112,7 @@ describe("POST /plugin-config says which management token counts:", () => {
     [
       "restarts",
       { _currentOptions: live, _restartPlugin: "stores and stops" },
-      { success: true, restarting: true },
+      { success: true, restarting: true, switchedOff: false },
       /Plugin restarting/,
       NEW_COUNTS
     ],
@@ -121,6 +121,13 @@ describe("POST /plugin-config says which management token counts:", () => {
       { _currentOptions: live, _restartPlugin: "only logs" },
       { success: false, error: "Failed to save configuration" },
       undefined,
+      OLD_COUNTS
+    ],
+    [
+      "goes on although it is stored",
+      { _currentOptions: live, _restartPlugin: "only stores" },
+      { success: true, restarting: false, switchedOff: false },
+      /Restart plugin to apply/,
       OLD_COUNTS
     ],
     [
@@ -141,13 +148,15 @@ describe("POST /plugin-config says which management token counts:", () => {
         done(null);
       };
       // Signal K's own handler. When it returns, the plugin has stopped; it starts again later.
-      const storeAndStop = (saved) => {
-        configuration = saved;
-        pluginRef._currentOptions = null;
-      };
       if (state._restartPlugin) {
-        pluginRef._restartPlugin =
-          state._restartPlugin === "stores and stops" ? storeAndStop : () => undefined;
+        pluginRef._restartPlugin = (saved) => {
+          if (state._restartPlugin.includes("stores")) {
+            configuration = saved;
+          }
+          if (state._restartPlugin.includes("stops")) {
+            pluginRef._currentOptions = null;
+          }
+        };
       }
       const { statusCode, body } = await save(router, { authorization: "Bearer old-token" });
       expect(statusCode).toBe(expected.success ? 200 : 500);

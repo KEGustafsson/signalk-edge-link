@@ -174,15 +174,18 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
   "success": true,
   "message": "Configuration saved. Plugin restarting...",
   "restarting": true,
+  "switchedOff": false,
   "managementTokenFromEnvironment": false
 }
 ```
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-`"restarting": true` says that the config is stored and that the plugin restarts with it; the [status of the connections](#connection-health) shows whether they start. When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason.
+When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason. With neither a restart handler nor a save handler: `503`. Otherwise it is stored, and `message` says what to do:
 
-Without a restart handler, the config is only stored. The response then has `"restarting": false`, a `message` that says what to do, and `switchedOff`: with `true`, the plugin is switched off, and a new `managementApiToken` counts at once; with `false`, the plugin runs on with its previous config until it is restarted. With neither handler: `503`.
+- `"restarting": true`: the plugin restarts with it. The [status of the connections](#connection-health) shows whether they start.
+- `"switchedOff": true`: the plugin is switched off and stays off. A new `managementApiToken` counts at once.
+- Both `false`: the plugin runs on with its previous config until it is restarted.
 
 ---
 
@@ -371,7 +374,7 @@ Each change rewrites `connections[]` and restarts the plugin. Success: `{ "succe
 | `PUT /instances/:id`    | Patch with at least one of `name`, `protocolVersion`, `useMsgpack`, `usePathDictionary`, `enableNotifications`, `udpAddress`, `helloMessageSender`, `reliability`, `congestionControl`, `bonding`, `alertThresholds`. `serverType`, `udpPort`, `secretKey` and any other field (including `testAddress`, `testPort`, `pingIntervalTime`) → `400`; change those through `POST /plugin-config`. The patch merges only top-level fields: a nested object such as `congestionControl` replaces the stored one, so send it complete (for example `enabled` along with `targetRTT`). |
 | `DELETE /instances/:id` | `400 At least one instance must remain configured` when deleting the last instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
-Errors: `400` validation, `404` unknown id, `503 Runtime restart handler unavailable`, `500 Internal server error` (detail is logged, not returned).
+Errors: `400` validation, `404` unknown id, `503 Runtime restart handler unavailable`, `500 Internal server error` (detail is logged, not returned), also when Signal K could not store the change; the plugin then goes on as before.
 
 ---
 

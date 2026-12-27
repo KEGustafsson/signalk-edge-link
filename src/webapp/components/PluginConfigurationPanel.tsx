@@ -107,7 +107,7 @@ const REDACTED_SECRET = "[redacted]";
 
 interface Adoption {
   /** What to tell the user. */
-  note: string;
+  note: string | null;
   /** False when this page still sends another token than the server asks for. */
   hasAccess: boolean;
 }
@@ -139,13 +139,17 @@ function adoptSavedToken(
   const isStored = storeToken(token);
   if (getAuthToken() === token) {
     return {
-      note: `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`,
+      note: isStored
+        ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`
+        : null,
       hasAccess: true
     };
   }
+  // No use for it here, so it does not stay.
+  forgetStoredToken();
   const reason = isStored
     ? "The token was saved, but this page gets another one from window.__EDGE_LINK_AUTH__ or its address, and that has priority. Change it there."
-    : "This browser refused to store the new management token; enter it when prompted.";
+    : "The token was saved, but this browser refused to store it (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.";
   return {
     note: `${reason} Load this page again before you use the switch "Enabled".`,
     hasAccess: false
@@ -1086,10 +1090,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       // Loaded again, the page could not read its settings.
       setSaveStatus({ type: "success", message });
       setIsDirty(false);
-      setAuthRequired(false);
       setTokenNote(note);
-      setHasStoredToken(readStoredToken() !== "");
-      loadedTokenRef.current = managementApiToken;
+      setHasStoredToken(false);
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
     } finally {

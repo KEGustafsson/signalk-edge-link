@@ -924,8 +924,15 @@ describe("PluginConfigurationPanel", () => {
 
   describe("management token entry", () => {
     const TOKEN_KEY = "signalkEdgeLinkManagementToken";
-    beforeEach(() => {
-      window.localStorage.clear();
+    let blocked;
+    const blockStorage = () => {
+      blocked = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+    };
+    beforeEach(() => window.localStorage.clear());
+    afterEach(() => {
+      blocked?.mockRestore();
       delete window.__EDGE_LINK_AUTH__;
     });
     afterAll(() => window.localStorage.clear());
@@ -1086,22 +1093,24 @@ describe("PluginConfigurationPanel", () => {
     test("a page that gets the old token from elsewhere stays, because it could not load again", async () => {
       const field = await saveNewToken("old-token");
       await staysWith(field, /gets another one from window\.__EDGE_LINK_AUTH__/);
-      expect(screen.getByText("Forget stored token")).toBeVisible();
+      // A token that is not used does not stay in the browser.
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(screen.queryByText("Forget stored token")).not.toBeInTheDocument();
     });
 
     test("a page that cannot store the new token stays, because it could not load again", async () => {
-      const setItem = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-        throw new Error("blocked");
-      });
+      blockStorage();
       const field = await saveNewToken();
-      await staysWith(field, /refused to store the new management token/);
-      setItem.mockRestore();
+      await staysWith(field, /this browser refused to store it/);
     });
 
     test("a page that gets the new token from elsewhere loads again", async () => {
+      // It does not matter then that the browser cannot store it, and nothing says that it did.
+      blockStorage();
       await saveNewToken("new-token");
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
+      expect(screen.queryByText(/stored in this browser/)).not.toBeInTheDocument();
     });
 
     test("saving with the redacted token unchanged stores nothing", async () => {

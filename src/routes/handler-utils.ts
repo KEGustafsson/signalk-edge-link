@@ -36,22 +36,25 @@ function contentOf(result: ConfigFileResult): unknown {
 }
 
 /**
- * Give the configuration to signalk-server's restart handler. It stores it, stops the plugin and
- * returns; stop() drops the live options. When it cannot store it, it only logs that: then neither
- * the live nor the stored options have changed.
+ * Hands the configuration to signalk-server's restart handler. That stores it, stops the plugin,
+ * which drops the live options, and returns. Returns whether the plugin restarts.
+ *
+ * @throws when the handler fails, or could not store the configuration. It only logs that: the
+ * live options are the same then, and the stored ones are not the new ones.
  */
 export async function storeAndRestart(
   { app, pluginRef }: RouteContext,
   configuration: Record<string, unknown>
-): Promise<void> {
+): Promise<boolean> {
   const before = pluginRef._currentOptions;
   // Await so a promise-returning restart handler (tests, future server versions) surfaces failures.
-  await pluginRef._restartPlugin?.(configuration);
-  if (!before || pluginRef._currentOptions !== before) return;
+  await pluginRef._restartPlugin!(configuration);
+  if (!before || pluginRef._currentOptions !== before) return true;
   const stored = app.readPluginOptions?.();
   if (stored && JSON.stringify(stored.configuration) !== JSON.stringify(configuration)) {
     throw new Error("signalk-server could not store the configuration; its own error is above");
   }
+  return false;
 }
 
 /**
