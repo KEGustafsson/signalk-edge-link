@@ -18,9 +18,9 @@ import type { Delta, DeltaValue, MetricsApi } from "../../../foundation/types";
 
 type RemoteQuality = NonNullable<MetricsApi["metrics"]["remoteNetworkQuality"]>;
 
+/** Null for all that is not a number: `null` or "" is no measurement of 0. */
 function toFiniteNumber(value: unknown): number | null {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  return Number.isFinite(value) ? (value as number) : null;
 }
 
 export function isFreshRemoteTelemetry(ctx: ServerContext): boolean {
@@ -232,9 +232,8 @@ function consumeTelemetryUpdate(
   const own = (session.remoteTelemetry ??= {} as RemoteQuality);
   const report = {} as RemoteQuality;
   const changed = processTelemetryUpdateValues(ctx, report, update.values);
-  // A report can leave out a value that has not changed, or that `pathThrottle` holds
-  // back (for good, with a `deadband`). So the last one counts, also when this session
-  // takes the slot.
+  // With value dedup, a report lacks a value that has not changed while an earlier
+  // packet is missing. So the last one counts, also when this session takes the slot.
   Object.assign(own, report);
   noteReadings(session, report);
   // With nothing accepted in it (e.g. rtt -1), it neither takes nor refreshes the

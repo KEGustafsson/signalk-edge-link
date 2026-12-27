@@ -48,7 +48,7 @@ Removed from server connections when the config is loaded. The server detects th
 | `pathPrecision`    | object  | —       | path → integer 0–15                   | Decimal places per exact path, e.g. `{ "navigation.speedOverGround": 2 }`. Lossy: the receiver gets the rounded value. Unlisted paths keep full precision.                                                                                              |
 | `pathThrottle`     | object  | —       | path → `{ minIntervalMs, deadband }`  | Per exact path. `minIntervalMs` (integer 0–3600000) drops values sent again within that time; `deadband` (number ≥ 0) drops numeric changes smaller than it. A value is sent only if both rules allow it. Unlisted paths are not throttled.             |
 
-`pathFilter` patterns: `*` matches every path, `navigation.*` matches every path under `navigation.` (not `navigation` itself), anything else matches exactly. Mid-string wildcards such as `navigation.speed*` are not supported. `pathPrecision` and `pathThrottle` keys are exact paths, not globs. Use dotted paths for nested values, e.g. `navigation.position.latitude`.
+`pathFilter` patterns: `*` matches every path, `navigation.*` matches every path under `navigation.` (not `navigation` itself), anything else matches exactly. Mid-string wildcards such as `navigation.speed*` are not supported. `pathPrecision` and `pathThrottle` keys are exact paths, not globs. Use dotted paths for nested values, e.g. `navigation.position.latitude`. A report of the v3 link telemetry is sent complete as soon as `pathThrottle` allows one of its values.
 
 ---
 

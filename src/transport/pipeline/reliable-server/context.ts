@@ -26,6 +26,7 @@ import { createFleetServerState } from "./fleet";
 import type { FleetServerState, FleetSessionState } from "./fleet";
 
 import {
+  CLIENT_TELEMETRY_SOURCE,
   MAX_CLIENT_SESSIONS,
   REMOTE_TELEMETRY_TTL_MS,
   UDP_RATE_LIMIT_WINDOW,
@@ -289,7 +290,7 @@ export function createServerContext(deps: CreateContextDeps): ServerContext {
     packetParser,
     metricsPublisher,
 
-    CLIENT_TELEMETRY_SOURCE: "signalk-edge-link-client-telemetry",
+    CLIENT_TELEMETRY_SOURCE,
     CLIENT_TELEMETRY_PATHS: new Set([
       "networking.edgeLink.rtt",
       "networking.edgeLink.jitter",

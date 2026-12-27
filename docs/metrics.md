@@ -114,7 +114,7 @@ Other fields: `activeLink`, `dataSource` (`local`, or `remote-client` when a ser
 
 On a server with several clients, the client-reported fields (`rtt`, `jitter`, `packetLoss`, `retransmissions`, `queueDepth`, `retransmitRate`, `activeLink`) describe one client: the first client that completed a HELLO and reported telemetry, kept until it has reported nothing for 15 s or its session ends, after which the next reporting client takes over. Telemetry from the other clients is not mixed in. The server pipeline's `getMetrics()` names that client in `telemetryOwner` (its `address:port`) and lists every client's own values under `sessions[].remoteTelemetry`, with `clientId` and `instanceId`.
 
-A report can leave out a value that has not changed, or that `pathThrottle` holds back. The server then keeps the last one that it received from this client, so a value can be older than `lastRemoteUpdate`.
+With `useValueDedup`, a report can lack a value that has not changed, for a short time after a lost packet. The server then keeps the last one that it received from this client, so a value can be older than `lastRemoteUpdate`.
 
 A server with no client telemetry from the last 15 s (`dataSource: local`) omits `queueDepth` from JSON, but Prometheus still reports `signalk_edge_link_queue_depth 0` (and `signalk_edge_link_retransmissions_total 0`). On a server, 0 in those series does not show that the client's queue is empty; check `dataSource` in `/network-metrics`. When telemetry returns, the retransmissions series jumps back to the client's cumulative count, which `rate()` and `increase()` read as new retransmissions; compute rates from the client's own series.
 
@@ -291,7 +291,7 @@ Alerts run on Advanced (v3) client instances. A metric alerts when its value is 
 | `networking.edgeLink.links.<link>.quality`      | number         | 0–100   | Per-link quality score                                                                                                  |
 | `notifications.signalk-edge-link.<name>.*`      | notification   | —       | Alert events ([Alerts](#alerts))                                                                                        |
 
-While a connection runs, a path is set to `null` once its value is no longer known. On a server, examples are `rtt`, `jitter` and `linkQuality` when the client's telemetry expires, and each value that a client has never reported when it takes over from another. The averages start anew with another client, and when telemetry expires or returns.
+While a connection runs, a path is set to `null` once its value is no longer known. On a server, examples are `rtt`, `jitter` and `linkQuality` when the client's telemetry expires, and each value that a client has never reported when it takes over from another. The averages start anew with another client.
 
 When an instance ID is configured, the paths are namespaced as `networking.edgeLink.<instanceId>.*` and `networking.modem.<instanceId>.rtt`.
 

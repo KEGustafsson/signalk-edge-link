@@ -181,6 +181,25 @@ describe("client telemetry – the whole quality set is sent", () => {
     expect(rtt.value).toBe(42);
   });
 
+  test("a report is complete also with a pathThrottle for one of its values", async () => {
+    const captured = captureDeltas();
+    const { pipeline, metricsApi, state } = makeClient({
+      options: { pathThrottle: { "networking.edgeLink.packetLoss": { deadband: 0.01 } } }
+    });
+    Object.assign(metricsApi.metrics, { rtt: 42, jitter: 3, rttSamples: 6 });
+    const sent = new Promise((resolve) => {
+      state.socketUdp.send = (_packet, _port, _address, done) => resolve(done(null));
+    });
+
+    await runOnePublishTick(pipeline);
+    await sent;
+    await runOnePublishTick(pipeline);
+
+    const [first, second] = captured.flat().map(({ updates }) => updates[0].values);
+    expect(first).toContainEqual({ path: "networking.edgeLink.packetLoss", value: 0 });
+    expect(second.map(({ path }) => path)).toEqual(first.map(({ path }) => path));
+  });
+
   test("skipOwnData=true still sends the whole quality set, not just RTT", async () => {
     const captured = captureDeltas();
     const { pipeline, metricsApi } = makeClient({

@@ -18,6 +18,7 @@
  */
 
 import CircularBuffer from "../../foundation/circular-buffer";
+import { CLIENT_TELEMETRY_SOURCE } from "../../foundation/constants";
 import * as nodeCrypto from "node:crypto";
 import * as path from "node:path";
 import { PacketBuilder, PacketParser } from "../../codec/packet-codec";
@@ -220,7 +221,7 @@ function buildClientContext(
     protocolVersion,
     stretchAsciiKey,
     connectionEpoch,
-    clientTelemetrySource: "signalk-edge-link-client-telemetry",
+    clientTelemetrySource: CLIENT_TELEMETRY_SOURCE,
     packetBuilder,
     packetParser,
     retransmitQueue,
