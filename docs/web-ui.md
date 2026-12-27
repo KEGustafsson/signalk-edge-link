@@ -50,11 +50,10 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
 - A successful save restarts the plugin with the new configuration. A plugin that is switched off, as after the install, stays off: turn on **Enabled** at the top of the page. If the server cannot restart a running one, the configuration is saved but not active, and the panel shows "Restart plugin to apply changes". If Signal K cannot store the configuration, the panel says so and keeps the entries.
-- After a successful save, the panel makes Signal K open its page with the plugin settings again. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
+- After a successful save, the panel makes Signal K open its page with the plugin settings again, and stays as it is. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
 - If the link to the server breaks right after the save, Signal K can show its page without the panel. Open it again when the link is back, to see what is stored.
-- If you go to another page of Signal K before a save has ended, all this happens when you open the settings the next time.
-- After a change of the management token, the settings stay on screen. The note under the field says what has happened to the token. Go to another page of Signal K and come back before you use a switch. If the server refuses the token of this page from now on, the panel then asks for the new one: the plugin is switched off, so the browser has not stored it; the browser refuses to store it; or the page gets another one from `window.__EDGE_LINK_AUTH__` or its address.
-- A token that another browser tab has stored during the save stays.
+- If you go to another page of Signal K before a save has ended, Signal K opens its page again when you come back, and the panel says what the save has led to.
+- While the plugin is switched off, a new management token counts at once. The browser does not store it then, so the panel asks for it with the next request.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser

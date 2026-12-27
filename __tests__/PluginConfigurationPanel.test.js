@@ -177,10 +177,10 @@ async function choose(address, text) {
 
 describe("PluginConfigurationPanel", () => {
   /** After a save, Signal K opens its page again, and that says what the save has led to. */
-  async function opensAgain() {
+  async function opensAgain(name = "shore-server") {
     await waitFor(() => expect(openings).toBe(2));
     expect(window.location.hash).toBe(SETTINGS);
-    expect(await screen.findByText("shore-server")).toBeVisible();
+    expect(await screen.findByText(name)).toBeVisible();
   }
 
   // The token that the server asks for. Null: for none.
@@ -613,72 +613,116 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument();
   });
 
-  test("what a save has led to is told at once, also when the settings need long to load", async () => {
+  test("after a save, the settings stay as they are, without a request for them", async () => {
     apiFetch
-      .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
-      .mockReturnValueOnce(new Promise(() => {}));
+      .mockResolvedValueOnce(makeOk(TWO_CONNECTIONS))
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
     render(React.createElement(SignalK));
-    await screen.findByText("shore-server");
-    fireEvent.click(screen.getByText("Save Configuration"));
+    fireEvent.click(await screen.findByText("cli1"));
+    fireEvent.click(screen.getByLabelText(/Require Management API Token/));
+    fireEvent.click(screen.getByText("Save Changes"));
+    await waitFor(() => expect(openings).toBe(2));
     expect(await screen.findByText("Saved.")).toBeVisible();
-    expect(screen.getByText("Loading configuration...")).toBeVisible();
-    expect(openings).toBe(2);
-  });
+    expect(screen.getByText("srv1")).toBeVisible();
+    // The second card is still the open one.
+    expect(currentRjsfFormData().name).toBe("cli1");
+    expect(screen.getByLabelText(/Require Management API Token/)).toBeChecked();
+    expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
+    expect(apiFetch).toHaveBeenCalledTimes(2);
 
-  test("what a save has led to is told until the settings could be loaded", async () => {
-    apiFetch
-      .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
-      .mockResolvedValueOnce(makeErr(503, "Starting"))
-      .mockResolvedValueOnce(makeErr(503, "Starting"));
-    render(React.createElement(SignalK));
-    await screen.findByText("shore-server");
-    fireEvent.click(screen.getByText("Save Configuration"));
-
-    // Also when the user leaves the settings and comes back.
-    for (let turn = 0; turn < 2; turn++) {
-      await screen.findByText(/Starting/);
-      expect(screen.getByText("Saved.")).toHaveClass("skel-alert-success");
-      if (turn === 0) {
-        await choose(OTHER_PLUGIN, "Other plugin");
-        window.location.hash = SETTINGS;
-      }
-    }
-    fireEvent.click(screen.getByText("Try again"));
-    await screen.findByText("shore-server");
-    expect(screen.getByText("Saved.")).toBeVisible();
-    expect(openings).toBe(2);
-
+    // Later they come from the server, and the message has been told.
     await choose(OTHER_PLUGIN, "Other plugin");
     await choose(SETTINGS, "shore-server");
     expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
-    expect(openings).toBe(2);
   });
 
-  test("a panel that is closed asks for nothing more, and does not count as told", async () => {
+  test("a save soon after another one hands over its settings, too", async () => {
     let answer;
     apiFetch
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
+      .mockResolvedValueOnce(makeOk({ success: true, message: "First." }))
       .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     render(React.createElement(SignalK));
     await screen.findByText("shore-server");
     jest.useFakeTimers();
+    const pass = (time) => act(() => jest.advanceTimersByTimeAsync(time));
     fireEvent.click(screen.getByText("Save Configuration"));
-    // The first panel is closed with the page of Signal K, and would go on after 3 seconds.
-    for (const time of [0, 100, 3_100]) {
-      await act(() => jest.advanceTimersByTimeAsync(time));
+    await pass(0);
+    await pass(9_000);
+    expect(screen.getByText("First.")).toBeVisible();
+    fireEvent.click(screen.getByText("Save Configuration"));
+    window.location.hash = OTHER_PLUGIN;
+    await pass(100);
+    answer(makeOk({ success: true, message: "Second." }));
+    await pass(2_000);
+    window.location.hash = SETTINGS;
+    await pass(100);
+    await pass(100);
+    jest.useRealTimers();
+    expect(await screen.findByText("Second.")).toBeVisible();
+    expect(screen.getByText("shore-server")).toBeVisible();
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+  });
+
+  /** A save that fails. The settings are read again when they are opened the next time. */
+  async function failToSave() {
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeErr(500, "Disk full"));
+    render(React.createElement(SignalK));
+    await screen.findByText("shore-server");
+    fireEvent.click(screen.getByText("Save Configuration"));
+    await screen.findByText("Disk full");
+    await choose(OTHER_PLUGIN, "Other plugin");
+  }
+  const FAILED = "The last save ended with an error: Disk full";
+
+  test("what a save has led to is told until the settings could be loaded", async () => {
+    await failToSave();
+    apiFetch
+      .mockResolvedValueOnce(makeErr(503, "Starting"))
+      .mockResolvedValueOnce(makeErr(503, "Starting"));
+    // Also when the user leaves the settings and comes back once more.
+    for (let turn = 0; turn < 2; turn++) {
+      window.location.hash = SETTINGS;
+      await screen.findByText(/Starting/);
+      expect(screen.getByText(FAILED)).toHaveClass("skel-alert-error");
+      if (turn === 0) {
+        await choose(OTHER_PLUGIN, "Other plugin");
+      }
     }
+    fireEvent.click(screen.getByText("Try again"));
+    await screen.findByText("shore-server");
+    expect(screen.getByText(FAILED)).toBeVisible();
+
+    await choose(OTHER_PLUGIN, "Other plugin");
+    await choose(SETTINGS, "shore-server");
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+    expect(openings).toBe(2);
+  });
+
+  test("a panel that is closed asks for nothing more, and does not count as told", async () => {
+    await failToSave();
+    let answer;
+    apiFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    jest.useFakeTimers();
+    // The first panel is closed with the page of Signal K, and would go on after 3 seconds.
+    await act(async () => {
+      window.location.hash = SETTINGS;
+      await jest.advanceTimersByTimeAsync(100);
+    });
+    await act(() => jest.advanceTimersByTimeAsync(3_100));
     jest.useRealTimers();
     expect(openings).toBe(2);
     expect(apiFetch).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(FAILED)).toBeVisible();
+    expect(screen.getByText("Loading configuration...")).toBeVisible();
 
     // The second one is closed before it has its settings.
     await choose(OTHER_PLUGIN, "Other plugin");
     await act(async () => answer(makeOk(ONE_SERVER)));
     await choose(SETTINGS, "shore-server");
-    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(screen.getByText(FAILED)).toBeVisible();
   });
 
   test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
@@ -733,7 +777,8 @@ describe("PluginConfigurationPanel", () => {
     render(React.createElement(PluginConfigurationPanel));
     await screen.findByText("shore-server");
     jest.useFakeTimers();
-    fireEvent.click(screen.getByText("Save Configuration"));
+    fireEvent.click(screen.getByLabelText(/Require Management API Token/));
+    fireEvent.click(screen.getByText("Save Changes"));
     await act(() => jest.advanceTimersByTimeAsync(0));
     expect(screen.getByText("Loading configuration...")).toBeVisible();
     await act(() => jest.advanceTimersByTimeAsync(3_000));
@@ -744,6 +789,7 @@ describe("PluginConfigurationPanel", () => {
       screen.getByText(/^Go to another page of Signal K and come back before you use a switch/)
     ).toBeVisible();
     expect(window.location.hash).toBe(SETTINGS);
+    expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
   });
 
   test("scrolls to what it says about a save, once", async () => {
@@ -1080,7 +1126,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await opensAgain();
+    await opensAgain("edge");
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved).not.toHaveProperty("useValueDedup");
@@ -1157,48 +1203,36 @@ describe("PluginConfigurationPanel", () => {
       });
     }
 
-    /** After a change of the token, the settings stay, because the page may send the old one still. */
-    function expectSettingsOnScreen(note) {
-      expect(screen.getByText("shore-server")).toBeVisible();
+    const FORM = "Save token and retry";
+
+    /** The settings are shown again without a request, so it does not matter which token counts now. */
+    async function goesOn(note) {
+      await opensAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
       expect(screen.getByText(note)).toBeVisible();
-      expect(
-        screen.getByText(/^Go to another page of Signal K and come back before you use a switch/)
-      ).toBeVisible();
       expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
-      expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
-      expect(openings).toBe(1);
+      expect(screen.queryByText(FORM)).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Go to another page of Signal K/)).not.toBeInTheDocument();
+      expect(apiFetch.mock.calls.at(-1)[1].method).toBe("POST");
     }
-
-    /** The text tells what the user sees then: the settings, or the form for the token. */
-    async function comesBack(text) {
-      const requests = apiFetch.mock.calls.length;
-      await choose(OTHER_PLUGIN, "Other plugin");
-      await choose(SETTINGS, text);
-      expect(openings).toBe(2);
-      expect(screen.getByText("Saved.")).toBeVisible();
-      // The page does not send by itself what the server refuses now, because that blocks an address
-      // that sends too many of these.
-      expect(apiFetch).toHaveBeenCalledTimes(requests + (text === "shore-server" ? 1 : 0));
-    }
-
-    const FORM = "Save token and retry";
 
     test("saving a new token stores it in the browser and says so", async () => {
       await saveNewToken();
-      expectSettingsOnScreen(/new management token was stored in this browser/);
+      await goesOn(/new management token was stored in this browser/);
+      expect(screen.getByLabelText("Management API Token")).toHaveValue("new-token");
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
-      await comesBack("shore-server");
       fireEvent.click(screen.getByText("Forget stored token"));
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     });
 
     test("the next save is an ordinary one again", async () => {
       await saveNewToken();
+      await goesOn(/new management token was stored in this browser/);
       apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved again." }));
       fireEvent.click(screen.getByText("Save Configuration"));
-      await opensAgain();
-      expect(screen.getByText("Saved again.")).toBeVisible();
+      expect(await screen.findByText("Saved again.")).toBeVisible();
+      expect(openings).toBe(3);
+      expect(document.querySelector(".skel-token-note")).not.toBeInTheDocument();
     });
 
     test.each([
@@ -1207,81 +1241,76 @@ describe("PluginConfigurationPanel", () => {
         { managementTokenFromEnvironment: true },
         /environment variable takes priority/
       ],
-      ["without a restart", { restarting: false, switchedOff: false }, /when the plugin restarts/]
+      [
+        "without a restart",
+        { restarting: false, switchedOff: false },
+        /takes effect when the plugin/
+      ]
     ])("a token saved %s keeps the browser's working token", async (_name, response, note) => {
       window.localStorage.setItem(TOKEN_KEY, "working-token");
       await saveNewToken(makeOk({ ...SAVED, ...response }));
-      serverToken = "working-token";
-      expectSettingsOnScreen(note);
+      await goesOn(note);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("working-token");
-      await comesBack("shore-server");
     });
 
-    test("a token saved while the plugin is switched off is asked for, and not stored", async () => {
+    test("a token saved while the plugin is switched off is asked for by the next save", async () => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
       // What is entered now would be lost, because the settings are opened again.
       expect(screen.getByLabelText("Management API Token")).toBeDisabled();
-      await act(async () => answer(makeOk({ ...SAVED, restarting: false, switchedOff: true })));
-      expectSettingsOnScreen("The server asks for the new management token from now on.");
+      answer(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
+      await goesOn(/^The server asks for the new management token from now on/);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("old-token");
 
-      await comesBack(FORM);
+      apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
+      fireEvent.click(screen.getByText("Save Configuration"));
+      // The form is where the message is, and that is where the page scrolls to.
+      const form = await screen.findByLabelText("Management token entry");
+      expect(form.previousElementSibling).toHaveTextContent("Management token required/invalid.");
       fireEvent.change(screen.getByLabelText("Management API token"), {
         target: { value: "new-token" }
       });
+      apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved again." }));
       fireEvent.click(screen.getByText(FORM));
-      expect(await screen.findByText("shore-server")).toBeVisible();
+      expect(await screen.findByText("Saved again.")).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
     });
 
-    test("a user who has left before a new token counts is asked for it, too", async () => {
+    test.each([
+      ["at once", 9_000, "Saved.", 2],
+      ["after somebody else can have changed them, and reads them", 10_100, FORM, 3]
+    ])("a user who comes back to the settings %s", async (_name, time, text, requests) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
       await choose(OTHER_PLUGIN, "Other plugin");
-      await choose(SETTINGS, "Loading configuration...");
-      answer(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
-      expect(await screen.findByText(FORM)).toBeVisible();
+      jest.useFakeTimers();
+      await act(async () => {
+        answer(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
+        await jest.advanceTimersByTimeAsync(time);
+      });
+      jest.useRealTimers();
+      window.location.hash = SETTINGS;
+      expect(await screen.findByText(text)).toBeVisible();
+      expect(screen.getByText("Saved.")).toBeVisible();
+      expect(screen.getByText(/^The server asks for the new management token/)).toBeVisible();
       expect(openings).toBe(2);
-      expect(apiFetch).toHaveBeenCalledTimes(2);
-      // The user can still try it.
-      serverToken = "old-token";
-      fireEvent.click(screen.getByText("Try again"));
-      expect(await screen.findByText("shore-server")).toBeVisible();
+      expect(apiFetch).toHaveBeenCalledTimes(requests);
     });
 
     test.each([
       ["gets the old one from elsewhere", { token: "old-token" }, false, /change it there, too/],
       ["cannot store it", undefined, true, /refused to store the new management token/]
-    ])("asks for a new token when the page %s", async (_name, auth, isBlocked, note) => {
+    ])("says what to do when the page %s", async (_name, auth, isBlocked, note) => {
       window.__EDGE_LINK_AUTH__ = auth;
       if (isBlocked) {
         blockStorage();
       }
-      // The first try is refused. The user puts the token of the page right, and saves again.
-      await saveNewToken(makeErr(401, "Unauthorized"));
-      expect(await screen.findByText(FORM)).toBeVisible();
-      apiFetch.mockResolvedValueOnce(makeOk(SAVED));
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
-      expectSettingsOnScreen(note);
+      await saveNewToken();
+      await goesOn(note);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe(isBlocked ? null : "new-token");
       expect(screen.queryAllByText("Forget stored token")).toHaveLength(isBlocked ? 0 : 1);
-      await comesBack(FORM);
-      expect(screen.getByText(note)).toBeVisible();
-      // With the new one, it opens the settings at once.
-      window.__EDGE_LINK_AUTH__ = { token: "new-token" };
-      await comesBack("shore-server");
-    });
-
-    test("a page that has sent the new token already is not asked for it", async () => {
-      // The server had no token before, so it took every request.
-      window.__EDGE_LINK_AUTH__ = { token: "new-token" };
-      await saveNewToken(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
-      await comesBack("shore-server");
     });
 
     // The first token is that of the page, the second one is what another tab has stored before.
@@ -1303,8 +1332,8 @@ describe("PluginConfigurationPanel", () => {
         let answer;
         await saveNewToken(new Promise((resolve) => (answer = resolve)));
         window.localStorage.setItem(TOKEN_KEY, meanwhile);
-        await act(async () => answer(makeOk(SAVED)));
-        expectSettingsOnScreen(note);
+        answer(makeOk(SAVED));
+        await goesOn(note);
         expect(window.localStorage.getItem(TOKEN_KEY)).toBe(kept);
       }
     );
@@ -1366,8 +1395,7 @@ describe("PluginConfigurationPanel", () => {
       answer(makeOk({ success: true, message: "Saved." }));
       await opensAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
-      // To read the settings, to save them, and to read them again.
-      expect(apiFetch).toHaveBeenCalledTimes(3);
+      expect(apiFetch).toHaveBeenCalledTimes(2);
     });
 
     test("saving with the redacted token unchanged stores nothing", async () => {
@@ -1521,7 +1549,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await opensAgain();
+    await opensAgain("fleet-client");
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved.fleetSharing?.enabled).not.toBe(true);

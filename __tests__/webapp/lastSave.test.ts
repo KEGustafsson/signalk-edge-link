@@ -58,12 +58,7 @@ test("goes on after 3 seconds when Signal K stays on its page", async () => {
 });
 
 test("keeps what a save has led to until that is forgotten", () => {
-  const notice: Notice = {
-    type: "success",
-    message: "Saved.",
-    tokenNote: null,
-    replacedToken: null
-  };
+  const notice: Notice = { type: "success", message: "Saved.", tokenNote: null };
   expect(readNotice()).toBeNull();
   tellLater(notice);
   // React can render twice before the page is on screen.
