@@ -1,6 +1,6 @@
 "use strict";
 
-import { writeFileSync } from "fs";
+import { existsSync, renameSync, writeFileSync } from "fs";
 import { join } from "path";
 import createRoutes = require("./routes");
 import { createConnectionManager } from "./app/connection-manager";
@@ -15,15 +15,15 @@ const pkg = require("../package.json");
  * signalk-plugin-enabled-by-default, but it also empties stored options that do not say whether
  * the plugin is on, or that have a syntax error.
  */
-function switchOnNewInstall(configPath: string): void {
+function switchOnNewInstall(app: SignalKApp, configPath: string): void {
+  const file = join(configPath, "plugin-config-data", `${pkg.name}.json`);
+  if (existsSync(file)) return;
   try {
-    writeFileSync(
-      join(configPath, "plugin-config-data", `${pkg.name}.json`),
-      JSON.stringify({ enabled: true, configuration: {} }),
-      { flag: "wx" }
-    );
-  } catch {
-    // There are options already, or Signal K cannot write them either.
+    // With its name at the end only, the file is never there in part.
+    writeFileSync(`${file}.new`, JSON.stringify({ enabled: true, configuration: {} }));
+    renameSync(`${file}.new`, file);
+  } catch (err: unknown) {
+    app.error(`The new install stays switched off: ${(err as Error).message}`);
   }
 }
 
@@ -35,7 +35,7 @@ module.exports = function createPlugin(app: SignalKApp) {
   plugin.description = pkg.description;
 
   if (app.config) {
-    switchOnNewInstall(app.config.configPath);
+    switchOnNewInstall(app, app.config.configPath);
   }
 
   // ── Status helpers ────────────────────────────────────────────────────────

@@ -53,6 +53,12 @@ describe("connection manager", () => {
     expect(app.error).not.toHaveBeenCalled();
   });
 
+  test("a damaged list of connections is an error", async () => {
+    await plugin.start({ connections: { name: "Shore" } });
+    expect(app.setPluginError).toHaveBeenCalledWith(expect.stringContaining("not a list"));
+    expect(app.error).toHaveBeenCalledWith(expect.stringContaining("not a list"));
+  });
+
   test("legacy flat config with serverType: false starts a client", async () => {
     await plugin.start({
       serverType: false,

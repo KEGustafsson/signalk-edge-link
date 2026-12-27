@@ -204,13 +204,13 @@ curl -s -H "$T" "http://relay:3000/plugins/signalk-edge-link/connections/$id/met
 
 ## Management API
 
-| Symptom                                                                                  | Cause                                                     | Fix                                                                                     |
-| ---------------------------------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `401` on every route, Prometheus scrape failing                                          | A `managementApiToken` is set, so every route requires it | Send the token in `X-Edge-Link-Token` or `Authorization: Bearer`; update scrape configs |
-| `403` on every route                                                                     | `requireManagementApiToken: true` and no token configured | Configure a token                                                                       |
-| `429`                                                                                    | More than 120 requests per minute from one IP             | Poll less often                                                                         |
-| `503 Plugin not started`                                                                 | The plugin is stopped or still starting                   | Enable or restart the plugin                                                            |
-| `404 Not available in server mode` on `/congestion`, `/delta-timer`, `/bonding/failover` | Those routes need a client connection                     | Call them on the client node                                                            |
+| Symptom                                                                                  | Cause                                                       | Fix                                                                                     |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `401` on every route, Prometheus scrape failing                                          | A `managementApiToken` is set, so every route requires it   | Send the token in `X-Edge-Link-Token` or `Authorization: Bearer`; update scrape configs |
+| `403` on every route                                                                     | `requireManagementApiToken: true` and no token configured   | Configure a token                                                                       |
+| `429`                                                                                    | More than 120 requests per minute from one IP               | Poll less often                                                                         |
+| `503 Plugin not started`                                                                 | The plugin is stopped, still starting, or has no connection | Enable or restart the plugin, or set up a connection                                    |
+| `404 Not available in server mode` on `/congestion`, `/delta-timer`, `/bonding/failover` | Those routes need a client connection                       | Call them on the client node                                                            |
 
 Details: [management-tools.md](management-tools.md), [api-reference.md](api-reference.md).
 

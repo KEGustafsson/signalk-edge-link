@@ -206,7 +206,7 @@ function register(router: Router, ctx: RouteContext): void {
         !matchedPersisted.secretKey
       ) {
         throw new Error(
-          `connections[${index}] (${connection.name || "unnamed"} ${connection.serverType || "unknown"} ${connection.udpPort || "unknown"}) has redacted secretKey, but no stored secretKey exists for this connection identity`
+          `connections[${index}] (${connection.name || "unnamed"} ${connection.serverType || "unknown"} ${connection.udpPort || "unknown"}) has redacted secretKey, but no stored secretKey exists for this connection identity. If you gave it a new name, save it with the old one first.`
         );
       }
 
@@ -438,7 +438,7 @@ function register(router: Router, ctx: RouteContext): void {
           return res.json({
             success: true,
             message:
-              "Configuration saved. The plugin is switched off: turn on “Enabled” on its settings page to use it.",
+              "Configuration saved. To use it, turn on “Enabled” on the settings page of the plugin.",
             restarting: false,
             managementTokenFromEnvironment: managementTokenFromEnvironment()
           });

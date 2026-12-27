@@ -16,11 +16,13 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(configPath, { recursive: true, force: true }));
 
-const load = () => createPlugin({ debug: jest.fn(), error: jest.fn(), config: { configPath } });
+const error = jest.fn();
+const load = () => createPlugin({ debug: jest.fn(), error, config: { configPath } });
 
 test("after the install, the plugin is on, without a connection", () => {
   load();
   expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ enabled: true, configuration: {} });
+  expect(fs.readdirSync(path.dirname(file))).toHaveLength(1);
 });
 
 // Signal K's own setting for a plugin that is on after the install would empty the first two.
@@ -34,7 +36,8 @@ test.each([
   expect(fs.readFileSync(file, "utf8")).toBe(options);
 });
 
-test("a folder that cannot be written does not stop the plugin", () => {
+test("when the file cannot be written, the log says so, and the plugin works", () => {
   fs.rmSync(path.dirname(file), { recursive: true });
   expect(load()).toHaveProperty("start");
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("stays switched off"));
 });

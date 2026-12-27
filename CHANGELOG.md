@@ -51,7 +51,7 @@ time: boats, shore server and relays.
   own address.
 - The plugin is on after the install, and waits for a connection. Before, it was off, and the
   first save on the settings page left it off, without a switch to turn it on until the page
-  was loaded again.
+  was loaded again. The update also turns it on where nothing was ever saved.
 - The Webapps list and the App Store show the name "Signal K Edge Link" instead of
   "Edge Link Configuration". The App Store shows the new dashboard, and the first
   picture of the README, which was missing there.
@@ -104,9 +104,9 @@ time: boats, shore server and relays.
   save now.
 - The settings page refused to save a connection without a name, as older versions stored it:
   "no stored secretKey exists for this connection identity". It finds the stored key now.
-- A management API token that was set while the plugin was switched off counted at once, but
-  the browser kept the old one and was asked for the new one with its next request. It
-  stores the new one now.
+- A management API token that was set on the settings page while the plugin was switched off
+  counted at once, but the browser kept the old one and was asked for the new one with its
+  next request. It stores the new one now.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

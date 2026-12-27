@@ -108,9 +108,10 @@ const REDACTED_SECRET = "[redacted]";
 /**
  * After a save that changed managementApiToken, store it in this browser so
  * later requests authenticate: the server checks it from now on, also while the
- * plugin is switched off. Returns what to tell. Not when the server reports
+ * plugin is switched off. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
- * browser's working token with the saved one would lock the panel out.
+ * browser's working token with the saved one would lock the panel out. Returns
+ * what to tell the user.
  */
 function adoptSavedToken(token: string, envOverrides: boolean): string {
   if (envOverrides) {
@@ -416,7 +417,7 @@ function connectionUsesAdvanced(conn: ConnectionData): boolean {
 // plugins that may inject CSS into the same admin panel page.
 
 const css = `
-.skel-config { font-family: inherit; }
+.skel-config { font-family: inherit; border: 0; margin: 0; padding: 0; min-width: 0; }
 .skel-dirty-banner {
   display: flex;
   align-items: center;
@@ -1070,7 +1071,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   }
 
   return (
-    <div className="skel-config">
+    // The page loads again after a save, so nothing can be entered while one is under way.
+    <fieldset className="skel-config" disabled={saveStatus?.type === "saving"}>
       <style>{css}</style>
 
       <p className="skel-intro">
@@ -1212,7 +1214,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           {connections.filter((c) => c.serverType !== "server").length !== 1 ? "s" : ""}
         </span>
       </div>
-    </div>
+    </fieldset>
   );
 }
 

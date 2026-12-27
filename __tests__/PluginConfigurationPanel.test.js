@@ -978,24 +978,22 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
-    // The server checks a stored token at once also while the plugin is switched off.
-    test.each([
-      ["restarts", true],
-      ["is switched off", false]
-    ])("a token saved when the plugin %s is stored in the browser", async (_name, restarting) => {
-      window.localStorage.setItem(TOKEN_KEY, "running-token");
+    // The server checks a stored token at once, also while the plugin is switched off.
+    test("a token saved while the plugin is switched off is stored in the browser", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "old-token");
+      let answer;
       apiFetch
         .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting }));
+        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
       render(React.createElement(PluginConfigurationPanel));
       await waitFor(() => screen.getByText("shore-server"));
+      const field = screen.getByLabelText("Management API Token");
+      fireEvent.change(field, { target: { value: "next-token" } });
+      fireEvent.click(screen.getByText("Save Changes"));
+      // What is entered now would be lost, because the page loads again.
+      expect(field).toBeDisabled();
 
-      fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "next-token" }
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
+      answer(makeOk({ success: true, message: "Saved.", restarting: false }));
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");

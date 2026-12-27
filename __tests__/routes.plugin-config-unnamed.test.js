@@ -26,8 +26,7 @@ async function save(stored, change) {
   const { body } = await invoke(router.routes.get("GET /plugin-config"), makeReq());
   const sent = change(body.configuration);
   const res = await invoke(router.routes.get("POST /plugin-config"), makeReq(sent));
-  expect(res.body).toMatchObject({ success: true });
-  return restart.mock.calls[0][0].connections;
+  return res.body.success ? restart.mock.calls[0][0].connections : res.body.error;
 }
 
 // The plugin runs an unnamed connection as "default" in the older layout, with one connection at
@@ -40,6 +39,13 @@ test.each([
     connections: [{ ...unnamed, connectionId: "new", name, secretKey: "[redacted]" }]
   }));
   expect(saved).toEqual([{ ...unnamed, connectionId: "new", name }]);
+});
+
+test("a new name has to wait for the next save, or the runtime files would stay behind", async () => {
+  const error = await save(unnamed, () => ({
+    connections: [{ ...unnamed, connectionId: "new", name: "Boat", secretKey: "[redacted]" }]
+  }));
+  expect(error).toMatch(/If you gave it a new name, save it with the old one first/);
 });
 
 test("an unnamed connection keeps its key, and in the older layout its name, as it was read", async () => {

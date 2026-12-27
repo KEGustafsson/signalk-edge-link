@@ -955,7 +955,11 @@ describe("SignalK Data Connector Plugin", () => {
 
       expect(mockApp.savePluginOptions).toHaveBeenCalled();
       expect(mockRes.json).toHaveBeenCalledWith(
-        expect.objectContaining({ success: true, restarting: false })
+        expect.objectContaining({
+          success: true,
+          message: expect.stringContaining("turn on “Enabled”"),
+          restarting: false
+        })
       );
     });
 
