@@ -2,7 +2,11 @@
 
 All notable changes to signalk-edge-link are documented here.
 
-## [Unreleased]
+## [5.0.0] - 2026-12-27
+
+A new dashboard. And every Advanced (v3) packet is now bound to its client, so a
+single recorded packet can no longer make a server refuse the data of a client. For
+that, boats, shore server and relays need this version at the same time.
 
 ### Breaking
 
