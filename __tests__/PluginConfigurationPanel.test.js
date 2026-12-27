@@ -197,10 +197,8 @@ describe("PluginConfigurationPanel", () => {
     serverToken = null;
     apiFetch
       .mockReset()
-      .mockImplementation(async () =>
-        [null, getAuthToken()].includes(serverToken)
-          ? makeOk(ONE_SERVER)
-          : makeErr(401, "Unauthorized")
+      .mockImplementation(async (_url, _init, token = getAuthToken()) =>
+        [null, token].includes(serverToken) ? makeOk(ONE_SERVER) : makeErr(401, "Unauthorized")
       );
   });
 
@@ -613,27 +611,41 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument();
   });
 
-  test("after a save, the settings stay as they are, without a request for them", async () => {
+  test("after a save, the settings come from the server, and the same card is open", async () => {
+    // Another tab has renamed the client meanwhile.
+    const [server, client] = TWO_CONNECTIONS.configuration.connections;
+    const connections = [server, { ...client, name: "renamed" }];
     apiFetch
       .mockResolvedValueOnce(makeOk(TWO_CONNECTIONS))
-      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
+      .mockResolvedValueOnce(makeOk({ success: true, configuration: { connections } }));
     render(React.createElement(SignalK));
     fireEvent.click(await screen.findByText("cli1"));
-    fireEvent.click(screen.getByLabelText(/Require Management API Token/));
-    fireEvent.click(screen.getByText("Save Changes"));
-    await waitFor(() => expect(openings).toBe(2));
-    expect(await screen.findByText("Saved.")).toBeVisible();
-    expect(screen.getByText("srv1")).toBeVisible();
-    // The second card is still the open one.
-    expect(currentRjsfFormData().name).toBe("cli1");
-    expect(screen.getByLabelText(/Require Management API Token/)).toBeChecked();
-    expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
-    expect(apiFetch).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByText("Save Configuration"));
+    expect(await screen.findByText("renamed")).toBeVisible();
+    expect(openings).toBe(2);
+    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(currentRjsfFormData().name).toBe("renamed");
 
-    // Later they come from the server, and the message has been told.
     await choose(OTHER_PLUGIN, "Other plugin");
     await choose(SETTINGS, "shore-server");
     expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
+    expect(currentRjsfFormData().name).toBe("shore-server");
+  });
+
+  test("after a failed save, the first card is open, because a new one can be gone", async () => {
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeErr(500, "Disk full"));
+    render(React.createElement(SignalK));
+    await screen.findByText("shore-server");
+    fireEvent.click(screen.getByText("+ Add Client"));
+    fireEvent.click(screen.getByText("Save Changes"));
+    await screen.findByText("Disk full");
+    await choose(OTHER_PLUGIN, "Other plugin");
+    window.location.hash = SETTINGS;
+    await opensAgain();
+    expect(currentRjsfFormData().name).toBe("shore-server");
   });
 
   /** A save that fails. The settings are read again when they are opened the next time. */
@@ -1122,7 +1134,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await opensAgain("edge");
+    await opensAgain();
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved).not.toHaveProperty("useValueDedup");
@@ -1186,9 +1198,9 @@ describe("PluginConfigurationPanel", () => {
 
     const SAVED = { success: true, message: "Saved." };
 
-    /** Save a new token that the server asks for at once. */
-    async function saveNewToken(answer = makeOk(SAVED)) {
-      serverToken = "new-token";
+    /** Save a new token. By default, the server asks for it at once. */
+    async function saveNewToken(answer = makeOk(SAVED), asksFor = "new-token") {
+      serverToken = asksFor;
       apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockReturnValueOnce(answer);
       render(React.createElement(SignalK));
       await screen.findByText("shore-server");
@@ -1201,7 +1213,7 @@ describe("PluginConfigurationPanel", () => {
 
     const FORM = "Save token and retry";
 
-    /** The settings are shown again without a request, so it does not matter which token counts now. */
+    /** The settings are there again, and no request had a token that the server does not take. */
     async function goesOn(note) {
       await opensAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
@@ -1209,13 +1221,12 @@ describe("PluginConfigurationPanel", () => {
       expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
       expect(screen.queryByText(FORM)).not.toBeInTheDocument();
       expect(screen.queryByText(/^Go to another page of Signal K/)).not.toBeInTheDocument();
-      expect(apiFetch.mock.calls.at(-1)[1].method).toBe("POST");
+      expect(apiFetch).toHaveBeenCalledTimes(3);
     }
 
     test("saving a new token stores it in the browser and says so", async () => {
       await saveNewToken();
       await goesOn(/new management token was stored in this browser/);
-      expect(screen.getByLabelText("Management API Token")).toHaveValue("new-token");
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
       fireEvent.click(screen.getByText("Forget stored token"));
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
@@ -1244,7 +1255,7 @@ describe("PluginConfigurationPanel", () => {
       ]
     ])("a token saved %s keeps the browser's working token", async (_name, response, note) => {
       window.localStorage.setItem(TOKEN_KEY, "working-token");
-      await saveNewToken(makeOk({ ...SAVED, ...response }));
+      await saveNewToken(makeOk({ ...SAVED, ...response }), "working-token");
       await goesOn(note);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("working-token");
     });
@@ -1273,20 +1284,52 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
     });
 
-    test("a user who has left the settings during a save gets them from the server", async () => {
+    test.each([
+      ["soon, and needs no token", 59_000, "shore-server"],
+      ["later, and is asked for the token", 60_100, FORM]
+    ])("a user who has left during such a save comes back %s", async (_name, time, text) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
       await choose(OTHER_PLUGIN, "Other plugin");
+      jest.useFakeTimers();
       await act(async () => {
         answer(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
+        await jest.advanceTimersByTimeAsync(time);
       });
+      jest.useRealTimers();
       window.location.hash = SETTINGS;
-      expect(await screen.findByText(FORM)).toBeVisible();
+      expect(await screen.findByText(text)).toBeVisible();
       expect(screen.getByText("Saved.")).toBeVisible();
       expect(screen.getByText(/^The server asks for the new management token/)).toBeVisible();
       expect(openings).toBe(2);
       expect(apiFetch).toHaveBeenCalledTimes(3);
+    });
+
+    test("a token that another tab has stored since the save counts more than its own", async () => {
+      let answer;
+      await saveNewToken(new Promise((resolve) => (answer = resolve)), "newest-token");
+      await choose(OTHER_PLUGIN, "Other plugin");
+      await act(async () => answer(makeOk(SAVED)));
+      window.localStorage.setItem(TOKEN_KEY, "newest-token");
+      window.location.hash = SETTINGS;
+      await opensAgain();
+      expect(apiFetch).toHaveBeenCalledTimes(3);
+    });
+
+    test("after such a save, the token that the user enters counts", async () => {
+      window.localStorage.setItem(TOKEN_KEY, "old-token");
+      // A page of Signal K that was opened before the save has set the old one again.
+      await saveNewToken(makeOk({ ...SAVED, restarting: false, switchedOff: true }), "old-token");
+      const field = await screen.findByLabelText("Management API token");
+      const note = document.getElementsByClassName("skel-token-note");
+      expect(note).toHaveLength(0);
+      fireEvent.change(field, { target: { value: "old-token" } });
+      fireEvent.click(screen.getByText(FORM));
+      expect(await screen.findByText("shore-server")).toBeVisible();
+      expect(screen.getByText("Saved.")).toBeVisible();
+      expect(note).toHaveLength(0);
+      expect(apiFetch).toHaveBeenCalledTimes(4);
     });
 
     test.each([
@@ -1308,6 +1351,7 @@ describe("PluginConfigurationPanel", () => {
     const NOT_STORED = /^Another tab of this browser has stored another management token/;
     test.each([
       ["a newer token", "old-token", "old-token", "newest-token", "newest-token", NOT_STORED],
+      ["one that this page does not use", "page-token", "", "newest", "newest", NOT_STORED],
       ["the new token, too", "old-token", "old-token", "new-token", "new-token", STORED],
       ["the token of this page", "page-token", "", "page-token", "new-token", STORED],
       ["the token from before", "page-token", "old-token", "old-token", "new-token", STORED],
@@ -1320,7 +1364,7 @@ describe("PluginConfigurationPanel", () => {
           window.__EDGE_LINK_AUTH__ = { token: page };
         }
         let answer;
-        await saveNewToken(new Promise((resolve) => (answer = resolve)));
+        await saveNewToken(new Promise((resolve) => (answer = resolve)), kept);
         window.localStorage.setItem(TOKEN_KEY, meanwhile);
         answer(makeOk(SAVED));
         await goesOn(note);
@@ -1541,7 +1585,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await opensAgain("fleet-client");
+    await opensAgain();
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved.fleetSharing?.enabled).not.toBe(true);

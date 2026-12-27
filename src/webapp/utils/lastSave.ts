@@ -1,18 +1,18 @@
-import type { Settings } from "../components/PluginConfigurationPanel";
-
 /** What a save has led to. The settings say it when they are opened the next time. */
 export interface Notice {
   type: "success" | "error";
   message: string;
   tokenNote: string | null;
-  /** The panel that Signal K opens after a save goes on with these, as if it had stayed on screen. */
-  settings: Settings | null;
+  /** The index of the connection whose settings were open. */
+  openCard: number | null;
+  /** The token that the server asks for since the save, and that of the page before it. */
+  newToken: { token: string; replaces: string } | null;
 }
 
 /** The browser itself waits minutes for a server that is gone. */
 const WAIT_FOR_SAVE_MS = 5_000;
 const WAIT_FOR_SIGNALK_MS = 3_000;
-const KEEP_SETTINGS_MS = 5_000;
+const KEEP_TOKEN_MS = 60_000;
 /** The start page of Signal K. */
 const ANOTHER_PAGE = "#/dashboard";
 
@@ -34,10 +34,9 @@ export function lastSaveHasEnded(): Promise<boolean | null> {
 
 export function tellLater(result: Notice): void {
   notice = result;
-  // Later, somebody else can have changed them.
   setTimeout(() => {
-    result.settings = null;
-  }, KEEP_SETTINGS_MS);
+    result.newToken = null;
+  }, KEEP_TOKEN_MS);
 }
 
 export function readNotice(): Notice | null {
