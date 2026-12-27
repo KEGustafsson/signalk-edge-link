@@ -10,7 +10,7 @@ How to set up each topology and run the plugin day to day. Installation and the 
 2. [How Data Flows](#2-how-data-flows)
 3. [Requirements](#3-requirements)
 4. [Installation](#4-installation)
-5. [Quick Start — Minimal Setup](#5-quick-start--minimal-setup)
+5. [First Connection](#5-first-connection)
 6. [Basic or Advanced](#6-basic-or-advanced)
 7. [Connections](#7-connections)
 8. [Runtime Configuration Files](#8-runtime-configuration-files)
@@ -64,22 +64,9 @@ See the [README](../README.md#requirements).
 
 See the [README](../README.md#install).
 
-## 5. Quick Start — Minimal Setup
+## 5. First Connection
 
-The steps and the configuration of both servers are in the [README](../README.md#quick-start).
-
-Saving restarts an enabled plugin; no separate restart is needed. The default `protocolVersion` is `1` (Basic), so a configuration written by hand needs `3` for Advanced.
-
-To check the link from the command line:
-
-```bash
-curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://vessel:3000/plugins/signalk-edge-link/metrics \
-  | jq '{sent:.stats.deltasSent, encErr:.stats.encryptionErrors, ready:.status.readyToSend}'
-curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://shore:3000/plugins/signalk-edge-link/metrics \
-  | jq '{rcvd:.stats.deltasReceived, encErr:.stats.encryptionErrors}'
-```
-
-The token header is needed only when a management token is configured ([section 14](#14-keys-and-access-control)).
+The steps and the configuration of both servers are in the [README](../README.md#quick-start). The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
 
 ## 6. Basic or Advanced
 

@@ -4,7 +4,7 @@ Future security, protocol and scaling design options, with their tradeoffs and p
 
 ## Current Baseline
 
-DATA, METADATA and FLEET_DATA payloads use AES-256-GCM with a random per-packet IV; control-packet payloads, including HELLO's JSON apart from its encrypted fields `fleet` and `vessel`, are plaintext and authenticated, not encrypted. Protocol v3 authenticates every packet with an HMAC-SHA256 tag that is bound to one run of one client. v1 has the GCM tag only, and no control packets. v2 was removed in 3.0.0.
+DATA, METADATA and FLEET_DATA payloads use AES-256-GCM with a random per-packet IV; control-packet payloads, including HELLO's JSON apart from its encrypted fields `fleet` and `vessel`, are plaintext and authenticated, not encrypted. Protocol v3 authenticates every packet with an HMAC-SHA256 tag that is, except for bonding probes, bound to one run of one client. v1 has the GCM tag only, and no control packets. v2 was removed in 3.0.0.
 
 `secretKey` must normalize to the same AES key on both peers. A 32-character ASCII key with `stretchAsciiKey` derives a different key than without it, so both peers must set `stretchAsciiKey` the same way.
 

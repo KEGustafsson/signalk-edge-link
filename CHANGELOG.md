@@ -6,7 +6,8 @@ All notable changes to signalk-edge-link are documented here.
 
 A new dashboard. And Advanced (v3) packets, except for bonding probes, are now bound to
 their client, so a single recorded packet can no longer shut a client out until it is
-restarted. For that, boats, shore server and relays need this version at the same time.
+restarted. For that, both ends of an Advanced connection need this version at the same
+time: boats, shore server and relays.
 
 ### Breaking
 
@@ -30,8 +31,8 @@ restarted. For that, boats, shore server and relays need this version at the sam
   fix it: a key, mode or version that differs, a server address that
   cannot be found, a server that never answered, stopped answering or replies
   from an unexpected address, or a bonding link that is down. A Basic (v1) client
-  gets no answers, so the dashboard cannot say whether its data arrives. The result
-  is `health` in `GET /connections` and the metrics responses.
+  gets no answers, so its own dashboard cannot say whether the data arrives. The
+  result is `health` in `GET /connections` and the metrics responses.
 - An Advanced (v3) server lists its clients by vessel name with their last
   contact, delay and loss (`peers` in the metrics responses), including vessels
   that went quiet.
@@ -49,7 +50,8 @@ restarted. For that, boats, shore server and relays need this version at the sam
   and the counters have their own pages. It works on a phone, and each page has its
   own address.
 - The Webapps list and the App Store show the name "Signal K Edge Link" instead of
-  "Edge Link Configuration".
+  "Edge Link Configuration". The App Store shows the new dashboard, and the first
+  picture of the README, which was missing there.
 
 ### Fixed
 

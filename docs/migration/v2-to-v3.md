@@ -34,7 +34,7 @@ The v2 wire protocol was removed in 3.0.0; a 3.0.0+ build cannot select it. See 
 
 ### Step 1: Upgrade the plugin on both peers
 
-Update from the Signal K App Store, or for a source install pull and rebuild as in the [README](../../README.md#install).
+Update from the Signal K App Store, or for a source install pull and rebuild as in [GUIDE.md](../GUIDE.md#18-upgrades-and-migration).
 
 **Both sides must run Advanced (v3) with the same key and the same plugin version** ([GUIDE.md](../GUIDE.md#18-upgrades-and-migration)). A peer left on Basic, or with another key, breaks the link and no data flows: a different `secretKey` or `stretchAsciiKey` shows in the server's `encryptionErrors`, a protocol mismatch in `malformedPackets` ([troubleshooting.md](../troubleshooting.md)). Change both ends in the same maintenance window.
 

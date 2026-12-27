@@ -5,7 +5,7 @@ Signal K Edge Link has two browser pages:
 | Page                    | Where                                                                                                                                            | Purpose                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
 | **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts the plugin when the server supports it.             |
-| **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/`                                                    | Whether each connection works, what to do if it does not, what a client sends, and the counters. |
+| **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/`                                                    | The state of each connection, what to do about a problem, what a client sends, and the counters. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).
 
@@ -72,6 +72,8 @@ The server diagnoses each connection and sends the result with the connection li
 | Waiting         | Nothing is wrong and nothing moves: just started, no sender yet, or instruments are off.                                                                                   |
 | Needs attention | It works in part, such as over one bonding link only or with many lost packets, every sender went quiet, or packets with another key arrive while no sender is in contact. |
 | Not working     | This connection delivers nothing.                                                                                                                                          |
+
+The list of connections shows these words. The page of a connection shows **Sending data** or **Receiving data** while it works, otherwise the reason.
 
 Three checks show how far a connection gets: it runs on this server, the other end is in contact, data moves. The first one that fails is where to look. Below a problem the page explains the cause and lists what to do, in the order to try it.
 
