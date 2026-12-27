@@ -85,7 +85,7 @@ export function makeUnknownSourceRefHandler(
 ): (count: number) => void {
   return (count: number) => {
     ctx.metrics.unknownSourceRefs = (ctx.metrics.unknownSourceRefs ?? 0) + count;
-    const now = Date.now();
+    const now = performance.now();
     if (now - session.lastSourceRefRequestAt < SOURCE_REF_RESEND_REQUEST_INTERVAL_MS) {
       return;
     }

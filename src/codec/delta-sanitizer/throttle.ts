@@ -29,8 +29,8 @@ export interface PathThrottleRule {
 }
 
 /**
- * Per-path throttle state. Holds the last sent timestamp and value for each
- * path so the next throttle decision can be made. Pass the same state
+ * Per-path throttle state. Holds the time (performance.now()) and value last sent
+ * for each path so the next throttle decision can be made. Pass the same state
  * object across successive throttleDelta() calls on a given connection.
  */
 export interface PathThrottleState {
@@ -166,7 +166,7 @@ export function throttleDelta(
   delta: Delta,
   throttleMap: Record<string, PathThrottleRule> | undefined,
   state: PathThrottleState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): Delta | null {
   if (!throttleMap || Object.keys(throttleMap).length === 0) return delta;
   if (!Array.isArray(delta.updates)) return delta;
@@ -199,7 +199,7 @@ export function throttleDeltaPayload(
   payload: DeltaPayload,
   throttleMap: Record<string, PathThrottleRule> | undefined,
   state: PathThrottleState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): DeltaPayload | null {
   if (!throttleMap || Object.keys(throttleMap).length === 0) return payload;
   return mapDeltaPayload(payload, (d) => throttleDelta(d, throttleMap, state, nowMs));

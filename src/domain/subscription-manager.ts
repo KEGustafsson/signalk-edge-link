@@ -88,8 +88,8 @@ interface SubscriptionContext {
   /** Error-callback-driven retry attempts within the current escalation
    *  window; escalates the backoff when async errors keep recurring. */
   errorRetryAttempt: number;
-  /** Timestamp (ms) of the last error-driven retry scheduling; used for the
-   *  quiet-period escalation reset. */
+  /** The performance.now() of the last error-driven retry scheduling; used for
+   *  the quiet-period escalation reset. */
   lastErrorRetryAt: number;
   /** True from a failed loadInitial() until a load succeeds. */
   initialLoadPending: boolean;
@@ -216,7 +216,7 @@ function createSubscriptionErrorHandler(
     // churn resubscribes every few seconds; a quiet period (or an operator
     // config change) starts the escalation over.
     if (!state.subscriptionRetryTimer) {
-      const now = Date.now();
+      const now = performance.now();
       if (now - ctx.lastErrorRetryAt > SUBSCRIPTION_ERROR_ESCALATION_RESET_MS) {
         ctx.errorRetryAttempt = 0;
       }
@@ -471,7 +471,7 @@ function processSubscriptionConfig(ctx: SubscriptionContext, config: unknown): v
     }
     // An operator-driven (re)subscribe starts the error-retry escalation over.
     ctx.errorRetryAttempt = 0;
-    ctx.lastErrorRetryAt = 0;
+    ctx.lastErrorRetryAt = -Infinity;
     // Commit the new metadata config AFTER a successful subscribe: swap
     // state.metaConfig, (re)start the periodic timer, and reset the diff
     // cache so the next snapshot represents the live state in full. We
@@ -517,7 +517,7 @@ export function createSubscriptionManager(deps: SubscriptionManagerDeps): Subscr
     deps,
     activeSubscriptionGeneration: 0,
     errorRetryAttempt: 0,
-    lastErrorRetryAt: 0,
+    lastErrorRetryAt: -Infinity,
     initialLoadPending: false,
     subscriptionApplied: false,
     initialLoadRetryTimer: null

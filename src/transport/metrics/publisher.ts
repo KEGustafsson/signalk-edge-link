@@ -6,11 +6,18 @@
  * Publishes network quality metrics to Signal K paths.
  * Calculates link quality score from multiple factors.
  *
- * @module domain/metrics/publisher
+ * @module transport/metrics/publisher
  */
 
 import CircularBuffer = require("../../foundation/circular-buffer");
 import type { SignalKApp } from "../../foundation/types";
+
+/** What is published as an average: its name, its samples, and the digits after the point. */
+const AVERAGED = [
+  ["rtt", "rttWindow", 1],
+  ["jitter", "jitterWindow", 1],
+  ["packetLoss", "lossWindow", 3]
+] as const;
 
 /** Collects RTT, jitter, and packet-loss samples and publishes link-quality metrics to Signal K paths. */
 class MetricsPublisher {
@@ -23,6 +30,7 @@ class MetricsPublisher {
   jitterWindow: CircularBuffer<number>;
   lossWindow: CircularBuffer<number>;
   lastPublished: Record<string, unknown>;
+  source: unknown = null;
 
   /**
    * @param {Object} app - Signal K app instance
@@ -51,6 +59,15 @@ class MetricsPublisher {
     this.lastPublished = {};
   }
 
+  /** Say whose values come next. The averages are of one source: with another, they start anew. */
+  setSource(source: unknown): void {
+    if (source === this.source) {
+      return;
+    }
+    this.source = source;
+    this._clearWindows();
+  }
+
   /**
    * Publish metrics to Signal K
    *
@@ -62,6 +79,7 @@ class MetricsPublisher {
     this._collectCoreMetrics(metrics, values);
     this._collectThroughputMetrics(metrics, values);
     this._collectQualityMetrics(metrics, values);
+    this._collectGone(values);
 
     if (this._hasChanged(values)) {
       // Use a `$source` string rather than a structured `source` object.
@@ -69,7 +87,7 @@ class MetricsPublisher {
       // `${label}.XX` (and rewrites our `signalk-edge-link:<instanceId>` label
       // to the plugin id first), which would create a spurious
       // `signalk-edge-link.XX` source bucket alongside the canonical one. A
-      // plain `$source` string is stored verbatim. See src/source-dispatch.ts.
+      // plain `$source` string is stored verbatim. See src/codec/source-dispatch.ts.
       this.app.handleMessage(this.sourceLabel, {
         context: "vessels.self",
         updates: [
@@ -95,38 +113,17 @@ class MetricsPublisher {
   ): void {
     // Callers pass `undefined` for a latency that has not been measured — never
     // 0, which is a legitimate reading and cannot be told apart from "no data".
-    //
-    // When it goes away, the samples behind it must go too. Nothing new is
-    // pushed into the windows once measurement stops, so they would keep their
-    // last values forever: linkQuality would carry on being computed from a
-    // round trip that is no longer happening, and the Signal K paths would
-    // retain their final reading indefinitely. Clearing the windows suppresses
-    // the score, and an explicit null clears the retained paths — Signal K
-    // treats a null value as "this data is no longer available".
-    if (metrics.rtt === undefined && this.rttWindow.length > 0) {
-      this.rttWindow = new CircularBuffer(this.windowSize);
-      this.jitterWindow = new CircularBuffer(this.windowSize);
-      values.push({ path: `${this.pathPrefix}.rtt`, value: null });
-      values.push({ path: `${this.pathPrefix}.jitter`, value: null });
-      values.push({ path: `${this.pathPrefix}.linkQuality`, value: null });
-    }
-
-    if (typeof metrics.rtt === "number") {
-      this._addToWindow(this.rttWindow, metrics.rtt);
-      const avgRtt = this._calculateAverage(this.rttWindow);
-      values.push({ path: `${this.pathPrefix}.rtt`, value: parseFloat(avgRtt.toFixed(1)) });
-    }
-
-    if (typeof metrics.jitter === "number") {
-      this._addToWindow(this.jitterWindow, metrics.jitter);
-      const avgJitter = this._calculateAverage(this.jitterWindow);
-      values.push({ path: `${this.pathPrefix}.jitter`, value: parseFloat(avgJitter.toFixed(1)) });
-    }
-
-    if (typeof metrics.packetLoss === "number") {
-      this._addToWindow(this.lossWindow, metrics.packetLoss);
-      const avgLoss = this._calculateAverage(this.lossWindow);
-      values.push({ path: `${this.pathPrefix}.packetLoss`, value: parseFloat(avgLoss.toFixed(3)) });
+    for (const [name, window, digits] of AVERAGED) {
+      const reading = metrics[name];
+      if (typeof reading !== "number") {
+        // The samples go with the value, or they would count again when it is back.
+        this[window] = new CircularBuffer(this.windowSize);
+        continue;
+      }
+      this[window].push(reading);
+      const average = this._calculateAverage(this[window]);
+      const value = parseFloat(average.toFixed(digits));
+      values.push({ path: `${this.pathPrefix}.${name}`, value });
     }
   }
 
@@ -209,16 +206,17 @@ class MetricsPublisher {
     metrics: Record<string, number | string | undefined>,
     values: Array<{ path: string; value: unknown }>
   ): void {
-    // Only publish a score once a latency measurement has actually arrived. With
-    // an empty RTT window every component reads as ideal and the score comes out
-    // at 100, so a link that has never completed a round trip would publish as
-    // perfect — ranking above every link that has been measured.
-    if (this.rttWindow.length > 0) {
+    // Only publish a score when all four inputs are there, as the API does. One
+    // that is missing would read as ideal, so a link that has never completed a
+    // round trip would rank above every link that has been measured.
+    const { retransmitRate } = metrics;
+    const averaged = AVERAGED.every(([, window]) => this[window].length > 0);
+    if (averaged && typeof retransmitRate === "number") {
       const quality = this.calculateLinkQuality({
         rtt: this._calculateAverage(this.rttWindow),
         jitter: this._calculateAverage(this.jitterWindow),
         packetLoss: this._calculateAverage(this.lossWindow),
-        retransmitRate: typeof metrics.retransmitRate === "number" ? metrics.retransmitRate : 0
+        retransmitRate
       });
 
       values.push({
@@ -241,6 +239,20 @@ class MetricsPublisher {
         path: `${this.pathPrefix}.compressionRatio`,
         value: parseFloat(metrics.compressionRatio.toFixed(2))
       });
+    }
+  }
+
+  /**
+   * Clear each path that has no value any more: Signal K would keep the last one, and
+   * takes null as "no longer available".
+   * @private
+   */
+  private _collectGone(values: Array<{ path: string; value: unknown }>): void {
+    const present = new Set(values.map(({ path }) => path));
+    for (const [path, last] of Object.entries(this.lastPublished)) {
+      if (last !== null && !present.has(path)) {
+        values.push({ path, value: null });
+      }
     }
   }
 
@@ -327,10 +339,6 @@ class MetricsPublisher {
     });
   }
 
-  _addToWindow(window: CircularBuffer<number>, value: number): void {
-    window.push(value);
-  }
-
   _calculateAverage(window: CircularBuffer<number>): number {
     if (window.length === 0) {
       return 0;
@@ -360,13 +368,17 @@ class MetricsPublisher {
     }
   }
 
+  _clearWindows(): void {
+    this.rttWindow = new CircularBuffer(this.windowSize);
+    this.jitterWindow = new CircularBuffer(this.windowSize);
+    this.lossWindow = new CircularBuffer(this.windowSize);
+  }
+
   /**
    * Reset all metrics
    */
   reset(): void {
-    this.rttWindow = new CircularBuffer(this.windowSize);
-    this.jitterWindow = new CircularBuffer(this.windowSize);
-    this.lossWindow = new CircularBuffer(this.windowSize);
+    this._clearWindows();
     this.lastPublished = {};
   }
 }

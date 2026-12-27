@@ -6,6 +6,7 @@ const {
   createSourceElisionState,
   createSourceRefCache,
   elideRepeatedSources,
+  elideRepeatedSourcesInPayload,
   hasUnresolvedSource,
   isSourceRef,
   resetSourceElision,
@@ -49,6 +50,8 @@ const refOf = (source) => `#${sourceDigest(canonicalSourceJson(source))}`;
 const sent = (state, source, nowMs) =>
   elideRepeatedSources(delta(source), state, nowMs).updates[0].source;
 
+afterEach(() => jest.restoreAllMocks());
+
 describe("elideRepeatedSources", () => {
   test("sends a source object once per (context, $source), then a reference to it", () => {
     const state = createSourceElisionState();
@@ -89,6 +92,23 @@ describe("elideRepeatedSources", () => {
 
     resetSourceElision(owner);
     expect(sent(state, A, later + 2)).toEqual(A);
+  });
+
+  test.each([
+    ["a delta", elideRepeatedSources],
+    ["a payload", elideRepeatedSourcesInPayload]
+  ])("the resend interval does not depend on the clock: %s", (_what, elide) => {
+    const state = sourceElisionStateFor({});
+    const elapsed = jest.spyOn(performance, "now");
+    const clock = jest.spyOn(Date, "now");
+    const sentAt = (ms, time) => {
+      elapsed.mockReturnValue(ms);
+      clock.mockReturnValue(time);
+      return elide(delta(A), state).updates[0].source;
+    };
+    expect(sentAt(1000, 7_200_000)).toEqual(A);
+    expect(sentAt(999 + SOURCE_RESEND_INTERVAL_MS, 3_600_000)).toBe(refOf(A));
+    expect(sentAt(1000 + SOURCE_RESEND_INTERVAL_MS, 3_600_000)).toEqual(A);
   });
 
   test("a reference names the source's content, whatever its key order", () => {

@@ -110,7 +110,7 @@ export class AlertManager {
 
     // Track active alerts and last alert time for cooldown
     this.activeAlerts = new Map(); // metricName -> { level, timestamp, value }
-    this._lastAlertTime = new Map(); // metricName -> timestamp
+    this._lastAlertTime = new Map(); // metricName -> performance.now()
     this._notifiedLevel = new Map(); // metricName -> last announced level
     this._windowPeakLevel = new Map(); // metricName -> peak level this window
   }
@@ -186,15 +186,15 @@ export class AlertManager {
    * @private
    */
   _claimNotification(metricName: string, level: string): boolean {
-    const lastTime = this._lastAlertTime.get(metricName) || 0;
+    const lastTime = this._lastAlertTime.get(metricName) ?? -Infinity;
     const effectiveCooldown = this._perMetricCooldown.get(metricName) ?? this.cooldown;
-    const cooldownExpired = Date.now() - lastTime >= effectiveCooldown;
+    const cooldownExpired = performance.now() - lastTime >= effectiveCooldown;
     const peak = cooldownExpired ? undefined : this._windowPeakLevel.get(metricName);
     if (!cooldownExpired && levelRank(level) <= levelRank(peak)) {
       return false;
     }
     if (cooldownExpired) {
-      this._lastAlertTime.set(metricName, Date.now());
+      this._lastAlertTime.set(metricName, performance.now());
     }
     this._windowPeakLevel.set(metricName, level);
     this._notifiedLevel.set(metricName, level);

@@ -127,7 +127,7 @@ export interface ClientSession {
    *  Created lazily on first sentinel/absolute-value receipt. */
   valueDedupState: ValueDedupState | null;
   /** When this session was last asked to resend its sources because a
-   *  source reference it sent was unknown (0: never). */
+   *  source reference it sent was unknown (-Infinity: never). */
   lastSourceRefRequestAt: number;
   /** A FULL_STATUS_REQUEST for abandoned gaps has gone out in this turn of the
    *  event loop, so one loss burst sends one request. */
@@ -323,7 +323,7 @@ function createMutableState(): ServerMutableState {
   return {
     ackTimer: null,
     metricsInterval: null,
-    lastMetricsTime: Date.now(),
+    lastMetricsTime: performance.now(),
     lastBytesReceived: 0,
     lastPacketsReceived: 0,
     previousSourceMissingIdentity: 0,
@@ -340,7 +340,7 @@ function createMutableState(): ServerMutableState {
  */
 export function preAuthRateLimited(ctx: ServerContext, address: string): boolean {
   const { preAuthByIp } = ctx;
-  const now = Date.now();
+  const now = performance.now();
   let entry = preAuthByIp.get(address);
   if (!entry || now - entry.windowStart >= UDP_RATE_LIMIT_WINDOW) {
     entry = { count: 0, windowStart: now };

@@ -23,7 +23,7 @@ function makeState(overrides = {}) {
     pipeline: null,
     processDelta: null,
     sourceSnapshotTimer: null,
-    lastFullStatusRequestAt: 0,
+    lastFullStatusRequestAt: -Infinity,
     ...overrides
   };
 }
@@ -58,6 +58,8 @@ beforeEach(() => {
   collectSourceSnapshot.mockReset().mockReturnValue({});
   collectValuesSnapshot.mockReset().mockReturnValue([]);
 });
+
+afterEach(() => jest.restoreAllMocks());
 
 describe("domain/source-snapshot-service", () => {
   describe("sendSourceSnapshot", () => {
@@ -169,6 +171,20 @@ describe("domain/source-snapshot-service", () => {
       service.handleFullStatusRequest();
 
       expect(cascade).toHaveBeenCalledTimes(1);
+    });
+
+    test("replays again after 10 seconds, also when the clock was set back", () => {
+      const elapsed = jest.spyOn(performance, "now").mockReturnValue(1000);
+      const cascade = jest.fn();
+      const { service } = makeService({ state: makeState({ processDelta: jest.fn() }), cascade });
+      service.handleFullStatusRequest();
+      jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+      elapsed.mockReturnValue(10_999);
+      service.handleFullStatusRequest();
+      expect(cascade).toHaveBeenCalledTimes(1);
+      elapsed.mockReturnValue(11_000);
+      service.handleFullStatusRequest();
+      expect(cascade).toHaveBeenCalledTimes(2);
     });
 
     test("marks sent structured sources for resend, even when the replay is rate-limited", () => {

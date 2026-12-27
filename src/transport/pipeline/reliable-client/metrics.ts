@@ -280,7 +280,7 @@ export function publishMetrics(ctx: ClientContext): void {
     }
   });
 
-  const now = Date.now();
+  const now = performance.now();
   const elapsed = (now - mut.lastMetricsTime) / 1000; // seconds
   if (elapsed <= 0) {
     return;
@@ -317,7 +317,7 @@ export function startMetricsPublishing(ctx: ClientContext): void {
   if (mut.metricsInterval) {
     return;
   }
-  mut.lastMetricsTime = Date.now();
+  mut.lastMetricsTime = performance.now();
   mut.lastBytesSent = metrics.bandwidth.bytesOut;
   mut.lastPacketsSent = metrics.bandwidth.packetsOut;
   mut.lastRetransmissions = metrics.retransmissions ?? 0;

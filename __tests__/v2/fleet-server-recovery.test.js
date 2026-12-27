@@ -73,6 +73,7 @@ function addMember(ctx, port, self) {
   const hello = { epoch: port, timestamp: 0, oldest: 0 };
   const session = sessionOf(ctx, runOfHello(ctx, { address: "10.0.0.1", port }, hello).run);
   session.fleet = fleet.createSessionState(ctx, { self, nonce: "00" });
+  session.run.inFleetAt = performance.now();
   ctx.fleet.members.set(self, session.run.epoch);
   return session;
 }
@@ -138,13 +139,14 @@ describe("F10: lost fleet values are resent", () => {
 
 describe("I9: bounded fleet sender work", () => {
   test("no packet is encoded while the bucket does not cover the last deferred one", async () => {
+    jest.spyOn(performance, "now").mockReturnValue(1000);
     const ctx = makeCtx();
     const session = addMember(ctx, 1000, MEMBER);
     fleet.onFleetDelta(ctx, sogDelta(OTHER, 1));
     expect(session.fleet.pending.size).toBe(1);
     session.fleet.confirmed = true;
     session.fleet.tokens = 600;
-    session.fleet.lastRefillAt = Date.now();
+    session.fleet.lastRefillAt = performance.now();
     session.fleet.deferredBytes = 1400;
     const encode = jest.spyOn(fleetPayload, "encodeFleetPayload");
     await fleetTick(ctx);
@@ -247,7 +249,7 @@ describe("I9: bounded fleet sender work", () => {
   });
 
   test("a snapshot owed within 10 seconds of the last one is sent once they have passed", async () => {
-    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const clock = jest.spyOn(performance, "now").mockReturnValue(1_000_000);
     const ctx = makeCtx();
     mockWalk([sogDelta(OTHER, 1)]);
     const session = addMember(ctx, 1000, MEMBER);
@@ -278,6 +280,25 @@ describe("I9: bounded fleet sender work", () => {
     expect(ctx.metrics.fleet.snapshotsSent).toBe(1);
   });
 
+  test("a tree walk is used for 3 seconds, whatever the clock says", () => {
+    const ctx = makeCtx();
+    const walk = mockWalk([sogDelta(OTHER, 1)]);
+    const now = Date.now();
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(1000);
+    const join = (port) => fleet.queueJoinSnapshots(ctx, addMember(ctx, port, MEMBER), MEMBER);
+    join(1000);
+    jest.spyOn(Date, "now").mockReturnValue(now - 3600_000);
+    elapsed.mockReturnValue(3999);
+    join(1001);
+    expect(walk).toHaveBeenCalledTimes(1);
+    elapsed.mockReturnValue(4000);
+    join(1002);
+    expect(walk).toHaveBeenCalledTimes(2);
+    elapsed.mockReturnValue(7000);
+    fleet.onFleetDelta(ctx, sogDelta(OTHER, 2));
+    expect(ctx.fleet.snapshotCache).toBeNull();
+  });
+
   test("a tree that cannot be read is not cached and keeps the snapshot owed", () => {
     const ctx = makeCtx();
     const walk = jest.spyOn(valuesSnapshot, "readValuesSnapshot").mockReturnValue(null);
@@ -295,7 +316,7 @@ describe("I9: bounded fleet sender work", () => {
     // Once the tree reads again, the owed snapshot goes out.
     walk.mockReturnValue({ deltas: [sogDelta(OTHER, 1)], valuesMapPaths: new Set() });
     session.fleet.snapshotCursor = null;
-    session.fleet.lastSnapshotAt = 0;
+    session.fleet.lastSnapshotAt = -Infinity;
     fleet.queueJoinSnapshots(ctx, session, MEMBER);
     expect(session.fleet.snapshotDue).toBe(false);
     const values = [...session.fleet.pending.values()].filter((v) => v.context === OTHER);
@@ -411,7 +432,7 @@ describe("I7: selective FLEET_ACK", () => {
     handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), session);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
-    await retransmitStale(ctx, session, Date.now() + 5000);
+    await retransmitStale(ctx, session, performance.now() + 5000);
     expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
   });
 
@@ -488,7 +509,7 @@ describe("I7: selective FLEET_ACK", () => {
     handleFleetAck(ctx, ackWith(1 << 1), session);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
-    await retransmitStale(ctx, session, Date.now() + 5000);
+    await retransmitStale(ctx, session, performance.now() + 5000);
     expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1]);
   });
 
@@ -512,7 +533,7 @@ describe("I7: selective FLEET_ACK", () => {
     handleFleetAck(ctx, ctx.packetParser.parseHeader(ack, { secretKey: SECRET }), session);
     session.fleet.tokens = 1e6;
     ctx.sent.length = 0;
-    await retransmitStale(ctx, session, Date.now() + 5000);
+    await retransmitStale(ctx, session, performance.now() + 5000);
     expect(ctx.sent.map((s) => s.pkt[0])).toEqual([1, 18]);
   });
 
@@ -559,7 +580,7 @@ describe("F11: own uplink coming back over the fleet channel", () => {
 
   test("an update with a context and $source this client uplinked is dropped, not learned", () => {
     const learned = new LearnedContexts(null);
-    const now = Date.now();
+    const now = performance.now();
     learned.noteUplink("vessels.urn:mrn:imo:mmsi:244000001", "ais.local", now);
     const ctx = {
       app: { handleMessage: jest.fn(), debug: jest.fn() },
@@ -594,7 +615,7 @@ describe("F11: own uplink coming back over the fleet channel", () => {
     };
     processDelta(ctx, sogDelta("vessels.urn:mrn:imo:mmsi:244000001", 3, "ais.local"));
     expect(
-      learned.uplinkedRecently("vessels.urn:mrn:imo:mmsi:244000001", "ais.local", Date.now())
+      learned.uplinkedRecently("vessels.urn:mrn:imo:mmsi:244000001", "ais.local", performance.now())
     ).toBe(true);
   });
 });

@@ -139,6 +139,12 @@ describe("RateChart", () => {
     expect(latestRun([], "out")).toEqual([]);
   });
 
+  test("points from before the clock was set back are left out", () => {
+    const old = history.map((h) => ({ ...h, timestamp: h.timestamp + 3_600_000 }));
+    render(<RateChart history={[...old, ...history]} direction="out" />);
+    expect(screen.getByText("Sent per second, last 10 seconds")).toBeInTheDocument();
+  });
+
   test("points are placed by time, not by count", () => {
     const uneven = [0, 5000, 20_000].map((offset) => ({
       rateOut: 1024,

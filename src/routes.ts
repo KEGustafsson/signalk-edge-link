@@ -613,7 +613,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
 
   function isAuthFailureBudgetExhausted(key: string): boolean {
     const budget = authFailureMap.get(key) ?? authFailureOverflow;
-    return !!budget && isLockedOut(budget, Date.now());
+    return !!budget && isLockedOut(budget, performance.now());
   }
 
   /** Drop one expired entry; false if every entry is still in its window. */
@@ -628,7 +628,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   }
 
   function recordAuthFailure(key: string): void {
-    const now = Date.now();
+    const now = performance.now();
     const entry = authFailureMap.get(key);
     if (entry && now < entry.resetTime) {
       entry.count++;
@@ -671,7 +671,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
     if (!app || typeof app.error !== "function") {
       return;
     }
-    const now = Date.now();
+    const now = performance.now();
     const line =
       `[management-api] denied request from ${printableAddress(address)} ` +
       `action=${normalizedAction} reason=${reason}`;
@@ -701,10 +701,10 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
    * @returns True if request should be allowed
    */
   function checkRateLimit(key: string): boolean {
-    const now = Date.now();
+    const now = performance.now();
     const clientData = rateLimitMap.get(key);
 
-    // Compare against the stored resetTime (an absolute timestamp) rather than
+    // Compare against the stored resetTime (performance.now()) rather than
     // relying on interval alignment.  This prevents a 2× burst that would
     // otherwise be possible when two requests straddle the cleanup boundary.
     if (!clientData || now >= clientData.resetTime) {
@@ -794,7 +794,7 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
       clearInterval(rateLimitCleanupInterval);
     }
     rateLimitCleanupInterval = setInterval(() => {
-      const now = Date.now();
+      const now = performance.now();
       for (const [key, data] of rateLimitMap.entries()) {
         if (now > data.resetTime) {
           rateLimitMap.delete(key);
@@ -894,14 +894,13 @@ function createRoutes(app: SignalKApp, instanceRegistry: InstanceRegistry, plugi
   function getEffectiveNetworkQuality(
     state: InstanceState,
     metrics: Metrics,
-    now: number = Date.now()
+    now: number = performance.now()
   ): EffectiveNetworkQuality {
     const remote = metrics.remoteNetworkQuality || {};
     const hasFreshRemote =
       state.isServerMode &&
-      Number.isFinite(remote.lastUpdate) &&
-      remote.lastUpdate > 0 &&
-      now - remote.lastUpdate <= REMOTE_TELEMETRY_TTL_MS;
+      remote.receivedAt !== undefined &&
+      now - remote.receivedAt <= REMOTE_TELEMETRY_TTL_MS;
 
     const clientRetransmitRate =
       metrics.bandwidth.packetsOut > 0

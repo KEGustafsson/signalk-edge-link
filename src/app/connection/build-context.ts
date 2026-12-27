@@ -94,7 +94,7 @@ function createInitialState(
     subscriptionFile: null,
     sentenceFilterFile: null,
     excludedSentences: ["GSV"],
-    lastPacketTime: 0,
+    lastPacketTime: -Infinity,
     unsubscribes: [],
     localSubscription: null,
     helloMessageSender: null,
@@ -116,8 +116,8 @@ function createInitialState(
     metaDiffBuffer: [],
     metaDiffFlushTimer: null,
     metaSnapshotTimers: [],
-    lastMetaRequestAt: 0,
-    lastFullStatusRequestAt: 0,
+    lastMetaRequestAt: -Infinity,
+    lastFullStatusRequestAt: -Infinity,
     sourceRegistry: createSourceRegistry(app)
   };
 }
@@ -414,7 +414,7 @@ export function buildConnectionContext(args: BuildContextArgs): ConnectionContex
     handlePingSuccess: noopVoid,
     handleClientSocketError: (err: NodeJS.ErrnoException) => handleClientSocketError(ctx, err),
     dedupeCleanupTimer: null,
-    lastDupLogAt: 0,
+    lastDupLogAt: -Infinity,
     reportPending: false,
     reportPendingCount: 0,
     v1Pipeline: null,

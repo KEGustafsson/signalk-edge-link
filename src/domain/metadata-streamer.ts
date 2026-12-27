@@ -221,7 +221,7 @@ function handleMetaRequest(ctx: StreamerContext): void {
   if (!state.metaConfig?.enabled) {
     return;
   }
-  const now = Date.now();
+  const now = performance.now();
   if (now - state.lastMetaRequestAt < META_REQUEST_RATE_LIMIT_MS) {
     return;
   }

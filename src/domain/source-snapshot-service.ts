@@ -74,7 +74,7 @@ function handleFullStatusRequest(ctx: SnapshotServiceContext): void {
   // The server lost its state; it needs each structured source again even
   // when the replay below is rate-limited.
   resetSourceElision(state);
-  const now = Date.now();
+  const now = performance.now();
   if (now - state.lastFullStatusRequestAt < FULL_STATUS_REQUEST_RATE_LIMIT_MS) {
     app.debug(`[${instanceId}] FULL_STATUS_REQUEST rate-limited, skipping`);
     return;

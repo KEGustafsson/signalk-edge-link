@@ -228,8 +228,7 @@ async function sendChunk(
 function unconfirmedHeld(fleetSession: FleetSessionState): boolean {
   return (
     fleetSession.retransmitQueue.getSize() > 0 ||
-    (fleetSession.unconfirmedSentAt !== 0 &&
-      Date.now() - fleetSession.unconfirmedSentAt < FLEET_KEEPALIVE_MS)
+    performance.now() - fleetSession.unconfirmedSentAt < FLEET_KEEPALIVE_MS
   );
 }
 
@@ -246,7 +245,7 @@ async function transmitFleetData(
   // Queue before sending so a failed send is still recoverable by NAK.
   fleetSession.retransmitQueue.add(seq, packet);
   fleetSession.tokens -= packet.length;
-  fleetSession.lastSentAt = Date.now();
+  fleetSession.lastSentAt = performance.now();
   if (!fleetSession.confirmed) {
     fleetSession.unconfirmedSentAt = fleetSession.lastSentAt;
   }
@@ -268,7 +267,7 @@ async function flushSession(ctx: ServerContext, session: ClientSession): Promise
   }
   fleetSession.flushing = true;
   try {
-    refillTokens(fleetSession, Date.now());
+    refillTokens(fleetSession, performance.now());
     while (fleetSession.pending.size > 0) {
       if (!fleetSession.confirmed && unconfirmedHeld(fleetSession)) {
         // Nothing can go out yet; do not encode values only to put them back.
@@ -315,7 +314,7 @@ async function runFleetTick(ctx: ServerContext): Promise<void> {
   if (!ctx.fleet) {
     return;
   }
-  const now = Date.now();
+  const now = performance.now();
   // First of all, so that nothing goes to a client that is not in the fleet any more.
   for (const context of [...ctx.fleet.members.keys()]) {
     ownerOf(ctx, context);

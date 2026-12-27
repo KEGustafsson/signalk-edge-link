@@ -143,8 +143,8 @@ function buildBandwidthMetrics() {
     packetsIn: 0,
     lastBytesOut: 0,
     lastBytesIn: 0,
-    lastRateCalcTime: Date.now(),
-    lastHistoryPushTime: 0,
+    lastRateCalcTime: performance.now(),
+    lastHistoryPushTime: -Infinity,
     rateOut: 0,
     rateIn: 0,
     compressionRatio: 0,
@@ -254,7 +254,7 @@ function resetMetrics(metrics: Metrics): void {
  * artefact of its own timing.
  */
 function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
-  const now = Date.now();
+  const now = performance.now();
   const elapsedMs = now - metrics.bandwidth.lastRateCalcTime;
 
   if (elapsedMs < BANDWIDTH_RATE_MIN_INTERVAL_MS) {
@@ -281,7 +281,7 @@ function updateBandwidthRates(metrics: Metrics, isServerMode: boolean): void {
   // polling.
   if (now - metrics.bandwidth.lastHistoryPushTime >= BANDWIDTH_HISTORY_INTERVAL_MS) {
     metrics.bandwidth.history.push({
-      timestamp: now,
+      timestamp: Date.now(),
       rateOut: metrics.bandwidth.rateOut,
       rateIn: metrics.bandwidth.rateIn,
       compressionRatio: metrics.bandwidth.compressionRatio
@@ -366,7 +366,7 @@ function trackPathValue(
     count: 1,
     bytes: bytesPerPath,
     lastUpdate: now,
-    firstSeen: now
+    firstSeen: performance.now()
   });
 
   // Do not cache the newly added path as "stalest" — it has lastUpdate = now
@@ -435,8 +435,8 @@ function formatBytes(bytes: number): string {
  * LRU eviction — so process uptime is the wrong divisor for anything but a
  * path present since startup.
  */
-function computeUpdatesPerMinute(stats: PathStat, now: number): number {
-  const windowMs = now - stats.firstSeen;
+function computeUpdatesPerMinute(stats: PathStat): number {
+  const windowMs = performance.now() - stats.firstSeen;
   // Below a second the sample is too short to extrapolate from; reporting the
   // raw count is honest and avoids a single early update reading as thousands
   // per minute.
@@ -451,7 +451,6 @@ function getTopNPaths(metrics: Metrics, n: number, _uptimeSeconds: number): Path
   const pathStats = metrics.pathStats;
   const entries = Array.from(pathStats.entries());
   const result: PathStatEntry[] = [];
-  const now = Date.now();
 
   for (const [path, stats] of entries) {
     const item: PathStatEntry = {
@@ -460,7 +459,7 @@ function getTopNPaths(metrics: Metrics, n: number, _uptimeSeconds: number): Path
       bytes: stats.bytes,
       bytesFormatted: formatBytes(stats.bytes),
       lastUpdate: stats.lastUpdate,
-      updatesPerMinute: computeUpdatesPerMinute(stats, now)
+      updatesPerMinute: computeUpdatesPerMinute(stats)
     };
 
     if (result.length < n) {

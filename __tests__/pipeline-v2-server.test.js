@@ -147,6 +147,21 @@ describe("startMetricsPublishing / stopMetricsPublishing", () => {
     pipeline.stopMetricsPublishing();
     expect(jest.getTimerCount()).toBe(baseline);
   });
+
+  test("publish the data rate once a second", () => {
+    jest.useFakeTimers();
+    const { app, metricsApi, pipeline } = makeServer();
+    pipeline.startMetricsPublishing();
+    for (const bytes of [1000, 2000]) {
+      metricsApi.metrics.bandwidth.bytesIn += bytes;
+      jest.advanceTimersByTime(1000);
+    }
+    pipeline.stopMetricsPublishing();
+    const rates = app.handleMessage.mock.calls
+      .flatMap(([, { updates }]) => updates.flatMap(({ values }) => values))
+      .filter(({ path }) => path.endsWith(".bandwidth.download"));
+    expect(rates.map(({ value }) => value)).toEqual([1000, 2000]);
+  });
 });
 
 // ── receivePacket – plugin stopped ────────────────────────────────────────────

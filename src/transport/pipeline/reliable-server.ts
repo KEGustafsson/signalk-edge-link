@@ -65,7 +65,7 @@ function startMetricsPublishing(ctx: ServerContext): void {
   if (ctx.mut.metricsInterval) {
     return;
   }
-  ctx.mut.lastMetricsTime = Date.now();
+  ctx.mut.lastMetricsTime = performance.now();
   ctx.mut.lastBytesReceived = ctx.metrics.bandwidth.bytesIn;
   ctx.mut.lastPacketsReceived = ctx.metrics.bandwidth.packetsIn;
 
@@ -106,7 +106,7 @@ function getServerMetrics(ctx: ServerContext): Record<string, unknown> {
     // Session whose telemetry the single-slot fields (remoteNetworkQuality,
     // rtt, jitter, ...) currently describe; null when none is fresh.
     telemetryOwner:
-      owner && Date.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
+      owner && performance.now() - mut.telemetryOwnerLastSeen <= ctx.REMOTE_TELEMETRY_TTL_MS
         ? peerKeyOf(owner.run)
         : null,
     acksSent: metrics.acksSent,

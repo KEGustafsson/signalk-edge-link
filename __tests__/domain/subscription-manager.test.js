@@ -311,7 +311,8 @@ describe("domain/subscription-manager", () => {
       expect(subscribe).toHaveBeenCalledTimes(2);
 
       // More than 10 minutes of quiet — the next error is unrelated and
-      // retries at the base 5s delay again instead of escalating.
+      // retries at the base 5s delay again instead of escalating, also when the clock was set back.
+      jest.setSystemTime(Date.now() - 3600_000);
       jest.advanceTimersByTime(10 * 60 * 1000 + 1);
       errorHandler(new Error("err 2"));
       jest.advanceTimersByTime(5000);

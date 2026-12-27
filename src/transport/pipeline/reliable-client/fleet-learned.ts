@@ -40,13 +40,14 @@ export const UPLINK_MEMORY_MS = 10 * 60_000;
 const UPLINK_SOURCES_PER_CONTEXT = 16;
 
 export class LearnedContexts {
-  /** Context → last time seen (ms). Map order is least recently seen first. */
+  /** Context → Date.now() when it was last seen, as the file has it. Map order is least
+   *  recently seen first. */
   private readonly seen = new Map<string, number>();
-  /** Context → $source → last time this client uplinked it (ms), in memory
+  /** Context → $source → performance.now() when this client last uplinked it, in memory
    *  only. Map order is least recently uplinked context first. */
   private readonly uplinked = new Map<string, Map<string, number>>();
   private dirty = false;
-  private lastSavedAt = 0;
+  private lastSavedAt = -Infinity;
   private saving: Promise<void> | null = null;
 
   constructor(
@@ -159,7 +160,7 @@ export class LearnedContexts {
    * complete file. A forced save (connection stop) waits for a save already
    * in flight and then writes whatever changed since that one's snapshot.
    */
-  async save(now: number, force = false): Promise<void> {
+  async save(force = false): Promise<void> {
     if (this.saving) {
       if (!force) {
         return;
@@ -169,6 +170,7 @@ export class LearnedContexts {
     if (!this.file || !this.dirty) {
       return;
     }
+    const now = performance.now();
     if (!force && now - this.lastSavedAt < FLEET_LEARNED_SAVE_INTERVAL_MS) {
       return;
     }

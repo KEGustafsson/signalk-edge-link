@@ -34,7 +34,7 @@ export const FLEET_SNAPSHOT_RESUME_AT = FLEET_SNAPSHOT_PENDING_LIMIT / 2;
 export function noteLiveDelta(ctx: ServerContext, delta: Delta): void {
   const fleet = ctx.fleet!;
   const cache = fleet.snapshotCache;
-  if (cache && Date.now() - cache.at >= SNAPSHOT_REUSE_MS) {
+  if (cache && performance.now() - cache.at >= SNAPSHOT_REUSE_MS) {
     fleet.snapshotCache = null;
   } else if (cache) {
     // A join served from the cached snapshot replays these after it, so a
@@ -163,7 +163,7 @@ export function takeSnapshot(ctx: ServerContext): Delta[] | null {
     return [];
   }
   const fleet = ctx.fleet!;
-  const now = Date.now();
+  const now = performance.now();
   const cache = fleet.snapshotCache;
   if (cache && now - cache.at < SNAPSHOT_REUSE_MS) {
     return cachedSnapshot(cache);

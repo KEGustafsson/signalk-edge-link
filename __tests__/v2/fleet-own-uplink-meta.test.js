@@ -43,7 +43,7 @@ function valueWithFirstSightMeta(context, $source, extraValues = []) {
 describe("own uplink with first-sight metadata", () => {
   test("is dropped whole, and the context is not learned", () => {
     const learned = new LearnedContexts(null);
-    learned.noteUplink(TARGET, "ais.local", Date.now());
+    learned.noteUplink(TARGET, "ais.local", performance.now());
     const ctx = makeCtx();
 
     dispatchFleetDeltas(ctx, runtime(learned), [valueWithFirstSightMeta(TARGET, "ais.local")]);
@@ -55,7 +55,7 @@ describe("own uplink with first-sight metadata", () => {
 
   test("keeps the metadata beside another source's values for the same vessel", () => {
     const learned = new LearnedContexts(null);
-    learned.noteUplink(TARGET, "ais.local", Date.now());
+    learned.noteUplink(TARGET, "ais.local", performance.now());
     const ctx = makeCtx();
     const other = {
       $source: "ais.hub",
@@ -77,7 +77,7 @@ describe("own uplink with first-sight metadata", () => {
 
   test("is dropped whole when the other source's value beside it is stale", () => {
     const learned = new LearnedContexts(null);
-    learned.noteUplink(TARGET, "ais.local", Date.now());
+    learned.noteUplink(TARGET, "ais.local", performance.now());
     const ctx = makeCtx();
     const rt = runtime(learned);
     const COG = "navigation.courseOverGroundTrue";

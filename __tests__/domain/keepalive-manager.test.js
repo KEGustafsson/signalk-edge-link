@@ -110,7 +110,7 @@ describe("domain/keepalive-manager", () => {
     // Halfway to the interval, record fresh traffic so that when the timer
     // fires at 10s the gap (5s) is still within the hello interval.
     await jest.advanceTimersByTimeAsync(5000);
-    state.lastPacketTime = Date.now();
+    state.lastPacketTime = performance.now();
     await jest.advanceTimersByTimeAsync(5000);
 
     expect(sendHello).not.toHaveBeenCalled();

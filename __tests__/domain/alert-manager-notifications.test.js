@@ -18,8 +18,8 @@ function makeManager(config = {}) {
 describe("AlertManager notification cooldown", () => {
   let now;
   beforeEach(() => {
-    now = 1_000_000;
-    jest.spyOn(Date, "now").mockImplementation(() => now);
+    now = 30_000;
+    jest.spyOn(performance, "now").mockImplementation(() => now);
   });
   afterEach(() => {
     jest.restoreAllMocks();
@@ -43,7 +43,10 @@ describe("AlertManager notification cooldown", () => {
     manager.check("rtt", 500);
     expect(states().map((v) => v.value.state)).toEqual(["warn", "alert"]);
 
-    now += 60000;
+    now += 57_999;
+    manager.check("rtt", 500);
+    expect(states()).toHaveLength(2);
+    now += 1;
     manager.check("rtt", 500);
     expect(states().map((v) => v.value.state)).toEqual(["warn", "alert", "warn"]);
   });

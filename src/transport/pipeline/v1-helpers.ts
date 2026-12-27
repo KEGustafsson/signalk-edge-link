@@ -399,7 +399,7 @@ export async function packCrypt(
 
     updateSmartBatch(ctx, packet.length, sentItems.length);
 
-    state.lastPacketTime = Date.now();
+    state.lastPacketTime = performance.now();
   } catch (error: unknown) {
     // The update that carried a structured source may not have been sent.
     resetSourceElision(state);

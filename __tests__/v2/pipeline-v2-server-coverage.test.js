@@ -195,7 +195,7 @@ describe("Duplicate DATA immediate ACK", () => {
 
     await receiveFrom(pipeline, builder, packet, rinfo);
     // The last ACK is a while ago: it can have got lost.
-    jest.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    jest.spyOn(performance, "now").mockReturnValue(performance.now() + 1000);
     const sendsAfterFirst = state.socketUdp.send.mock.calls.length;
     await pipeline.receivePacket(packet, SECRET_KEY, rinfo);
 

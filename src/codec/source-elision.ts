@@ -248,7 +248,7 @@ function elideUpdate(
 export function elideRepeatedSources(
   delta: Delta,
   state: SourceElisionState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): Delta {
   if (!delta || !Array.isArray(delta.updates)) {
     return delta;
@@ -262,7 +262,7 @@ export function elideRepeatedSources(
 export function elideRepeatedSourcesInPayload(
   payload: DeltaPayload,
   state: SourceElisionState,
-  nowMs: number = Date.now()
+  nowMs: number = performance.now()
 ): DeltaPayload {
   // elideRepeatedSources never returns null, so only an empty payload maps to
   // null; it carries nothing to elide.

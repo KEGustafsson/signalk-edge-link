@@ -90,7 +90,7 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
       }
     }),
     lastAckSeq: null,
-    lastAckSentAt: 0,
+    lastAckSentAt: -Infinity,
     hasReceivedData: false,
     lastPacketTime: 0,
     // per-session loss window counters
@@ -101,14 +101,14 @@ function createSession(ctx: ServerContext, run: ClientRun): ClientSession {
     lastLossReceived: 0,
     // per-session UDP rate limiting
     rateLimitCount: 0,
-    rateLimitWindowStart: Date.now(),
+    rateLimitWindowStart: performance.now(),
     // META_REQUEST bookkeeping
     metaRequested: false,
     // FULL_STATUS_REQUEST bookkeeping
     statusRequested: false,
     // Same-as-last value dedup expansion (created lazily when needed)
     valueDedupState: null,
-    lastSourceRefRequestAt: 0,
+    lastSourceRefRequestAt: -Infinity,
     hasAskedForGaps: false,
     // Fleet sharing: set when a fleet HELLO is accepted
     fleet: null
@@ -136,12 +136,12 @@ export function removeSession(ctx: ServerContext, key: string): void {
  */
 export function expireIdleSessions(ctx: ServerContext): void {
   const { app, clientSessions, SESSION_IDLE_TTL_MS } = ctx;
-  const now = Date.now();
+  const now = performance.now();
   // Collect keys to evict first, then delete — avoids modifying the Map
   // during iteration, which can cause entries to be silently skipped in V8.
   const toEvict: string[] = [];
   for (const [key, session] of clientSessions) {
-    if (now - session.lastPacketTime > SESSION_IDLE_TTL_MS) {
+    if (now - session.run.heardAt > SESSION_IDLE_TTL_MS) {
       toEvict.push(key);
     }
   }
@@ -260,7 +260,7 @@ export function ackDelayFor(
  */
 export function buildSessionAck(session: ClientSession, ackSeq: number): Buffer {
   const { run, sequenceTracker } = session;
-  const ackDelayMs = ackDelayFor(session, ackSeq, Date.now());
+  const ackDelayMs = ackDelayFor(session, ackSeq, performance.now());
   if (ackDelayMs === undefined) {
     return run.packetBuilder.buildACKPacket(ackSeq);
   }
@@ -282,7 +282,7 @@ export async function sendAck(ctx: ServerContext, session: ClientSession): Promi
     await sendUDP(ctx, buildSessionAck(session, ackSeq), session.run);
 
     session.lastAckSeq = ackSeq;
-    session.lastAckSentAt = Date.now();
+    session.lastAckSentAt = performance.now();
     metrics.acksSent = (metrics.acksSent ?? 0) + 1;
     app.debug(`Sent ACK to ${session.key}: seq=${ackSeq}`);
   } catch (err: unknown) {
@@ -299,7 +299,7 @@ function isAckDue(ctx: ServerContext, session: ClientSession): boolean {
     return false;
   }
   const isNew = (expectedSeq - 1) >>> 0 !== session.lastAckSeq;
-  return isNew || Date.now() - session.lastAckSentAt >= ctx.ackResendInterval;
+  return isNew || performance.now() - session.lastAckSentAt >= ctx.ackResendInterval;
 }
 
 /**
@@ -381,7 +381,7 @@ export function isRateLimited(
   channel: "DATA" | "META"
 ): boolean {
   const { app, metrics } = ctx;
-  const now = Date.now();
+  const now = performance.now();
   if (now - session.rateLimitWindowStart >= UDP_RATE_LIMIT_WINDOW) {
     session.rateLimitCount = 0;
     session.rateLimitWindowStart = now;

@@ -77,6 +77,7 @@ describe("domain/delta-batcher", () => {
       expect(state.deltas).toHaveLength(0);
       expect(state.timer).toBe(false);
       expect(state.lastPacketTime).toBeGreaterThan(0);
+      expect(state.lastPacketTime).toBeLessThanOrEqual(performance.now());
     });
 
     test("falls back to the v1 pipeline when no pipeline is configured", async () => {

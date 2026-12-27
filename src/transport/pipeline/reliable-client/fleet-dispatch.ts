@@ -92,7 +92,7 @@ function dropOwnUplink(
   context: string,
   delta: Delta
 ): boolean {
-  const now = Date.now();
+  const now = performance.now();
   const kept = delta.updates.filter(
     (u) =>
       !(

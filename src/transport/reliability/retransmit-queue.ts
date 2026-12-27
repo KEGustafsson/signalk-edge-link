@@ -31,11 +31,6 @@ function heapNodeBefore(a: AgeHeapNode, b: AgeHeapNode): boolean {
 
 interface QueueEntry {
   packet: Buffer;
-  /**
-   * Last (re)transmit time, `Date.now()` ms. Kept on the wall clock for
-   * external readers (the fleet sender); the queue itself uses `lastSentAt`.
-   */
-  timestamp: number;
   /** Last (re)transmit time, `performance.now()` ms. */
   lastSentAt: number;
   /**
@@ -118,7 +113,7 @@ export class RetransmitQueue {
   constructor(config: RetransmitQueueConfig = {}) {
     this.maxSize = config.maxSize ?? 5000;
     this.maxRetransmits = config.maxRetransmits ?? 3;
-    this.queue = new Map(); // sequence -> {packet, timestamp, attempts}
+    this.queue = new Map(); // sequence -> {packet, lastSentAt, attempts}
     this.abandonedCount = 0;
     this.lastAbandonedSeq = null;
     this.onPacketDropped = config.onPacketDropped;
@@ -173,7 +168,6 @@ export class RetransmitQueue {
     const order = ++this.addCounter;
     this.queue.set(sequence, {
       packet: packet,
-      timestamp: Date.now(),
       lastSentAt: now,
       originalTimestamp: now,
       sentAtHr: now,
@@ -337,7 +331,6 @@ export class RetransmitQueue {
 
       // Increment attempts
       entry.attempts++;
-      entry.timestamp = Date.now();
       entry.lastSentAt = now;
 
       packets.push({
@@ -370,7 +363,6 @@ export class RetransmitQueue {
       const now = performance.now();
       entry.sentAtHr = now;
       entry.lastSentAt = now;
-      entry.timestamp = Date.now();
     }
   }
 

@@ -72,7 +72,7 @@ export interface InstanceState {
   runtimeDir?: string | null;
   /** NMEA sentence types excluded from forwarding. */
   excludedSentences: string[];
-  /** Timestamp (ms since epoch) of the last successfully received packet. */
+  /** The performance.now() of the last data, HELLO or heartbeat sent (-Infinity: none yet). */
   lastPacketTime: number;
   /** Cleanup callbacks registered by Signal K subscriptions. */
   unsubscribes: Array<() => void>;
@@ -148,9 +148,9 @@ export interface InstanceState {
   /** One-shot timers that fire a metadata snapshot after (re)subscribe or
    *  socket recovery. Tracked here so stop() can cancel them. */
   metaSnapshotTimers: Array<ReturnType<typeof setTimeout>>;
-  /** Timestamp (ms) of the last receiver-requested snapshot; used for rate limiting. */
+  /** The performance.now() of the last receiver-requested snapshot; used for rate limiting. */
   lastMetaRequestAt: number;
-  /** Timestamp (ms) of the last full-status replay triggered by FULL_STATUS_REQUEST. */
+  /** The performance.now() of the last full-status replay triggered by FULL_STATUS_REQUEST. */
   lastFullStatusRequestAt: number;
   /** Replicated and normalized server-side source registry snapshot state. */
   sourceRegistry: {

@@ -126,9 +126,9 @@ export function createFleetClientRuntime(
     learnedContexts,
     appliedTimes: new Map(),
     lastFleetPacketAt: performance.now(),
-    lastAckSentAt: 0,
+    lastAckSentAt: -Infinity,
     ackTimer: null,
-    inboundWindowStart: 0,
+    inboundWindowStart: -Infinity,
     inboundCount: 0
   };
 }
@@ -226,7 +226,7 @@ function sendAck(ctx: ClientContext): void {
     return;
   }
   const cumulative = (fleet.tracker.expectedSeq - 1) >>> 0;
-  fleet.lastAckSentAt = Date.now();
+  fleet.lastAckSentAt = performance.now();
   // The bitmap lets the server skip timeout retransmits of packets that
   // arrived behind a gap.
   const packet = ctx.packetBuilder.buildFleetAckPacket(fleet.stream, cumulative, {
@@ -246,7 +246,7 @@ function scheduleAck(ctx: ClientContext): void {
   if (!fleet || fleet.ackTimer) {
     return;
   }
-  const wait = FLEET_ACK_MIN_INTERVAL_MS - (Date.now() - fleet.lastAckSentAt);
+  const wait = FLEET_ACK_MIN_INTERVAL_MS - (performance.now() - fleet.lastAckSentAt);
   if (wait <= 0) {
     sendAck(ctx);
     return;
@@ -396,8 +396,7 @@ export function handleFleetData(ctx: ClientContext, parsed: ParsedPacket): void 
     metrics.rejectedPackets++;
     return;
   }
-  const now = Date.now();
-  const admitted = admitFleetPacket(ctx, fleet, parsed, now);
+  const admitted = admitFleetPacket(ctx, fleet, parsed, performance.now());
   if (admitted === null) {
     return;
   }
@@ -435,10 +434,9 @@ export function fleetMaintenance(ctx: ClientContext, resendHello: () => void): v
     return;
   }
   const metrics = ensureFleetMetrics(ctx.metricsApi.metrics);
-  const now = Date.now();
-  fleet.learnedContexts.prune(now);
+  fleet.learnedContexts.prune(Date.now());
   metrics.contextsKnown = fleet.learnedContexts.size;
-  void fleet.learnedContexts.save(now);
+  void fleet.learnedContexts.save();
   if (
     metrics.state !== "active" &&
     metrics.state !== "declined" &&
@@ -485,5 +483,5 @@ export function stopFleetClient(ctx: ClientContext): void {
   // A FLEET_DATA that arrives after stop() fails the stream check.
   fleet.stream = null;
   fleet.tracker.reset();
-  void fleet.learnedContexts.save(Date.now(), true);
+  void fleet.learnedContexts.save(true);
 }

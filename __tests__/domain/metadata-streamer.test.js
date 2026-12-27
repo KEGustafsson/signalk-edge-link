@@ -38,7 +38,7 @@ function makeState(overrides = {}) {
     metaDiffFlushTimer: null,
     metaTimer: null,
     metaSnapshotTimers: [],
-    lastMetaRequestAt: 0,
+    lastMetaRequestAt: -Infinity,
     pipeline: null,
     ...overrides
   };
@@ -68,6 +68,8 @@ beforeEach(() => {
   collectSnapshot.mockReset();
   collectSnapshot.mockReturnValue([]);
 });
+
+afterEach(() => jest.restoreAllMocks());
 
 describe("domain/metadata-streamer", () => {
   describe("sendMetadataSnapshot", () => {
@@ -189,6 +191,19 @@ describe("domain/metadata-streamer", () => {
       await Promise.resolve();
 
       expect(sendMetadata).toHaveBeenCalledTimes(1);
+    });
+
+    test("sends the next one after 5 seconds, also when the clock was set back", () => {
+      const elapsed = jest.spyOn(performance, "now").mockReturnValue(1000);
+      const { streamer } = makeStreamer();
+      streamer.handleMetaRequest();
+      jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+      elapsed.mockReturnValue(5999);
+      streamer.handleMetaRequest();
+      expect(collectSnapshot).toHaveBeenCalledTimes(1);
+      elapsed.mockReturnValue(6000);
+      streamer.handleMetaRequest();
+      expect(collectSnapshot).toHaveBeenCalledTimes(2);
     });
 
     test("is a no-op when metadata is disabled", () => {

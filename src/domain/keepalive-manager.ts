@@ -71,7 +71,7 @@ export function createKeepaliveManager(deps: KeepaliveManagerDeps): KeepaliveMan
     clearInterval(state.helloMessageSender ?? undefined);
     state.helloMessageSender = setInterval(async () => {
       try {
-        const timeSinceLastPacket = Date.now() - state.lastPacketTime;
+        const timeSinceLastPacket = performance.now() - state.lastPacketTime;
         if (state.stopped) {
           // The instance was torn down while this interval was live (e.g. a
           // stop() that raced a start()). Do not keep logging or sending.
@@ -113,7 +113,8 @@ export function createKeepaliveManager(deps: KeepaliveManagerDeps): KeepaliveMan
             }
           }
         } else {
-          app.debug(`[${instanceId}] Skipping hello (last packet ${timeSinceLastPacket}ms ago)`);
+          const ago = Math.round(timeSinceLastPacket);
+          app.debug(`[${instanceId}] Skipping hello (last packet ${ago}ms ago)`);
         }
       } catch (err: unknown) {
         app.error(

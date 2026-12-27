@@ -70,6 +70,8 @@ function nmeaUpdate(sentence, path, value, ts = "2026-01-01T00:00:00.000Z") {
 }
 
 describe("sentence filter", () => {
+  afterEach(() => jest.restoreAllMocks());
+
   test("drops updates from the default excluded sentence (GSV)", () => {
     const { state } = makeReadyConnection("sentence-default");
     expect(state.excludedSentences).toEqual(["GSV"]);
@@ -107,6 +109,22 @@ describe("sentence filter", () => {
     expect(app.debug).toHaveBeenCalledWith(
       expect.stringContaining("Sentence filter dropped 2 update(s)")
     );
+  });
+
+  test("says at most every 10 seconds what was dropped, also when the clock was set back", () => {
+    const { app, state } = makeReadyConnection("sentence-log");
+    const elapsed = jest.spyOn(performance, "now");
+    const drop = (at) => {
+      elapsed.mockReturnValue(at);
+      const updates = [nmeaUpdate("GSV", "navigation.gnss.satellitesInView", { count: 9 })];
+      state.processDelta({ context: "vessels.self", updates });
+      const lines = app.debug.mock.calls.map(([line]) => line);
+      return lines.filter((line) => line.includes("Sentence filter")).length;
+    };
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now());
+    expect(drop(1000)).toBe(1);
+    clock.mockReturnValue(Date.now() - 3600_000);
+    expect([drop(10_999), drop(11_000)]).toEqual([1, 2]);
   });
 
   test("an empty filter and updates without a sentence pass through", () => {

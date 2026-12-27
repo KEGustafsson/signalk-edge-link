@@ -14,6 +14,10 @@ const {
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { handleFleetNak } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
 const {
+  noteUplink,
+  relaysContext
+} = require("../../src/transport/pipeline/reliable-server/fleet-relay");
+const {
   expireIdleSessions,
   removeSession
 } = require("../../src/transport/pipeline/reliable-server/sessions");
@@ -43,8 +47,10 @@ const NOTHING_YET = 0xffffffff;
 let now;
 
 beforeEach(() => {
-  now = 1_000_000;
-  jest.spyOn(Date, "now").mockImplementation(() => now);
+  // The process has just started, and somebody sets its clock back all the time.
+  now = 1000;
+  jest.spyOn(performance, "now").mockImplementation(() => now);
+  jest.spyOn(Date, "now").mockImplementation(() => 1_800_000_000_000 - now);
 });
 
 afterEach(() => {
@@ -136,12 +142,9 @@ function enqueueValues(ctx, count, at) {
   }
 }
 
-/** Let time pass, with a fleet tick each second. The client is still there. */
+/** Let time pass, with a fleet tick each second. */
 async function tick(ctx, seconds) {
   for (let i = 0; i < seconds; i++) {
-    for (const session of ctx.clientSessions.values()) {
-      session.lastPacketTime = now;
-    }
     await fleetTick(ctx);
     now += 1000;
   }
@@ -215,6 +218,7 @@ describe("fleet coalescing", () => {
 
 describe("fleet HELLO hardening", () => {
   test("a recorded HELLO without a fleet request cannot take a member out of the fleet", async () => {
+    jest.spyOn(Date, "now").mockImplementation(() => now);
     // From before the client asked for fleet sharing.
     const { hello } = startClient(EPOCH);
     const recorded = [hello(), hello({ ...asks(), fleet: "not-an-identity" })];
@@ -232,18 +236,39 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.fleet.members.has("vessels.me")).toBe(false);
   });
 
+  test("a server that does not know its own vessel says so every ten minutes", async () => {
+    const { ctx, client, receive } = await makeServer({}, { serverMmsi: null, confirmed: false });
+    const warnings = () => ctx.app.error.mock.calls.length;
+    expect(warnings()).toBe(1);
+    now += 599_999;
+    await receive(client.hello(asks()));
+    expect(warnings()).toBe(1);
+    now += 1;
+    await receive(client.hello(asks()));
+    expect(warnings()).toBe(2);
+  });
+
+  test("a vessel gets the data of a target again when it has not relayed it for a day", async () => {
+    const { ctx, session } = await makeServer({ scope: "all" });
+    noteUplink(ctx, session, "vessels.target");
+    now += 24 * 3600_000 - 1;
+    expect(relaysContext(ctx, session, "vessels.target")).toBe(true);
+    now += 1;
+    expect(relaysContext(ctx, session, "vessels.target")).toBe(false);
+  });
+
   test("a vessel that restarts is the member, also elsewhere and with its clock set back", async () => {
     const server = await makeServer({});
     const { ctx, receive, metrics } = server;
     // The epoch is persisted and raised on every restart; the clock is not.
-    now -= 900_000;
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() - 900_000);
     await receive(startClient(EPOCH + 1, { vessel }).hello(asks()), THERE);
     expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH + 1);
     expect(helloAcks(server, EPOCH + 1)).toMatchObject([
       { to: "10.0.0.6:7000", accepted: [FLEET_CAPABILITY] }
     ]);
     // A HELLO of its last start that the server has not had yet.
-    now += 1_800_000;
+    clock.mockReturnValue(Date.now() + 1_800_000);
     await receive(server.client.hello(asks()));
     expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH + 1);
     expect(metrics.fleet.replayedHellos).toBe(1);
@@ -620,6 +645,22 @@ describe("fleet loss-adaptive rate", () => {
     return handleFleetNak(ctx, ctx.packetParser.parseHeader(packet, { epoch }), session);
   };
 
+  test("a keepalive goes out 20 seconds after the last packet, also if that was sent again", async () => {
+    const { ctx, session } = await makeServer({ scope: "all" });
+    enqueueValues(ctx, 1, now);
+    await fleetTick(ctx);
+    now += 2000;
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.retransmits).toBe(1);
+    session.fleet.retransmitQueue.clear();
+    now += FLEET_KEEPALIVE_MS - 1;
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.keepalivesSent).toBe(0);
+    now += 1;
+    await fleetTick(ctx);
+    expect(ctx.metrics.fleet.keepalivesSent).toBe(1);
+  });
+
   test("downlink loss cuts the rate once per burst; repeated NAKs of the same gap do not", async () => {
     const { ctx, session } = await makeServer({ scope: "all" });
     enqueueValues(ctx, 5, now);
@@ -650,7 +691,6 @@ describe("fleet loss-adaptive rate", () => {
     session.fleet.tokens = -1e9;
     for (let round = 0; round < 6; round++) {
       now += 2500;
-      session.lastPacketTime = now;
       session.fleet.tokens = -1e9;
       await fleetTick(ctx);
     }
@@ -664,7 +704,6 @@ describe("fleet loss-adaptive rate", () => {
     await fleetTick(ctx);
     expect(session.fleet.retransmitQueue.getSize()).toBeGreaterThan(1);
     now += 2500;
-    session.lastPacketTime = now;
     // A slow socket: each send completes a little later.
     const socket = ctx.state.socketUdp;
     const send = socket.send;

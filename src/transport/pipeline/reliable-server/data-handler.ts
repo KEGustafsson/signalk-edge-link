@@ -207,7 +207,7 @@ function refuseCopy(ctx: ServerContext, { key }: ClientRun, sequence: number): v
   metrics.duplicatePackets = (metrics.duplicatePackets ?? 0) + 1;
   // At once, so that the client stops. But no more often than for new data: copies do not count
   // for the rate limit, as somebody else could use that up with them.
-  if (Date.now() - session.lastAckSentAt >= ackInterval) {
+  if (performance.now() - session.lastAckSentAt >= ackInterval) {
     void sendAck(ctx, session);
   }
 }
@@ -220,7 +220,7 @@ function trackDataSequence(ctx: ServerContext, session: ClientSession, sequence:
   // next HELLO says from where on the client still has everything.
   if (!sequenceTracker.isTooFarAhead(sequence)) {
     const { recovered } = sequenceTracker.processSequence(sequence);
-    recordDataReceipt(session, sequence, Date.now());
+    recordDataReceipt(session, sequence, performance.now());
     if (recovered) {
       app.debug(`v2 seq ${sequence} arrived after it was given up; delivering it`);
     }
@@ -305,8 +305,8 @@ function makeMissingBaselineHandler(
     // Rate-limited rather than once per baseline: a sentinel refused because
     // an earlier packet was lost for good stays unusable until the sender
     // re-baselines, which only a full-status replay makes it do.
-    const now = Date.now();
-    if (now - (session.dedupResyncRequestedAt ?? 0) < DEDUP_RESYNC_REQUEST_INTERVAL_MS) {
+    const now = performance.now();
+    if (now - (session.dedupResyncRequestedAt ?? -Infinity) < DEDUP_RESYNC_REQUEST_INTERVAL_MS) {
       return;
     }
     session.dedupResyncRequestedAt = now;

@@ -178,7 +178,7 @@ export async function sendHello(
     isLong = hello.length > HELLO_SAFE_BYTES;
     mut.helloSince = packetBuilder.getLastHelloTimestamp();
     await udpSendAsync(ctx, hello, udpAddress, udpPort);
-    state.lastPacketTime = Date.now();
+    state.lastPacketTime = performance.now();
     app.debug("v3 HELLO sent");
   } catch (err: unknown) {
     app.debug(`v3 HELLO send failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -271,7 +271,7 @@ function scheduleHelloRetry(
         await Promise.all(
           forms.map((isShort) => udpSendAsync(ctx, buildHello(ctx, isShort), udpAddress, udpPort))
         );
-        state.lastPacketTime = Date.now();
+        state.lastPacketTime = performance.now();
         mut.lastHelloSentAt = performance.now();
         app.debug(`v3 HELLO retried (backoff ${mut.helloRetryDelay}ms)`);
       } catch (err: unknown) {
@@ -342,7 +342,7 @@ export function startHeartbeat(
     try {
       const heartbeatPacket = packetBuilder.buildHeartbeatPacket();
       await udpSendAsync(ctx, heartbeatPacket, udpAddress, udpPort);
-      state.lastPacketTime = Date.now();
+      state.lastPacketTime = performance.now();
       app.debug("v3 heartbeat sent (NAT keepalive)");
     } catch (err: unknown) {
       app.debug(`v3 heartbeat send failed: ${err instanceof Error ? err.message : String(err)}`);

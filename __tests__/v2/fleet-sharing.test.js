@@ -176,8 +176,8 @@ describe("fleet sharing end-to-end", () => {
     // The hub learns its own vessel; the next HELLOs are answered (the
     // lookup is retried at most every 5 s).
     identity.mmsi = "999000999";
-    const realNow = Date.now.bind(Date);
-    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + 6000);
+    const realNow = performance.now.bind(performance);
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
     try {
       for (const c of clients) {
         await c.client.sendHello(HUB_ADDR, HUB_PORT);
@@ -210,8 +210,8 @@ describe("fleet sharing end-to-end", () => {
     // Not deferred: the hub's vessel is shared anyway, so both join.
     expect(hub.metricsApi.metrics.fleet.members).toBe(2);
     identity.mmsi = "999000999";
-    const realNow = Date.now.bind(Date);
-    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + 6000);
+    const realNow = performance.now.bind(performance);
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
     try {
       await impostor.client.sendDelta(
         [sog(urn("999000999"), 9.9, "gps.fake")],
@@ -247,8 +247,8 @@ describe("fleet sharing end-to-end", () => {
     await pump(hub, clients);
     expect(hub.metricsApi.metrics.fleet.members).toBe(3);
     identity.mmsi = "999000999";
-    const realNow = Date.now.bind(Date);
-    const clock = jest.spyOn(Date, "now").mockImplementation(() => realNow() + 6000);
+    const realNow = performance.now.bind(performance);
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
     try {
       // The ID resolves while A's value is checked against the impostor.
       await a.client.sendDelta([sog(a.self, 7.7)], secretKey, HUB_ADDR, HUB_PORT);
@@ -555,10 +555,9 @@ describe("fleet sharing end-to-end", () => {
       packets.push(builder.buildFleetDataPacket(stream, seq, encrypted));
     }
     const before = { ...a.metricsApi.metrics.fleet };
-    // All 260 inside one second of the client's clock, whatever the CI speed.
-    const realNow = Date.now;
-    let now = realNow();
-    Date.now = () => now;
+    // All 260 inside one second, whatever the CI speed.
+    const start = Math.ceil(performance.now());
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(start);
     try {
       for (const pkt of packets.slice(0, 260)) {
         await a.client.handleControlPacket(pkt, { address: HUB_ADDR, port: HUB_PORT });
@@ -567,12 +566,14 @@ describe("fleet sharing end-to-end", () => {
       const rejected = a.metricsApi.metrics.fleet.rejectedPackets - before.rejectedPackets;
       expect(accepted).toBe(200);
       expect(rejected).toBe(60);
+      // It acknowledges at most every 200 ms.
+      expect(a.metricsApi.metrics.fleet.acksSent - before.acksSent).toBeLessThan(2);
       // The next second accepts again.
-      now += 1000;
+      elapsed.mockReturnValue(start + 1000);
       await a.client.handleControlPacket(packets[260], { address: HUB_ADDR, port: HUB_PORT });
       expect(a.metricsApi.metrics.fleet.packetsReceived - before.packetsReceived).toBe(201);
     } finally {
-      Date.now = realNow;
+      elapsed.mockRestore();
     }
   });
 
@@ -795,13 +796,13 @@ describe("fleet sharing end-to-end", () => {
     const normal = send.getMockImplementation();
     send.mockImplementation((pkt, port, address, cb) => {
       if (port === a.port && pkt[3] === PacketType.FLEET_DATA) {
-        sends.push({ at: Date.now(), bytes: pkt.length });
+        sends.push({ at: performance.now(), bytes: pkt.length });
       }
       normal(pkt, port, address, cb);
     });
     // The bucket holds at most one full bucket at this moment, whenever it
     // last refilled, so the bound below is measured from here.
-    const start = Date.now();
+    const start = performance.now();
     await b.client.sendDelta(
       [
         {

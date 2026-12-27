@@ -128,6 +128,29 @@ describe("client telemetry – the whole quality set is sent", () => {
     jest.restoreAllMocks();
   });
 
+  test("alarms and telemetry go on as before after the clock was set back", async () => {
+    const checkAll = jest.fn();
+    const { app, metricsApi, pipeline } = makeClient();
+    pipeline.setMonitoring({ alertManager: { checkAll } });
+    pipeline.startMetricsPublishing();
+    for (const [megabytes, back] of [
+      [1, 0],
+      [2, 3600_000],
+      [3, 0]
+    ]) {
+      jest.setSystemTime(Date.now() - back);
+      metricsApi.metrics.bandwidth.bytesOut += megabytes * 1_000_000;
+      await jest.advanceTimersByTimeAsync(1000);
+    }
+    pipeline.stopMetricsPublishing();
+    expect(checkAll).toHaveBeenCalledTimes(3);
+    const rates = app.handleMessage.mock.calls
+      .flatMap(([, { updates }]) => updates.flatMap(({ values }) => values ?? []))
+      .filter(({ path }) => path.endsWith(".bandwidth.upload"));
+    // The telemetry itself adds a little.
+    expect(rates.map(({ value }) => Math.round(value / 100_000))).toEqual([10, 20, 30]);
+  });
+
   test("skipOwnData=false: telemetry includes RTT plus all other edge-link metrics", async () => {
     const captured = captureDeltas();
     const { pipeline, metricsApi } = makeClient({

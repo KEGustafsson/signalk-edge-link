@@ -33,7 +33,7 @@ function makeCtx() {
   };
   const ctx = createServerContext({ app, state, metricsApi: createMetrics() });
   // Ensure a non-zero elapsed window so publishServerMetrics does not bail.
-  ctx.mut.lastMetricsTime = Date.now() - 1000;
+  ctx.mut.lastMetricsTime = performance.now() - 1000;
   return ctx;
 }
 
@@ -58,6 +58,8 @@ function addSession(ctx, key, fields) {
 }
 
 describe("server packet-loss aggregation", () => {
+  afterEach(() => jest.useRealTimers());
+
   test("reports zero loss when every expected packet arrived", () => {
     const ctx = makeCtx();
     addSession(ctx, "a", { lossBaseSeq: 100, lossHighestSeq: 199, lossReceivedCount: 100 });
@@ -122,10 +124,49 @@ describe("server packet-loss aggregation", () => {
     // even though the session's cumulative counters still carry the old loss.
     session.lossHighestSeq = 199;
     session.lossReceivedCount = 190;
-    ctx.mut.lastMetricsTime = Date.now() - 1000;
+    ctx.mut.lastMetricsTime = performance.now() - 1000;
 
     publishServerMetrics(ctx);
     expect(ctx.metrics.packetLoss).toBe(0);
+  });
+
+  test("goes on after the clock was set back, with the right data rate", () => {
+    jest.useFakeTimers();
+    const ctx = makeCtx();
+    const publish = jest.spyOn(ctx.metricsPublisher, "publish");
+    const session = addSession(ctx, "a", {
+      lossBaseSeq: 0,
+      lossHighestSeq: 9,
+      lossReceivedCount: 10
+    });
+    publishServerMetrics(ctx);
+    session.lossHighestSeq = 19;
+    session.lossReceivedCount = 15;
+    for (const back of [3600_000, 0]) {
+      jest.setSystemTime(Date.now() - back);
+      jest.advanceTimersByTime(1000);
+      ctx.metrics.bandwidth.bytesIn += 500;
+      publishServerMetrics(ctx);
+    }
+    expect(ctx.metrics.packetLoss).toBeCloseTo(0.5, 6);
+    expect(publish.mock.calls.map(([values]) => values.downloadBandwidth)).toEqual([0, 500, 500]);
+  });
+
+  test("what a client has reported is published for 15 seconds, whatever the clock says", () => {
+    const ctx = makeCtx();
+    const publish = jest.spyOn(ctx.metricsPublisher, "publish");
+    for (const [seconds, offset] of [
+      [14, 3600],
+      // The clock was set back by 16 seconds since then.
+      [16, 0]
+    ]) {
+      const lastUpdate = Date.now() + offset * 1000;
+      const receivedAt = performance.now() - seconds * 1000;
+      Object.assign(ctx.metrics.remoteNetworkQuality, { rtt: 80, lastUpdate, receivedAt });
+      ctx.mut.lastMetricsTime = 0;
+      publishServerMetrics(ctx);
+    }
+    expect(publish.mock.calls.map(([{ rtt }]) => rtt)).toEqual([80, undefined]);
   });
 
   test("keeps the previous value when nothing was expected this period", () => {

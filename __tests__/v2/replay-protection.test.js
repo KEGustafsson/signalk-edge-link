@@ -317,7 +317,7 @@ describe("METADATA anti-replay", () => {
 
   test("copies do not use up what a client may send in a second", async () => {
     const { app, receive, metrics } = startServer();
-    jest.spyOn(Date, "now").mockReturnValue(now);
+    jest.spyOn(performance, "now").mockReturnValue(1000);
     const boat = startClient(1000);
     await receive(boat.hello());
     const [data, metadata] = [boat.data(1), boat.metadata(0, [entry("a")])];

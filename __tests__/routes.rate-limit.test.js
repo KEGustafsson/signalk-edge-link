@@ -69,6 +69,8 @@ function makeBundle() {
 }
 
 describe("rate limit middleware client identity", () => {
+  afterEach(() => jest.restoreAllMocks());
+
   test("allows request when client IP cannot be determined", () => {
     const app = { get: jest.fn(() => false) };
     const instanceRegistry = {
@@ -138,6 +140,7 @@ describe("rate limit middleware client identity", () => {
     const next = jest.fn();
     const json = jest.fn();
     const res = { status: jest.fn(() => ({ json })) };
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(0);
 
     for (let i = 0; i < RATE_LIMIT_MAX_REQUESTS; i++) {
       rateLimitMiddleware(req, res, next);
@@ -146,6 +149,18 @@ describe("rate limit middleware client identity", () => {
 
     expect(res.status).toHaveBeenCalledWith(429);
     expect(json).toHaveBeenCalledWith({ error: "Too many requests, please try again later" });
+
+    // It takes a minute, whatever the clock says.
+    next.mockClear();
+    elapsed.mockReturnValue(59_999);
+    for (const hours of [-1, 1]) {
+      jest.spyOn(Date, "now").mockReturnValue(Date.now() + hours * 3600_000);
+      rateLimitMiddleware(req, res, next);
+    }
+    expect(next).not.toHaveBeenCalled();
+    elapsed.mockReturnValue(60_000);
+    rateLimitMiddleware(req, res, next);
+    expect(next).toHaveBeenCalledTimes(1);
   });
 
   test("new clients are still admitted once the identity map is at capacity", () => {

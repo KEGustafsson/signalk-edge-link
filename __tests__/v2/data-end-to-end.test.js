@@ -30,7 +30,10 @@ function createPipelineV2Server(...args) {
   return server;
 }
 
-afterEach(() => started.splice(0).forEach((server) => server.stop()));
+afterEach(() => {
+  jest.restoreAllMocks();
+  started.splice(0).forEach((server) => server.stop());
+});
 
 const secretKey = "12345678901234567890123456789012";
 
@@ -248,6 +251,14 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
     await server.receivePacket(wire[2], secretKey, rinfo);
     const typesAfter = serverState.socketUdp.send.mock.calls.map((c) => c[0][3]);
     expect(typesAfter.filter((t) => t === 0x08)).toHaveLength(1);
+
+    // It does after 30 seconds, also when the clock was set back.
+    jest.spyOn(Date, "now").mockReturnValue(Date.now() - 3600_000);
+    jest.spyOn(performance, "now").mockReturnValue(performance.now() + 30_000);
+    await client.sendDelta([sampleDelta(4.2)], secretKey, "127.0.0.1", 9200);
+    await server.receivePacket(wire[3], secretKey, rinfo);
+    const typesLater = serverState.socketUdp.send.mock.calls.map((c) => c[0][3]);
+    expect(typesLater.filter((t) => t === 0x08)).toHaveLength(2);
   });
 
   describe("abandoned gaps", () => {
@@ -375,8 +386,9 @@ describe("v3 DATA end-to-end (real client pipeline → real server pipeline)", (
       expect(recordWithA.raw.source).toEqual(A);
 
       await send(B, 2); // lost
-      const now = Date.now();
-      const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+      // Whole milliseconds, so that a second from then on is not less by rounding.
+      const now = Math.ceil(performance.now());
+      const clock = jest.spyOn(performance, "now").mockReturnValue(now);
       try {
         for (const packet of await send(B, 3)) {
           await server.receivePacket(packet, secretKey, rinfo);
