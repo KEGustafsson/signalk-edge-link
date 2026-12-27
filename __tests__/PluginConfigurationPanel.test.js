@@ -1170,7 +1170,7 @@ describe("after a save, on the page of Signal K", () => {
   const OURS = "signalk-edge-link";
   const TOKEN_KEY = "signalkEdgeLinkManagementToken";
   const SAVED = { success: true, message: "Saved." };
-  const OFF = { ...SAVED, restarting: false, switchedOff: true };
+  const OFF = { ...SAVED, restarting: false };
   let openings;
 
   // Signal K reads the options of all plugins when it opens this page. Choosing another plugin in
@@ -1286,9 +1286,8 @@ describe("after a save, on the page of Signal K", () => {
   });
 
   test.each([
-    ["the plugin is switched off", OFF, "new-token", /^The server asks for the new/],
+    ["the plugin is switched off", OFF, "new-token", /or at once while the plugin is switched off/],
     ["the plugin restarts", SAVED, "new-token", /^The new management token was stored/],
-    ["it does not", { ...OFF, switchedOff: false }, undefined, /takes effect when/],
     ["the environment has one", { ...OFF, managementTokenFromEnvironment: true }, undefined, /env/]
   ])("a new token is used for the next request or not: %s", async (_name, body, token, note) => {
     window.localStorage.setItem(TOKEN_KEY, "old-token");

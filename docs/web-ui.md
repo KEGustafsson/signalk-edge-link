@@ -49,7 +49,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
-- A successful save restarts the plugin with the new configuration. A plugin that is switched off, as after the install, stays off: turn on **Enabled** at the top of the page. If the server cannot restart a running one, the configuration is saved but not active, and the panel shows "Restart plugin to apply changes". If Signal K cannot store the configuration, the panel says so and keeps the entries.
+- A successful save restarts the plugin with the new configuration. A plugin that is switched off, as after the install, stays off, and the configuration is saved but not active: turn on **Enabled** at the top of the page. If Signal K cannot store the configuration, the panel says so and keeps the entries.
 - After a successful save, the panel makes Signal K open its page with the plugin settings again, and shows what the server has stored. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
 - If the link to the server breaks right after the save, Signal K can show its page without the panel. Open it again when the link is back, to see what is stored.
 - Stay on the page until a save has ended. If you leave it before, the panel says when you come back that the configuration was saved, but not when the save has failed.
@@ -58,7 +58,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 ### Management token in the browser
 
-When a management request returns 401 or 403, the panel and the dashboard show a **Management API token** form. **Save token and retry** stores the token in `localStorage` under `signalkEdgeLinkManagementToken` (or the `localStorageKey` set in `window.__EDGE_LINK_AUTH__`) and repeats the request: the panel reloads the configuration or repeats the save, the dashboard reloads. **Forget stored token** removes it from there. A token in `window.__EDGE_LINK_AUTH__.token` takes precedence over the stored one. A 403 with no token configured on the server (`requireManagementApiToken` on) is not fixed by entering a token; the error text names the setting to change. Token sources: [management-tools.md](management-tools.md#web-ui-token-injection).
+When a management request returns 401 or 403, the panel and the dashboard show a **Management API token** form. **Save token and retry** stores the token in `localStorage` under `signalkEdgeLinkManagementToken` (or the `localStorageKey` set in `window.__EDGE_LINK_AUTH__`) and repeats the request: the panel reloads the configuration or repeats the save, the dashboard reloads. **Forget stored token** removes it. A token in `window.__EDGE_LINK_AUTH__.token` takes precedence over the stored one. A 403 with no token configured on the server (`requireManagementApiToken` on) is not fixed by entering a token; the error text names the setting to change. Token sources: [management-tools.md](management-tools.md#web-ui-token-injection).
 
 ---
 

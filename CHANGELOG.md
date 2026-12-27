@@ -40,8 +40,7 @@ time: boats, shore server and relays.
 - `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
   `If-Match`. The dashboard uses it, so a save cannot undo a change that was made
   after the page was opened.
-- The response of `POST /plugin-config` has `switchedOff`, and `message` says when the plugin
-  has to be turned on.
+- `message` in the response of `POST /plugin-config` says when the plugin has to be turned on.
 - **Copy report for support** collects a connection's state and counters.
 
 ### Changed

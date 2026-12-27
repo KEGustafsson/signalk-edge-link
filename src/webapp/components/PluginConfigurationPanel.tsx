@@ -113,11 +113,7 @@ const REDACTED_SECRET = "[redacted]";
  */
 function adoptSavedToken(
   token: string,
-  {
-    envOverrides,
-    restarting,
-    switchedOff
-  }: { envOverrides: boolean; restarting: boolean; switchedOff: boolean }
+  { envOverrides, restarting }: { envOverrides: boolean; restarting: boolean }
 ): { stored: boolean; note: string } {
   if (envOverrides) {
     return {
@@ -125,18 +121,12 @@ function adoptSavedToken(
       note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token."
     };
   }
-  if (switchedOff) {
-    return {
-      stored: false,
-      note: "The server asks for the new management token from now on. This page asks you for it when it needs it."
-    };
-  }
   if (!restarting) {
-    // Saved without a restart: the running plugin keeps enforcing its current
+    // Saved without a restart: a running plugin keeps enforcing its current
     // token, so storing the new one now would lock this browser out.
     return {
       stored: false,
-      note: "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it."
+      note: "The token was saved. It takes effect when the plugin restarts, or at once while the plugin is switched off. This browser keeps its current token and asks for the new one once the server requires it."
     };
   }
   if (storeToken(token)) {
@@ -1075,15 +1065,16 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           managementApiToken !== loadedTokenRef.current
         ) {
           const envOverrides = body.managementTokenFromEnvironment === true;
-          // Only an explicit `restarting: false` (save-only) keeps the old token.
-          const restarting = body.restarting !== false;
-          const switchedOff = body.switchedOff === true;
-          const outcome = adoptSavedToken(newToken, { envOverrides, restarting, switchedOff });
+          const outcome = adoptSavedToken(newToken, {
+            envOverrides,
+            // Only an explicit `restarting: false` (save-only) keeps the old token.
+            restarting: body.restarting !== false
+          });
           if (outcome.stored) setHasStoredToken(true);
           setTokenNote(outcome.note);
           loadedTokenRef.current = managementApiToken;
           saved.tokenNote = outcome.note;
-          if (!envOverrides && (restarting || switchedOff)) saved.token = newToken;
+          if (!envOverrides) saved.token = newToken;
         }
         afterSave(saved);
       } else {

@@ -174,18 +174,13 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
   "success": true,
   "message": "Configuration saved. Plugin restarting...",
   "restarting": true,
-  "switchedOff": false,
   "managementTokenFromEnvironment": false
 }
 ```
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason. With neither a restart handler nor a save handler: `503`. Otherwise it is stored, and `message` says what to do:
-
-- `"restarting": true`: the plugin restarts with it. The [status of the connections](#connection-health) shows whether they start.
-- `"switchedOff": true`: the plugin is switched off and stays off. A new `managementApiToken` counts at once.
-- Both `false`: the server gave the plugin no way to restart. The plugin runs on with its previous config until somebody restarts it.
+Without a restart handler, as while the plugin is switched off, the config is saved, `restarting` is `false`, and `message` says that the plugin has to be turned on or restarted. While it is switched off, a new `managementApiToken` counts at once. With neither handler: `503`. When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason.
 
 ---
 

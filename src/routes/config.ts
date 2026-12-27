@@ -419,34 +419,33 @@ function register(router: Router, ctx: RouteContext): void {
           finalConfig.requireManagementApiToken = persistedConfig.requireManagementApiToken;
         }
 
-        const restarting = typeof pluginRef._restartPlugin === "function";
-        if (restarting) {
+        if (typeof pluginRef._restartPlugin === "function") {
           await storeAndRestart(ctx, finalConfig);
-        } else if (typeof app.savePluginOptions === "function") {
-          await new Promise<void>((resolve, reject) => {
-            app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
-          });
-        } else {
-          // Neither a restart handler nor a save handler is available — fail
-          // deterministically instead of leaving the request hanging.
-          return res.status(503).json({
-            success: false,
-            error: "No restart or save handler available to persist configuration"
+          return res.json({
+            success: true,
+            message: "Configuration saved. Plugin restarting...",
+            restarting: true,
+            managementTokenFromEnvironment: managementTokenFromEnvironment()
           });
         }
 
-        // As in resolveAuthOptions: without live options, the API reads the stored ones.
-        const switchedOff = !restarting && !pluginRef._currentOptions;
-        return res.json({
-          success: true,
-          message: restarting
-            ? "Configuration saved. Plugin restarting..."
-            : switchedOff
-              ? 'Configuration saved. To use it, turn on "Enabled" on the settings page of the plugin.'
-              : "Configuration saved. Restart plugin to apply changes.",
-          restarting,
-          switchedOff,
-          managementTokenFromEnvironment: managementTokenFromEnvironment()
+        if (typeof app.savePluginOptions === "function") {
+          await new Promise<void>((resolve, reject) => {
+            app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
+          });
+          return res.json({
+            success: true,
+            message: 'Configuration saved. To use it, turn on "Enabled" or restart the plugin.',
+            restarting: false,
+            managementTokenFromEnvironment: managementTokenFromEnvironment()
+          });
+        }
+
+        // Neither a restart handler nor a save handler is available — fail
+        // deterministically instead of leaving the request hanging.
+        return res.status(503).json({
+          success: false,
+          error: "No restart or save handler available to persist configuration"
         });
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);

@@ -59,7 +59,7 @@ function findHandler(router, method, path) {
   return route.handlers.at(-1);
 }
 
-function registerRoutes({ getCurrentConnectionsConfig, restart, getBundleById }) {
+function registerRoutes({ getCurrentConnectionsConfig, restartCapture, getBundleById }) {
   const router = makeRouterCollector();
   connectionsRoutes.register(router, {
     rateLimitMiddleware: (req, res, next) => next(),
@@ -73,7 +73,9 @@ function registerRoutes({ getCurrentConnectionsConfig, restart, getBundleById })
     buildFullMetricsResponse: () => ({}),
     pluginRef: {
       _currentOptions: { connections: getCurrentConnectionsConfig() },
-      _restartPlugin: restart
+      _restartPlugin: makeRestart((config) => {
+        restartCapture.lastConfig = config;
+      })
     },
     authorizeManagement: () => true,
     managementAuthMiddleware: () => (req, res, next) => next(),
@@ -87,10 +89,10 @@ function registerRoutes({ getCurrentConnectionsConfig, restart, getBundleById })
 
 describe("POST /instances — sanitize before validate ordering (regression for 98db6d8)", () => {
   test("accepts a v3 config that carries stray v1-only fields", async () => {
-    const restart = makeRestart();
+    const restartCapture = {};
     const router = registerRoutes({
       getCurrentConnectionsConfig: () => [],
-      restart
+      restartCapture
     });
     const handler = findHandler(router, "post", "/instances");
     const res = makeResponse();
@@ -119,7 +121,8 @@ describe("POST /instances — sanitize before validate ordering (regression for 
     // in the error message would indicate the order was flipped.
     expect(res.statusCode).toBe(201);
     // The persisted config must have v1-only fields stripped.
-    const [persisted] = restart.mock.calls[0];
+    const persisted = restartCapture.lastConfig;
+    expect(persisted).toBeDefined();
     const persistedConn = Array.isArray(persisted.connections)
       ? persisted.connections[0]
       : persisted;
@@ -141,7 +144,7 @@ describe("PUT /instances/:id — sanitize before validate ordering (regression f
       testAddress: "remains.from.v1",
       testPort: 80
     };
-    const restart = makeRestart();
+    const restartCapture = {};
     const router = registerRoutes({
       getCurrentConnectionsConfig: () => [existingConfig],
       getBundleById: () => ({
@@ -149,7 +152,7 @@ describe("PUT /instances/:id — sanitize before validate ordering (regression f
         name: "Existing",
         state: { instanceId: "existing", options: existingConfig }
       }),
-      restart
+      restartCapture
     });
     const handler = findHandler(router, "put", "/instances/:id");
     const res = makeResponse();
@@ -166,7 +169,8 @@ describe("PUT /instances/:id — sanitize before validate ordering (regression f
     );
 
     expect(res.statusCode).toBe(200);
-    const [persisted] = restart.mock.calls[0];
+    const persisted = restartCapture.lastConfig;
+    expect(persisted).toBeDefined();
     const persistedConn = Array.isArray(persisted.connections)
       ? persisted.connections[0]
       : persisted;

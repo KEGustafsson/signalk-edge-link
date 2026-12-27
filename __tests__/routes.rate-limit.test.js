@@ -1031,7 +1031,7 @@ describe("instances management route", () => {
   test("POST /instances validates secretKey length", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = makeRestart();
+    const restart = jest.fn().mockResolvedValue(undefined);
 
     const routes = createRoutes(
       app,
@@ -1395,7 +1395,7 @@ describe("instances management route", () => {
   test("POST /instances rejects duplicate server UDP ports", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = makeRestart();
+    const restart = jest.fn().mockResolvedValue(undefined);
 
     const routes = createRoutes(
       app,

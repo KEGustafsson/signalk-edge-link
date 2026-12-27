@@ -2,7 +2,7 @@
 
 /**
  * POST /plugin-config reports whether SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN is
- * set, and whether the plugin is switched off. The web panel stores a newly
+ * set, and whether the plugin restarts. The web panel stores a newly
  * saved managementApiToken in the browser only when the server will enforce it:
  * the environment variable wins, and so do the options of a running plugin.
  */
@@ -106,14 +106,14 @@ describe("POST /plugin-config says which management token counts:", () => {
     [
       "is switched off",
       { _currentOptions: null },
-      { success: true, restarting: false, switchedOff: true },
+      { success: true, restarting: false },
       /turn on "Enabled"/,
       NEW_COUNTS
     ],
     [
       "restarts",
       { _currentOptions: live, _restartPlugin: makeRestart((saved) => (configuration = saved)) },
-      { success: true, restarting: true, switchedOff: false },
+      { success: true, restarting: true },
       /Plugin restarting/,
       NEW_COUNTS
     ],
@@ -127,8 +127,8 @@ describe("POST /plugin-config says which management token counts:", () => {
     [
       "has no restart handler",
       { _currentOptions: live },
-      { success: true, restarting: false, switchedOff: false },
-      /Restart plugin to apply/,
+      { success: true, restarting: false },
+      /restart the plugin/,
       OLD_COUNTS
     ]
   ])(
