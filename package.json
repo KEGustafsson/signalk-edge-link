@@ -1,7 +1,7 @@
 {
   "name": "signalk-edge-link",
   "version": "5.0.0",
-  "description": "SignalK Edge Link. Secure UDP link for data exchange.",
+  "description": "Signal K Edge Link. Secure UDP link for data exchange.",
   "main": "lib/index.js",
   "files": [
     "lib/",

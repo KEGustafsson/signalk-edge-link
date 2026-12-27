@@ -2,16 +2,16 @@
 
 Signal K Edge Link has two browser pages:
 
-| Page                    | Where                                                                                | Purpose                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| **Configuration panel** | Signal K Admin → **Server → Plugin Config → Signal K Edge Link**                     | Create and edit connections. Saving restarts the plugin when the server supports it.              |
-| **Dashboard**           | Signal K **Webapps → Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/` | Whether each connection works, what to do if it does not, what a client sends, and every counter. |
+| Page                    | Where                                                                                | Purpose                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link**             | Create and edit connections. Saving restarts the plugin when the server supports it.             |
+| **Dashboard**           | Signal K **Webapps → Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/` | Whether each connection works, what to do if it does not, what a client sends, and the counters. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).
 
 ---
 
-## 1. Configuration panel (Admin → Plugin Config)
+## 1. Configuration panel
 
 ### Layout
 

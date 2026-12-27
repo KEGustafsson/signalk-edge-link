@@ -4,23 +4,24 @@ All notable changes to signalk-edge-link are documented here.
 
 ## [5.0.0] - 2026-12-27
 
-A new dashboard. And every Advanced (v3) packet is now bound to its client, so a
-single recorded packet can no longer make a server refuse the data of a client. For
-that, boats, shore server and relays need this version at the same time.
+A new dashboard. And Advanced (v3) packets, except for bonding probes, are now bound to
+their client, so a single recorded packet can no longer shut a client out until it is
+restarted. For that, boats, shore server and relays need this version at the same time.
 
 ### Breaking
 
 - **Boats, shore server and relays need the same version.** From this version on,
-  an Advanced (v3) client and server refuse the packets of earlier versions. Update
-  them at the same time: with an earlier version at one end, the server takes no data,
-  or the client no answers. The dashboard says which end it is (not if
-  `authenticatedHeaders` is switched off at a server with the earlier version).
-  Nothing has to be changed in the configuration. Basic (v1) connections are not
-  affected.
+  an Advanced (v3) client and server refuse the packets of earlier versions, apart
+  from bonding probes. Update them at the same time: with an earlier version at one
+  end, the server takes no data, or the client no answers. The dashboard says which
+  end it is (not if `authenticatedHeaders` is switched off at a server with the
+  earlier version). Nothing has to be changed in the configuration. Basic (v1)
+  connections are not affected.
 - The options `authenticatedHeaders` and `epochBoundAuth` are gone. Every Advanced
   packet is now authenticated as a whole and, except for bonding probes, bound to its
-  client, with no more bytes than with the defaults before (a HELLO has about 20
-  more). A configuration that still has the options works; they are ignored.
+  client, with no more bytes than with the defaults before (only a HELLO is longer,
+  typically by 150 to 250 bytes, mostly for the encrypted ID and name of its vessel).
+  A configuration that still has the options works; they are ignored.
 
 ### Added
 
@@ -28,8 +29,9 @@ that, boats, shore server and relays need this version at the same time.
   every connection and explains a problem with its likely cause and the steps to
   fix it: a key, mode or version that differs, a server address that
   cannot be found, a server that never answered, stopped answering or replies
-  from an unexpected address, or a bonding link that is down. The result is
-  `health` in `GET /connections` and the metrics responses.
+  from an unexpected address, or a bonding link that is down. A Basic (v1) client
+  gets no answers, so the dashboard cannot say whether its data arrives. The result
+  is `health` in `GET /connections` and the metrics responses.
 - An Advanced (v3) server lists its clients by vessel name with their last
   contact, delay and loss (`peers` in the metrics responses), including vessels
   that went quiet.
@@ -44,8 +46,10 @@ that, boats, shore server and relays need this version at the same time.
 - **New dashboard.** Several connections start as a list with problems first.
   A connection opens on an overview with its status, data rate and estimated
   data use per day, in Advanced mode also delay and loss; what a client sends
-  and the full counters have their own pages. It works on a phone, and each page
-  has its own address. The Webapps list now calls it "Edge Link".
+  and the counters have their own pages. It works on a phone, and each page has its
+  own address.
+- The Webapps list and the App Store show the name "Edge Link" instead of "Edge Link
+  Configuration".
 
 ### Fixed
 
@@ -107,9 +111,10 @@ that, boats, shore server and relays need this version at the same time.
   client, or of an earlier run of the same one, sent again from the address of a
   client, could make the server refuse all data of that client until the client was
   restarted. The same could happen without an attacker, when a network gave a
-  client an address that another one had used before. Every packet is now bound to
-  one run of one client, and data counts once. What recorded packets can still do is in
-  `docs/security.md`. Servers from 3.0.0 to 4.5.0 are affected.
+  client an address that another one had used before. Every packet except for bonding
+  probes is now bound to one run of one client, and data counts once. What recorded
+  packets can still do is in `docs/security.md`. Servers from 3.0.0 to 4.5.0 are
+  affected.
 
 ## [4.5.0] - 2026-12-09
 

@@ -43,13 +43,13 @@ Fleet sharing is off by default: set `fleetSharing.enabled` on the server and on
 ## Requirements
 
 - Two Signal K servers, with Node.js 24 or later.
-- For an Advanced connection, Signal K Edge Link 5.0.0 or later on both ends. In a relay chain, that is every server. Earlier versions are refused.
+- For an Advanced connection, Signal K Edge Link 5.0.0 or later on both ends. In a relay chain, that is every server. It does not work with earlier versions.
 - The client can reach the server's UDP port (default `4446`).
 - The same encryption key on both ends: 32 printable ASCII characters without spaces, 64 hex characters, or base64 of exactly 32 bytes. Weak, low-variety keys are rejected whatever their length. Generate one with `openssl rand -hex 32`.
 
 ## Install
 
-Install **Signal K Edge Link** from the Signal K App Store (plugin manager), then restart Signal K.
+In the Signal K Admin UI, open **Apps & Plugins → Store** (before Signal K 2.28: **Appstore**), search for **Edge Link** and install it. Then restart Signal K.
 
 From source:
 
@@ -65,7 +65,7 @@ Then restart Signal K.
 
 ## Quick start
 
-In the Signal K Admin UI, open **Server → Plugin Config → Signal K Edge Link** on each server.
+In the Signal K Admin UI, open **Apps & Plugins → Configuration → Signal K Edge Link** on each server (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**).
 
 The plugin is disabled after install (`signalk-plugin-enabled-by-default: false`). Enable it on this page on both servers; saving the connection configuration alone does not start it.
 
@@ -125,7 +125,7 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 ![The dashboard of a server that receives data from three boats](docs/assets/edge-dashboard.png)
 
-- **Dashboard:** `/signalk-edge-link/`, also under **Webapps**, says whether each connection works and what to do if it does not. See [`docs/web-ui.md`](docs/web-ui.md).
+- **Dashboard:** `/signalk-edge-link/`, also under **Webapps → Edge Link**, shows the state of each connection and what to do about a problem. See [`docs/web-ui.md`](docs/web-ui.md).
 - **REST API and Prometheus:** under `/plugins/signalk-edge-link`, for example `GET /metrics` and `GET /prometheus`. See [`docs/api-reference.md`](docs/api-reference.md) and [`docs/metrics.md`](docs/metrics.md).
 - **CLI:** `edge-link-cli help` manages instances and bonding. Run it from the plugin directory (`~/.signalk/node_modules/signalk-edge-link`) as `npm run cli -- help` or `node lib/bin/edge-link-cli.js help`. An App Store install also links `~/.signalk/node_modules/.bin/edge-link-cli`; a source install does not. See [`docs/management-tools.md`](docs/management-tools.md).
 - **Access control:** set `managementApiToken` (or `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`) to require a token on every route. Send it as `X-Edge-Link-Token: <token>` or `Authorization: Bearer <token>`.

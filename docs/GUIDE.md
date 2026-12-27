@@ -64,7 +64,7 @@ Diagrams and module responsibilities: [architecture-overview.md](architecture-ov
 
 ## 4. Installation
 
-From the Signal K Admin UI: **Server → Plugin Config** (App Store), search for **Signal K Edge Link**, click **Install**, restart Signal K.
+From the Signal K Admin UI: **Apps & Plugins → Store** (before Signal K 2.28: **Appstore**), search for **Edge Link**, install it, restart Signal K.
 
 From source:
 
@@ -85,7 +85,7 @@ Generate one key and use it on both servers:
 openssl rand -hex 32
 ```
 
-In the Signal K Admin UI, open **Server → Plugin Config → Signal K Edge Link** on each server and enable the plugin; it is disabled after install. A fresh install shows one empty client card: configure that card rather than adding a second one (the last card cannot be removed, and an empty card fails validation).
+In the Signal K Admin UI, open **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) on each server and enable the plugin; it is disabled after install. A fresh install shows one empty client card: configure that card rather than adding a second one (the last card cannot be removed, and an empty card fails validation).
 
 1. **Receiving server (shore):** switch the initial card's type to server. Set **Connection Name** (for example `shore-server`), **UDP Port** `4446`, **Encryption Key**, and **Protocol Version** Advanced. Click **Save**.
 2. **Sending server (vessel):** use the initial client card. Set **Connection Name** (for example `vessel-client`), **Server Address** (hostname or IP of the shore server), the same **UDP Port**, the same key and Advanced. Click **Save**.
@@ -379,7 +379,7 @@ CLI commands: [management-tools.md](management-tools.md). Request and response s
 
 Upgrade the plugin from the App Store, or with `git pull && npm install && npm run build` in a source install, then restart Signal K. Upgrade both ends of a link together.
 
-**5.0.0 needs 5.0.0 at the other end.** From this version on, an Advanced (v3) client and server refuse the packets of earlier versions ([why](security.md#packet-authentication)). So upgrade the vessels, the shore server and every relay between them at the same time: with an earlier version at one end, the server takes no data, or the client no answers. The [dashboard](web-ui.md#2-dashboard) names that end. (It cannot if `authenticatedHeaders` was switched off at a server with the earlier version: then it says that nothing answers.) Nothing has to be changed in the configuration. The settings `authenticatedHeaders` and `epochBoundAuth` no longer exist, and are ignored if they are still there. Basic (v1) links are not affected.
+**5.0.0 needs 5.0.0 at the other end.** From this version on, an Advanced (v3) client and server refuse the packets of earlier versions, apart from bonding probes ([why](security.md#packet-authentication)). So upgrade the vessels, the shore server and every relay between them at the same time: with an earlier version at one end, the server takes no data, or the client no answers. The [dashboard](web-ui.md#2-dashboard) names that end. (It cannot if `authenticatedHeaders` was switched off at a server with the earlier version: then it says that nothing answers.) Nothing has to be changed in the configuration. The settings `authenticatedHeaders` and `epochBoundAuth` no longer exist, and are ignored if they are still there. Basic (v1) links are not affected.
 
 If one end cannot be upgraded yet, go back to the earlier version at the other end, too. With fleet sharing, also restart Signal K at the end that was not upgraded, or it refuses the vessel for 5 minutes. The configuration works with both. When 5.0.0 saves it, the two settings that no longer exist are left out: if you had changed them, set them again.
 
