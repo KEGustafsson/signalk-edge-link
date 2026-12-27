@@ -8,6 +8,7 @@ export interface Notice {
 /** The browser itself waits minutes for a server that is gone. */
 const WAIT_FOR_SAVE_MS = 5_000;
 const WAIT_FOR_SIGNALK_MS = 3_000;
+/** The start page of Signal K. */
 const ANOTHER_PAGE = "#/dashboard";
 
 // A save goes on when the user leaves its panel, and the next panel has to know of it.
