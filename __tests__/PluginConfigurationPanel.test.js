@@ -1218,6 +1218,16 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
     });
 
+    /** The browser reports it to this page. Null: the token is forgotten. */
+    function changeInAnotherTab(token) {
+      if (token === null) {
+        window.localStorage.removeItem(TOKEN_KEY);
+      } else {
+        window.localStorage.setItem(TOKEN_KEY, token);
+      }
+      window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY, newValue: token }));
+    }
+
     /** Save a new token that the server asks for at once. */
     async function saveNewToken(answer = makeOk({ success: true, message: "Saved." })) {
       serverToken = "new-token";
@@ -1231,48 +1241,87 @@ describe("PluginConfigurationPanel", () => {
       });
     }
 
+    const WARNING = /^Load this page again before you use a switch at its top\./;
+
     test.each([
-      ["gets the old one from elsewhere", "old-token", false, /has priority, so change it there/],
-      ["cannot store it", "", true, /refused to store the new management token/],
-      [
-        "gets the old one from elsewhere and cannot store it",
-        "old-token",
-        true,
-        /refused to store/
-      ],
-      ["gets it from elsewhere and cannot store it", "new-token", true, null]
-    ])("a page goes on with a new token when it %s", async (_name, token, isBlocked, note) => {
-      window.__EDGE_LINK_AUTH__ = { token, headerMode: "token" };
+      ["gets the old one from elsewhere", { token: "old-token" }, false, /change it there, too/],
+      ["cannot store it", undefined, true, /refused to store the new management token/]
+    ])("a page keeps its settings on screen when it %s", async (_name, auth, isBlocked, note) => {
+      window.__EDGE_LINK_AUTH__ = auth;
       if (isBlocked) {
         blockStorage();
       }
+      // The first try is refused. The user puts the token of the page right, and saves again.
+      await saveNewToken(makeErr(401, "Unauthorized"));
+      expect(await screen.findByText("Save token and retry")).toBeVisible();
+      apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+      // It could not read them again.
+      expect(screen.getByText("shore-server")).toBeVisible();
+      expect(screen.getByText("Saved.")).toBeVisible();
+      expect(screen.getByText(note)).toBeVisible();
+      expect(screen.getByText(WARNING)).toBeVisible();
+      expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
+      expect(screen.queryAllByText("Forget stored token")).toHaveLength(isBlocked ? 0 : 1);
+      expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
+      expect(openings).toBe(1);
+      expect(apiFetch).toHaveBeenCalledTimes(3);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(isBlocked ? null : "new-token");
+      expect(window.__EDGE_LINK_AUTH__).toEqual(auth);
+
+      // When it is opened the next time, it says why it asks for the token.
+      await choose(OTHER_PLUGIN, "Other plugin");
+      await choose(SETTINGS, "Save token and retry");
+      expect(openings).toBe(2);
+      expect(screen.getByText(note)).toBeVisible();
+      window.__EDGE_LINK_AUTH__ = { token: "new-token" };
+      fireEvent.click(screen.getByText("Try again"));
+      expect(await screen.findByText("shore-server")).toBeVisible();
+    });
+
+    test("a page that gets the new token from elsewhere does not have to store it", async () => {
+      window.__EDGE_LINK_AUTH__ = { token: "new-token" };
+      blockStorage();
       await saveNewToken();
       await opensAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
-      expect(document.querySelector(".skel-token-note")?.textContent ?? null).toEqual(
-        note && expect.stringMatching(note)
-      );
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(isBlocked ? null : "new-token");
-      expect(window.__EDGE_LINK_AUTH__).toEqual({ token: "new-token", headerMode: "token" });
+      expect(document.querySelector(".skel-token-note")).not.toBeInTheDocument();
     });
 
+    const STORED = /was stored in this browser/;
+    const NOT_STORED = /^Another tab of this browser has stored another management token/;
     test.each([
-      ["has stored a newer one", "newest-token", "newest-token", /^Another tab of this browser/],
-      ["has stored the same one", "new-token", "new-token", /has priority, so change it there/],
-      ["has forgotten the old one", "", "new-token", /has priority, so change it there/]
-    ])("a late answer respects that another tab %s", async (_name, stored, kept, note) => {
+      ["stores a newer token", ["newest-token"], NOT_STORED],
+      ["stores the new token and then the old one again", ["new-token", "old-token"], NOT_STORED],
+      ["stores the new token, too", ["new-token"], STORED],
+      ["forgets the token", [null], STORED]
+    ])("a late answer respects that another tab %s", async (_name, changes, note) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
-      if (kept === "new-token") {
-        window.__EDGE_LINK_AUTH__ = { token: "old-token" };
-      }
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
-      window.localStorage.setItem(TOKEN_KEY, stored);
-      serverToken = kept;
+      for (const token of changes) {
+        changeInAnotherTab(token);
+      }
+      // The server asks for the token that was saved last.
+      serverToken = changes.at(-1) ?? "new-token";
       answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
       await opensAgain();
       expect(screen.getByText(note)).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(kept);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(serverToken);
+    });
+
+    test("a page with an old token from elsewhere sends it no more after a late answer", async () => {
+      window.__EDGE_LINK_AUTH__ = { token: "old-token" };
+      let answer;
+      await saveNewToken(new Promise((resolve) => (answer = resolve)));
+      changeInAnotherTab("newest-token");
+      await act(async () => answer(makeOk({ success: true, message: "Saved." })));
+      expect(screen.getByText(NOT_STORED)).toBeVisible();
+      expect(screen.getByText(WARNING)).toBeVisible();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("newest-token");
+      expect(apiFetch).toHaveBeenCalledTimes(2);
     });
 
     test.each([

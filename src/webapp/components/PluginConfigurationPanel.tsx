@@ -13,6 +13,7 @@ import { parseFlag } from "../../shared/flag";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { TokenPrompt } from "./TokenPrompt";
 import {
+  currentTokenGeneration,
   forgetStoredToken,
   readRuntimeAuthConfig,
   readStoredToken,
@@ -113,44 +114,59 @@ function defaultServerConnection(name?: string): ConnectionData {
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
 
+interface Adoption {
+  /** What to tell the user. */
+  note: string | null;
+  /** False when this page still sends a token that the server refuses now. */
+  hasAccess: boolean;
+}
+
 /**
- * After a save that changed managementApiToken, this page goes on with the new
- * one, and the browser stores it for later. Not when the server reports
+ * After a save that changed managementApiToken, store it in this browser so
+ * later requests authenticate. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out.
- * Returns what to tell the user about it.
  */
 function adoptSavedToken(
   token: string,
-  {
-    envOverrides,
-    inUse,
-    storedBefore
-  }: { envOverrides: boolean; inUse: boolean; storedBefore: string }
-): string | null {
+  { envOverrides, inUse, generation }: { envOverrides: boolean; inUse: boolean; generation: number }
+): Adoption {
   if (envOverrides) {
-    return "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.";
+    return {
+      note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.",
+      hasAccess: true
+    };
   }
   if (!inUse) {
     // The running plugin keeps enforcing its current token, so storing the new
     // one now would lock this browser out.
-    return "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.";
+    return {
+      note: "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.",
+      hasAccess: true
+    };
   }
   const stored = readStoredToken();
-  if (stored && stored !== storedBefore && stored !== token) {
-    return "Another tab of this browser has stored another management token during the save, so this one was not stored.";
+  if (stored && stored !== token && currentTokenGeneration() !== generation) {
+    return {
+      note: "Another tab of this browser has stored another management token during the save, so this one was not stored.",
+      hasAccess: getAuthToken() === stored
+    };
   }
   const isStored = storeToken(token);
   if (getAuthToken() === token) {
-    return isStored
-      ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate.`
-      : null;
+    return {
+      note: isStored
+        ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate.`
+        : null,
+      hasAccess: true
+    };
   }
-  // Until this page is loaded again.
-  window.__EDGE_LINK_AUTH__ = { ...window.__EDGE_LINK_AUTH__, token };
-  return isStored
-    ? "The new management token was stored in this browser. But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too, before you load this page again."
-    : "This browser refused to store the new management token (storage disabled or private mode). This page has it until you load it again. Let the browser store data before that, or set window.__EDGE_LINK_AUTH__.token after it.";
+  return {
+    note: isStored
+      ? "The new management token was stored in this browser. But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too."
+      : "This browser refused to store the new management token (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.",
+    hasAccess: false
+  };
 }
 
 /**
@@ -889,10 +905,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         comeBack();
         setMustReload(true);
       }
-      const notice = readNotice();
-      setSaveStatus(notice);
-      setTokenNote(notice && notice.tokenNote);
-      setHasStoredToken(readStoredToken() !== "");
+      showNotice();
       try {
         if (hasEnded === false) {
           throw new Error(
@@ -964,6 +977,13 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       comeBack();
     };
   }, [reloadKey]);
+
+  function showNotice() {
+    const notice = readNotice();
+    setSaveStatus(notice);
+    setTokenNote(notice && notice.tokenNote);
+    setHasStoredToken(readStoredToken() !== "");
+  }
 
   function loadAgain() {
     setAuthRequired(false);
@@ -1049,7 +1069,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     }
 
     savingRef.current = true;
-    const storedBefore = readStoredToken();
+    const generation = currentTokenGeneration();
     forgetNotice();
     setSaveStatus({
       type: "saving",
@@ -1087,18 +1107,25 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       const newToken = managementApiToken.trim();
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
-      const tokenNote = isNewToken
+      const { note, hasAccess } = isNewToken
         ? adoptSavedToken(newToken, {
             envOverrides: body.managementTokenFromEnvironment === true,
             // A plugin that is switched off checks the stored token at once.
             inUse: body.restarting !== false || body.switchedOff === true,
-            storedBefore
+            generation
           })
-        : null;
+        : { note: null, hasAccess: true };
       const message = body.message || "Configuration saved. Plugin restarting...";
-      tellLater({ type: "success", message, tokenNote });
-      // Does nothing when the user has left this panel. The next one sees to it then.
-      loadAgain();
+      tellLater({ type: "success", message, tokenNote: note });
+      // Neither way does anything when the user has left this panel. The next one loads again.
+      if (hasAccess) {
+        loadAgain();
+      } else {
+        showNotice();
+        setMustReload(true);
+        setIsDirty(false);
+        setAuthRequired(false);
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setSaveStatus({ type: "error", message });

@@ -106,6 +106,13 @@ export function hasInjectedToken(): boolean {
 // token form the operator just filled in.
 let tokenGeneration = 0;
 
+if (typeof window !== "undefined") {
+  // The browser tells this page when another tab has changed the storage.
+  window.addEventListener("storage", ({ key }) => {
+    if (key === null || key === readRuntimeAuthConfig().localStorageKey) tokenGeneration++;
+  });
+}
+
 export function currentTokenGeneration(): number {
   return tokenGeneration;
 }

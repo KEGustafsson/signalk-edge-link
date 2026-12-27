@@ -106,8 +106,8 @@ time: boats, shore server and relays.
   the save, if the plugin was off or Signal K older than 2.28.
 - A management API token that was set on the settings page while the plugin was switched off
   counted at once, but the browser kept the old one and was asked for the new one with its
-  next request. It stores the new one now, and the open page goes on with it, also if it gets
-  the old one from elsewhere.
+  next request. It stores the new one now. If the page itself gets the old one from elsewhere,
+  it keeps the settings on screen after the save, and says where to change it.
 - When Signal K could not write its files while the plugin was running, `POST /plugin-config`
   and the changes under `/instances`, which the command-line tool uses, still answered that
   they were saved. They answer with an error now, the plugin goes on as before, and the

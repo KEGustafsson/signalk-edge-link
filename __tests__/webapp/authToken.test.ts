@@ -43,6 +43,16 @@ describe("authToken", () => {
     expect(() => forgetStoredToken()).not.toThrow();
   });
 
+  test("counts a change that another tab makes to the stored token", () => {
+    window.__EDGE_LINK_AUTH__ = { localStorageKey: "customKey" };
+    const before = currentTokenGeneration();
+    // Null: the other tab has cleared the storage.
+    for (const key of ["customKey", null, "anotherKey"]) {
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    }
+    expect(currentTokenGeneration()).toBe(before + 2);
+  });
+
   test("a 401 for a request sent before the token changed is ignored", () => {
     const listener = jest.fn();
     const off = onAuthRequired(listener);
