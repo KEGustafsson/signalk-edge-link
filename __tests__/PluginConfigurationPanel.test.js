@@ -5,34 +5,21 @@
 /* eslint-disable no-undef */
 
 import React from "react";
-import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
 // The real RJSF ordering helper. @rjsf/core is mocked below; @rjsf/utils is not,
 // so the ui:order contract can still be checked against RJSF's own rule.
 import { orderProperties } from "@rjsf/utils";
-import { POLL_TIMEOUT_MS } from "../src/webapp/utils/withTimeout";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
-// What the page was loaded with. A test can set another token in the open page later.
-let mockAuthOnLoad;
 jest.mock("../src/webapp/utils/apiFetch", () => ({
   apiFetch: jest.fn(),
   MANAGEMENT_TOKEN_ERROR_MESSAGE: "Management token required/invalid.",
   // As in the real one: the page's own token has priority over the stored one.
-  getTokenAfterLoad: () =>
-    (mockAuthOnLoad ?? global.__EDGE_LINK_AUTH__)?.token ||
+  getAuthToken: () =>
+    global.__EDGE_LINK_AUTH__?.token ||
     global.localStorage.getItem("signalkEdgeLinkManagementToken")
-}));
-
-// jsdom cannot load a page again.
-jest.mock("../src/webapp/utils/reload", () => ({
-  trackSave: jest.fn(),
-  lastSaveHasEnded: jest.fn(async () => null),
-  reloadPage: jest.fn(),
-  tellLater: jest.fn(),
-  readNotice: jest.fn(() => null),
-  forgetNotice: jest.fn()
 }));
 
 // Lightweight RJSF mock – keeps tests fast and focused on panel logic,
@@ -72,15 +59,8 @@ jest.mock("@rjsf/validator-ajv8", () => ({
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-import { apiFetch } from "../src/webapp/utils/apiFetch";
-import {
-  forgetNotice,
-  lastSaveHasEnded,
-  readNotice,
-  reloadPage,
-  tellLater,
-  trackSave
-} from "../src/webapp/utils/reload";
+import { apiFetch, getAuthToken } from "../src/webapp/utils/apiFetch";
+import { comeBack, forgetNotice, reopenSettings } from "../src/webapp/utils/lastSave";
 import PluginConfigurationPanel from "../src/webapp/components/PluginConfigurationPanel";
 
 function makeOk(data) {
@@ -162,31 +142,64 @@ const TWO_CONNECTIONS = {
   }
 };
 
+// Signal K shows its pages by the address. It reads the options of all plugins when it opens the page
+// with their settings, and not when the user only chooses another plugin on it.
+const SETTINGS = "#/apps/configuration/signalk-edge-link";
+const OTHER_PLUGIN = "#/apps/configuration/other-plugin";
+let openings;
+
+function SettingsPage({ address }) {
+  React.useEffect(() => {
+    openings++;
+  }, []);
+  return address === SETTINGS ? React.createElement(PluginConfigurationPanel) : "Other plugin";
+}
+
+function SignalK() {
+  const [address, setAddress] = React.useState(window.location.hash);
+  React.useEffect(() => {
+    const onChange = () => setAddress(window.location.hash);
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
+  return address.startsWith("#/apps/configuration/")
+    ? React.createElement(SettingsPage, { address })
+    : "Another page";
+}
+
+async function choose(address, text) {
+  window.location.hash = address;
+  await screen.findByText(text);
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe("PluginConfigurationPanel", () => {
-  /** The page after a save: it loads again, and tells then what the save has led to. */
-  async function loadsAgain() {
-    await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
-    readNotice.mockReturnValueOnce(tellLater.mock.lastCall[0]);
-    apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    cleanup();
-    render(React.createElement(PluginConfigurationPanel));
-    await waitFor(() => screen.getByText("shore-server"));
+  /** After a save, Signal K opens its page again, and that says what the save has led to. */
+  async function opensAgain() {
+    await waitFor(() => expect(openings).toBe(2));
+    expect(window.location.hash).toBe(SETTINGS);
+    expect(await screen.findByText("shore-server")).toBeVisible();
   }
 
-  // The token that the server asks for after a save. Null: for none.
+  // The token that the server asks for. Null: for none.
   let serverToken;
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    // As after a load of the browser page.
+    reopenSettings();
+    comeBack();
+    forgetNotice();
+    window.history.replaceState(null, "", SETTINGS);
+    openings = 0;
     mockRjsfForms.length = 0;
     serverToken = null;
-    mockAuthOnLoad = undefined;
     apiFetch
       .mockReset()
-      .mockImplementation(async (_url, _init, token) =>
-        [null, token].includes(serverToken) ? makeOk(ONE_SERVER) : makeErr(401, "Unauthorized")
+      .mockImplementation(async () =>
+        [null, getAuthToken()].includes(serverToken)
+          ? makeOk(ONE_SERVER)
+          : makeErr(401, "Unauthorized")
       );
   });
 
@@ -194,13 +207,13 @@ describe("PluginConfigurationPanel", () => {
 
   test("shows loading state initially", () => {
     apiFetch.mockReturnValueOnce(new Promise(() => {})); // never resolves
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     expect(screen.getByText("Loading configuration...")).toBeInTheDocument();
   });
 
   test("shows error when network call throws", async () => {
     apiFetch.mockRejectedValueOnce(new Error("Network failure"));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() =>
       expect(screen.getByText(/Error loading configuration/i)).toBeInTheDocument()
     );
@@ -209,7 +222,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("shows error when server returns non-ok response", async () => {
     apiFetch.mockResolvedValueOnce(makeErr(500, "Internal Server Error"));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() =>
       expect(screen.getByText(/Error loading configuration/i)).toBeInTheDocument()
     );
@@ -222,7 +235,7 @@ describe("PluginConfigurationPanel", () => {
       statusText: "Unauthorized",
       json: () => Promise.resolve({})
     });
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => expect(screen.getByText(/Management token required/i)).toBeInTheDocument());
   });
 
@@ -230,14 +243,14 @@ describe("PluginConfigurationPanel", () => {
 
   test("renders connection name and mode badge after load", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => expect(screen.getByText("shore-server")).toBeInTheDocument());
     expect(screen.getByText("Server")).toBeInTheDocument();
   });
 
   test("creates a default client connection when config has no connections", async () => {
     apiFetch.mockResolvedValueOnce(makeOk({ success: true, configuration: {} }));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => expect(screen.getByText("Client")).toBeInTheDocument());
   });
 
@@ -253,7 +266,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => expect(screen.getByText("legacy")).toBeInTheDocument());
     expect(screen.getByText("Server")).toBeInTheDocument();
   });
@@ -262,7 +275,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("+ Add Server creates a server card", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByText("+ Add Server"));
@@ -271,7 +284,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("+ Add Client creates a client card", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByText("+ Add Client"));
@@ -282,21 +295,21 @@ describe("PluginConfigurationPanel", () => {
 
   test("Remove button is disabled when only one connection exists", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
     expect(screen.getByText("Remove")).toBeDisabled();
   });
 
   test("Remove button is enabled when multiple connections exist", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(TWO_CONNECTIONS));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("srv1"));
     screen.getAllByText("Remove").forEach((btn) => expect(btn).toBeEnabled());
   });
 
   test("clicking Remove deletes that connection", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(TWO_CONNECTIONS));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("srv1"));
 
     fireEvent.click(screen.getAllByText("Remove")[0]);
@@ -308,7 +321,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("first card is expanded by default (RJSF form visible)", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
     expect(screen.getByTestId("rjsf-form")).toBeInTheDocument();
   });
@@ -330,7 +343,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("advanced-server"));
 
     const form = latestRjsfForm();
@@ -342,7 +355,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("clicking card header collapses then re-expands it", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     // Collapse
@@ -358,14 +371,14 @@ describe("PluginConfigurationPanel", () => {
 
   test("no dirty banner on clean load", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
     expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
   });
 
   test("does not mark dirty when RJSF emits unchanged form data", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     await act(async () => {
@@ -377,7 +390,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("dirty banner appears after adding a connection", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByText("+ Add Server"));
@@ -386,7 +399,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("dirty banner appears after removing a connection", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(TWO_CONNECTIONS));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("srv1"));
 
     fireEvent.click(screen.getAllByText("Remove")[0]);
@@ -397,7 +410,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("toolbar shows correct connection count", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
     expect(screen.getByText(/1 connection\b/)).toBeInTheDocument();
     expect(screen.getByText(/1 server\b/)).toBeInTheDocument();
@@ -406,7 +419,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("toolbar counter updates after adding connections", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByText("+ Add Client"));
@@ -428,7 +441,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("srv1"));
     expect(
       screen.getAllByText(/Port 4446 is used by multiple server connections/).length
@@ -447,7 +460,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("srv1"));
     expect(screen.queryByText(/is used by multiple server connections/)).not.toBeInTheDocument();
   });
@@ -459,14 +472,14 @@ describe("PluginConfigurationPanel", () => {
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
       .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     await act(async () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+    await opensAgain();
     const [, postCall] = apiFetch.mock.calls;
     expect(postCall[1].method).toBe("POST");
     const body = JSON.parse(postCall[1].body);
@@ -481,7 +494,7 @@ describe("PluginConfigurationPanel", () => {
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
       .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
     const initialFormData = currentRjsfFormData();
 
@@ -505,7 +518,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+    await opensAgain();
     const body = JSON.parse(apiFetch.mock.calls[1][1].body);
     const saved = body.connections[0];
     expect(saved).not.toHaveProperty("_id");
@@ -534,14 +547,14 @@ describe("PluginConfigurationPanel", () => {
       )
       .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     await act(async () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+    await opensAgain();
     const body = JSON.parse(apiFetch.mock.calls[1][1].body);
     expect(body.managementApiToken).toBe("secret-token");
     expect(body.requireManagementApiToken).toBe(true);
@@ -568,14 +581,14 @@ describe("PluginConfigurationPanel", () => {
         )
         .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
 
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText("shore-server"));
 
       await act(async () => {
         fireEvent.click(screen.getByText("Save Configuration"));
       });
 
-      await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+      await opensAgain();
       const body = JSON.parse(apiFetch.mock.calls[1][1].body);
       expect(body.requireManagementApiToken).toBe(expected);
     }
@@ -588,44 +601,93 @@ describe("PluginConfigurationPanel", () => {
         makeOk({ success: true, message: "Configuration saved. Plugin restarting..." })
       );
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     await act(async () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await loadsAgain();
+    await opensAgain();
     expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument();
   });
 
-  test("what a save has led to is told until the page could load its settings", async () => {
-    const notice = { type: "error", message: "Failed.", tokenNote: "Set it." };
-    readNotice.mockReturnValueOnce(notice).mockReturnValueOnce(notice);
-    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
-    render(React.createElement(PluginConfigurationPanel));
-    await waitFor(() => screen.getByText(/Starting/));
-    for (const text of ["Failed.", "Set it."]) {
-      expect(screen.getByText(text)).toBeVisible();
+  test("what a save has led to is told at once, also when the settings need long to load", async () => {
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
+      .mockReturnValueOnce(new Promise(() => {}));
+    render(React.createElement(SignalK));
+    await screen.findByText("shore-server");
+    fireEvent.click(screen.getByText("Save Configuration"));
+    expect(await screen.findByText("Saved.")).toBeVisible();
+    expect(screen.getByText("Loading configuration...")).toBeVisible();
+    expect(openings).toBe(2);
+  });
+
+  test("what a save has led to is told until the settings could be loaded", async () => {
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(
+        makeOk({ success: true, message: "Saved.", managementTokenFromEnvironment: true })
+      )
+      .mockResolvedValueOnce(makeErr(503, "Starting"))
+      .mockResolvedValueOnce(makeErr(503, "Starting"));
+    render(React.createElement(SignalK));
+    await screen.findByText("shore-server");
+    const field = screen.getByLabelText("Management API Token");
+    fireEvent.change(field, { target: { value: "new-token" } });
+    fireEvent.click(screen.getByText("Save Changes"));
+
+    // Also when the user leaves the settings and comes back.
+    for (let turn = 0; turn < 2; turn++) {
+      await screen.findByText(/Starting/);
+      expect(screen.getByText("Saved.")).toHaveClass("skel-alert-success");
+      expect(screen.getByText(/environment variable takes priority/)).toBeVisible();
+      if (turn === 0) {
+        await choose(OTHER_PLUGIN, "Other plugin");
+        window.location.hash = SETTINGS;
+      }
     }
-
-    // The user loads the page again, and that fails, too.
-    expect(forgetNotice).not.toHaveBeenCalled();
-    cleanup();
-    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
-    render(React.createElement(PluginConfigurationPanel));
-    await waitFor(() => screen.getByText("Failed."));
-
-    apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
     fireEvent.click(screen.getByText("Try again"));
-    await waitFor(() => screen.getByText("shore-server"));
-    expect(screen.getByText("Failed.")).toHaveClass("skel-alert-error");
-    expect(forgetNotice).toHaveBeenCalled();
+    await screen.findByText("shore-server");
+    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(openings).toBe(2);
+
+    await choose(OTHER_PLUGIN, "Other plugin");
+    await choose(SETTINGS, "shore-server");
+    expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
+    expect(openings).toBe(2);
+  });
+
+  test("a panel that is closed asks for nothing more, and does not count as told", async () => {
+    let answer;
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    render(React.createElement(SignalK));
+    await screen.findByText("shore-server");
+    jest.useFakeTimers();
+    fireEvent.click(screen.getByText("Save Configuration"));
+    // The first panel is closed with the page of Signal K, and would go on after 3 seconds.
+    for (const time of [0, 100, 3_100]) {
+      await act(() => jest.advanceTimersByTimeAsync(time));
+    }
+    jest.useRealTimers();
+    expect(openings).toBe(2);
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+
+    // The second one is closed before it has its settings.
+    await choose(OTHER_PLUGIN, "Other plugin");
+    await act(async () => answer(makeOk(ONE_SERVER)));
+    await choose(SETTINGS, "shore-server");
+    expect(screen.getByText("Saved.")).toBeVisible();
   });
 
   test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
     apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("Save token and retry"));
     apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
     fireEvent.click(screen.getByText("Try again"));
@@ -636,12 +698,57 @@ describe("PluginConfigurationPanel", () => {
     await waitFor(() => expect(screen.getByText("shore-server")).toBeVisible());
   });
 
+  test("says so when a save takes long, and can try again", async () => {
+    let answer;
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    render(React.createElement(SignalK));
+    await screen.findByText("shore-server");
+    fireEvent.click(screen.getByText("Save Configuration"));
+    await choose(OTHER_PLUGIN, "Other plugin");
+    jest.useFakeTimers();
+    await act(async () => {
+      window.location.hash = SETTINGS;
+      await jest.advanceTimersByTimeAsync(5_100);
+    });
+    jest.useRealTimers();
+    expect(
+      screen.getByText(/^The last save has not ended yet\..* do not use a switch/)
+    ).toBeVisible();
+    expect(openings).toBe(1);
+    answer(makeOk({ success: true, message: "Saved." }));
+    fireEvent.click(screen.getByText("Try again"));
+    await opensAgain();
+    expect(screen.getByText("Saved.")).toBeVisible();
+  });
+
+  test("warns of the switches when Signal K stays on its page", async () => {
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+    // A later version of Signal K can have other addresses.
+    render(React.createElement(PluginConfigurationPanel));
+    await screen.findByText("shore-server");
+    jest.useFakeTimers();
+    fireEvent.click(screen.getByText("Save Configuration"));
+    await act(() => jest.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("Loading configuration...")).toBeVisible();
+    await act(() => jest.advanceTimersByTimeAsync(3_000));
+    jest.useRealTimers();
+    expect(screen.getByText("shore-server")).toBeVisible();
+    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(
+      screen.getByText(/^Load this page again before you use a switch at its top\./)
+    ).toBeVisible();
+  });
+
   test("shows error message when save fails", async () => {
     apiFetch
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
       .mockResolvedValueOnce(makeErr(500, "Database write failed"));
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     await act(async () => {
@@ -650,12 +757,13 @@ describe("PluginConfigurationPanel", () => {
 
     await waitFor(() => expect(screen.getByText("Database write failed")).toBeInTheDocument());
     // The entries stay.
-    expect(reloadPage).not.toHaveBeenCalled();
-    expect(tellLater).toHaveBeenLastCalledWith({
-      type: "error",
-      message: "The last save ended with an error: Database write failed",
-      tokenNote: null
-    });
+    expect(openings).toBe(1);
+    await choose(OTHER_PLUGIN, "Other plugin");
+    window.location.hash = SETTINGS;
+    await opensAgain();
+    expect(
+      screen.getByText("The last save ended with an error: Database write failed")
+    ).toHaveClass("skel-alert-error");
   });
 
   test("shows 401 error message when save is unauthorised", async () => {
@@ -666,7 +774,7 @@ describe("PluginConfigurationPanel", () => {
       json: () => Promise.resolve({})
     });
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     await act(async () => {
@@ -689,7 +797,7 @@ describe("PluginConfigurationPanel", () => {
       })
     );
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("srv1"));
 
     fireEvent.click(screen.getByText("Save Configuration"));
@@ -705,14 +813,14 @@ describe("PluginConfigurationPanel", () => {
 
   test("management API token input is rendered", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
     expect(screen.getByLabelText("Management API Token")).toBeInTheDocument();
   });
 
   test("typing in token field marks panel dirty", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.change(screen.getByLabelText("Management API Token"), {
@@ -731,14 +839,14 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
     expect(screen.getByRole("checkbox")).toBeChecked();
   });
 
   test("toggling require-token checkbox marks panel dirty", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByRole("checkbox"));
@@ -749,7 +857,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("hides advanced fields by default, showing only essentials", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     const props = Object.keys(latestRjsfForm().schema.properties);
@@ -762,7 +870,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("Show advanced settings reveals the full field set", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByText(/Show advanced settings/));
@@ -778,7 +886,7 @@ describe("PluginConfigurationPanel", () => {
   // believe inbound data was being filtered.
   test("server mode does not offer sender-only options even when advanced", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByText(/Show advanced settings/));
@@ -799,7 +907,7 @@ describe("PluginConfigurationPanel", () => {
 
   test("client mode does offer sender-only options when advanced", async () => {
     apiFetch.mockResolvedValueOnce(makeOk(ONE_CLIENT));
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("boat-client"));
 
     fireEvent.click(screen.getByText(/Show advanced settings/));
@@ -824,7 +932,7 @@ describe("PluginConfigurationPanel", () => {
   ])("ui:order covers every %s schema property", (_mode, fixture, label) => {
     test("basic and advanced", async () => {
       apiFetch.mockResolvedValueOnce(makeOk(fixture));
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText(label));
 
       const check = () => {
@@ -870,7 +978,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("tuned"));
 
     expect(screen.getByText(/Hide advanced settings/)).toBeInTheDocument();
@@ -882,7 +990,7 @@ describe("PluginConfigurationPanel", () => {
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
       .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("shore-server"));
 
     fireEvent.click(screen.getByText(/Show advanced settings/));
@@ -906,7 +1014,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+    await opensAgain();
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.udpPort).toBe(5000);
     expect(saved.useMsgpack).toBe(true);
@@ -936,7 +1044,7 @@ describe("PluginConfigurationPanel", () => {
       )
       .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("edge"));
 
     // The connection already uses advanced options, so the advanced view is
@@ -951,7 +1059,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+    await opensAgain();
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved).not.toHaveProperty("useValueDedup");
@@ -985,7 +1093,7 @@ describe("PluginConfigurationPanel", () => {
         })
         .mockResolvedValueOnce(makeOk(ONE_SERVER));
 
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       const input = await screen.findByLabelText("Management API token");
       fireEvent.change(input, { target: { value: "  operator-token  " } });
       await act(async () => {
@@ -1006,7 +1114,7 @@ describe("PluginConfigurationPanel", () => {
       };
       lockout.clone = () => lockout;
       apiFetch.mockResolvedValueOnce(lockout);
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() =>
         expect(screen.getByText(/Set managementApiToken first\./)).toBeInTheDocument()
       );
@@ -1017,7 +1125,7 @@ describe("PluginConfigurationPanel", () => {
       apiFetch
         .mockResolvedValueOnce(makeOk(ONE_SERVER))
         .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting: true }));
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText("shore-server"));
 
       fireEvent.change(screen.getByLabelText("Management API Token"), {
@@ -1027,7 +1135,7 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
 
-      await loadsAgain();
+      await opensAgain();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("fresh-token");
       expect(screen.getByText(/new management token was stored in this browser/)).toBeVisible();
 
@@ -1042,7 +1150,7 @@ describe("PluginConfigurationPanel", () => {
         .mockResolvedValueOnce(
           makeOk({ success: true, message: "Saved.", managementTokenFromEnvironment: true })
         );
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText("shore-server"));
 
       fireEvent.change(screen.getByLabelText("Management API Token"), {
@@ -1052,7 +1160,7 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
 
-      await loadsAgain();
+      await opensAgain();
       expect(screen.getByText(/environment variable takes priority/)).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
@@ -1066,7 +1174,7 @@ describe("PluginConfigurationPanel", () => {
         .mockResolvedValueOnce(
           makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: false })
         );
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText("shore-server"));
 
       fireEvent.change(screen.getByLabelText("Management API Token"), {
@@ -1076,7 +1184,7 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
 
-      await loadsAgain();
+      await opensAgain();
       expect(screen.getByText(/takes effect when the plugin restarts/)).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("running-token");
     });
@@ -1088,256 +1196,132 @@ describe("PluginConfigurationPanel", () => {
       apiFetch
         .mockResolvedValueOnce(makeOk(ONE_SERVER))
         .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText("shore-server"));
       const field = screen.getByLabelText("Management API Token");
       fireEvent.change(field, { target: { value: "next-token" } });
       fireEvent.click(screen.getByText("Save Changes"));
-      // What is entered now would be lost, because the page loads again.
+      // What is entered now would be lost, because the settings are opened again.
       expect(field).toBeDisabled();
 
       answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
-      await loadsAgain();
+      await opensAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
-      // The server blocks an address that sends a wrong token too often.
-      const askedWith = apiFetch.mock.calls.slice(2, 4).map(([, , token]) => token);
-      expect(askedWith).toEqual(["next-token", "next-token"]);
     });
 
-    const WARNING =
-      /^Load this page again before you use a switch at its top\..* may ask for the management token then\.$/;
-
-    /** Save a new token at the second try, on a page that gets this one from elsewhere. */
-    async function saveNewToken(injected) {
+    /** Save a new token that the server asks for at once. */
+    async function saveNewToken(answer = makeOk({ success: true, message: "Saved." })) {
       serverToken = "new-token";
-      if (injected) {
-        window.__EDGE_LINK_AUTH__ = { token: injected };
-      }
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(makeErr(401, "Unauthorized"))
-        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting: true }));
-      render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
+      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockReturnValueOnce(answer);
+      render(React.createElement(SignalK));
+      await screen.findByText("shore-server");
       const field = screen.getByLabelText("Management API Token");
       fireEvent.change(field, { target: { value: "new-token" } });
-      fireEvent.click(screen.getByText("Save Changes"));
-      await waitFor(() => screen.getByText("Save token and retry"));
-      fireEvent.click(screen.getByText("Save Changes"));
-      return field;
-    }
-
-    async function staysWith(reason) {
-      expect(await screen.findByText("Saved.")).toBeVisible();
-      expect(reloadPage).not.toHaveBeenCalled();
-      expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
-      expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
-      if (reason) {
-        expect(screen.getByText(reason)).toBeVisible();
-      }
-      expect(screen.getByText(WARNING)).toBeVisible();
-      const tokenNote = reason && expect.stringMatching(reason);
-      expect(tellLater).toHaveBeenLastCalledWith({ type: "success", message: "Saved.", tokenNote });
-    }
-
-    test("a page that gets the old token from elsewhere stays, because it could not load again", async () => {
-      const field = await saveNewToken("old-token");
-      await staysWith(/has priority, so change it there/);
-      // Other pages can use it, such as the dashboard in another tab.
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
-      fireEvent.click(screen.getByText("Forget stored token"));
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
-      fireEvent.change(field, { target: { value: "another-token" } });
-      // Until the page is loaded again, the switches can have the old settings.
-      expect(screen.getByText(WARNING)).toBeVisible();
-    });
-
-    test("a page that cannot store the new token stays, because it could not load again", async () => {
-      blockStorage();
-      await saveNewToken();
-      await staysWith(/this browser refused to store it/);
-      expect(screen.queryByText("Forget stored token")).not.toBeInTheDocument();
-    });
-
-    test.each([
-      // Somebody has set the old token again, so the server answers. This save sets the new one.
-      ["the next save", makeOk({ success: true, message: "Saved again." }), "Saved again."],
-      ["an error", makeErr(401, "Unauthorized"), /^Management token required/]
-    ])("a page that stays also stays after %s", async (_name, response, message) => {
-      await saveNewToken("old-token");
-      await staysWith(/has priority, so change it there/);
-      apiFetch.mockResolvedValueOnce(response);
-      fireEvent.click(screen.getByText("Save Configuration"));
-      expect(await screen.findByText(message)).toBeVisible();
-      expect(screen.getByText(WARNING)).toBeVisible();
-      expect(tellLater.mock.lastCall[0].tokenNote).toMatch(/has priority, so change it there/);
-      expect(reloadPage).not.toHaveBeenCalled();
-    });
-
-    const SAVED = makeOk({ success: true, message: "Saved." });
-    test.each([
-      ["a save", "", SAVED, "success", "Saved.", /was stored in this browser/, "new-token"],
-      [
-        "a save on a page with an old token",
-        "old-token",
-        SAVED,
-        "success",
-        "Saved.",
-        /has priority, so change it there/,
-        "new-token"
-      ],
-      [
-        "a failed save",
-        "",
-        makeErr(500, "Disk full"),
-        "error",
-        "The last save ended with an error: Disk full",
-        null,
-        null
-      ]
-    ])(
-      "a panel that is closed leaves it to the next one to tell what %s has led to",
-      async (_name, injected, response, type, message, note, token) => {
-        if (injected) {
-          window.__EDGE_LINK_AUTH__ = { token: injected };
-        }
-        let answer;
-        apiFetch
-          .mockResolvedValueOnce(makeOk(ONE_SERVER))
-          .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-        render(React.createElement(PluginConfigurationPanel));
-        await waitFor(() => screen.getByText("shore-server"));
-        const field = screen.getByLabelText("Management API Token");
-        fireEvent.change(field, { target: { value: "new-token" } });
-        fireEvent.click(screen.getByText("Save Changes"));
-        cleanup();
-        answer(response);
-        // The next panel waits for this.
-        await trackSave.mock.lastCall[0];
-        const tokenNote = note && expect.stringMatching(note);
-        expect(tellLater.mock.calls).toEqual([[{ type, message, tokenNote }]]);
-        expect(window.localStorage.getItem(TOKEN_KEY)).toBe(token);
-        // The user can have entries on another page.
-        expect(reloadPage).not.toHaveBeenCalled();
-      }
-    );
-
-    test("a panel that is opened after a save loads the page again, and nothing else", async () => {
-      let end;
-      const hasEnded = new Promise((resolve) => (end = resolve));
-      lastSaveHasEnded.mockReturnValueOnce(hasEnded).mockReturnValueOnce(hasEnded);
-      render(React.createElement(PluginConfigurationPanel));
-      cleanup();
-      render(React.createElement(PluginConfigurationPanel));
-      expect(screen.getByText("Loading configuration...")).toBeVisible();
-      await act(async () => end(true));
-      // Once, and not for the panel that is closed again.
-      expect(reloadPage).toHaveBeenCalledTimes(1);
-      expect(apiFetch).not.toHaveBeenCalled();
-    });
-
-    test("a panel does not interrupt a save that takes long, and can try again", async () => {
-      lastSaveHasEnded.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-      render(React.createElement(PluginConfigurationPanel));
-      expect(
-        await screen.findByText(/^The last save has not ended yet\..* do not use a switch/)
-      ).toBeVisible();
-      expect(reloadPage).not.toHaveBeenCalled();
-      expect(apiFetch).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByText("Try again"));
-      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
-    });
-
-    const NEWER = /^Somebody has saved another management token since then\./;
-    test.each([
-      ["a newer token that another tab has stored", "newest-token", "newest-token", NEWER, 1],
-      ["a wrong token that another tab has stored", "new-token", "wrong-token", /was stored/, 1],
-      ["that another tab has forgotten the token", "new-token", "", /was stored/, 1],
-      ["a newer token from another browser", "newest-token", "first-token", NEWER, 0]
-    ])("a save ends well with %s meanwhile", async (_name, asksFor, stored, note, loads) => {
-      window.localStorage.setItem(TOKEN_KEY, "first-token");
-      let answer;
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-      render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
-      const field = screen.getByLabelText("Management API Token");
-      fireEvent.change(field, { target: { value: "new-token" } });
-      fireEvent.click(screen.getByText("Save Changes"));
-      window.localStorage.setItem(TOKEN_KEY, stored);
-      serverToken = asksFor;
       await act(async () => {
-        answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
-        await trackSave.mock.lastCall[0];
+        fireEvent.click(screen.getByText("Save Changes"));
       });
-      const kept = note === NEWER ? stored : "new-token";
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(kept);
-      const tokenNote = expect.stringMatching(note);
-      expect(tellLater.mock.calls).toEqual([[{ type: "success", message: "Saved.", tokenNote }]]);
-      expect(reloadPage).toHaveBeenCalledTimes(loads);
-    });
+    }
 
     test.each([
-      ["is busy", () => Promise.resolve(makeErr(503, "Unavailable"))],
-      ["cannot be reached", () => Promise.reject(new Error("Network failure"))],
-      ["never answers", () => new Promise(() => {})],
+      ["gets the old one from elsewhere", "old-token", false, /has priority, so change it there/],
+      ["cannot store it", "", true, /refused to store the new management token/],
       [
-        "cannot get this token",
-        () => {
-          throw new TypeError("not a ByteString");
-        }
-      ]
-    ])("a page stays when the server %s after the save", async (_name, answer) => {
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
-        .mockImplementationOnce(answer)
-        .mockImplementationOnce(answer);
-      jest.useFakeTimers();
-      render(React.createElement(PluginConfigurationPanel));
-      await act(() => jest.advanceTimersByTimeAsync(0));
-      const field = screen.getByLabelText("Management API Token");
-      fireEvent.change(field, { target: { value: "new-token" } });
-      fireEvent.click(screen.getByText("Save Changes"));
-      await act(() => jest.advanceTimersByTimeAsync(2 * POLL_TIMEOUT_MS));
-      jest.useRealTimers();
-      await staysWith(/was stored in this browser/);
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
+        "gets the old one from elsewhere and cannot store it",
+        "old-token",
+        true,
+        /refused to store/
+      ],
+      ["gets it from elsewhere and cannot store it", "new-token", true, null]
+    ])("a page goes on with a new token when it %s", async (_name, token, isBlocked, note) => {
+      window.__EDGE_LINK_AUTH__ = { token, headerMode: "token" };
+      if (isBlocked) {
+        blockStorage();
+      }
+      await saveNewToken();
+      await opensAgain();
+      expect(screen.getByText("Saved.")).toBeVisible();
+      expect(document.querySelector(".skel-token-note")?.textContent ?? null).toEqual(
+        note && expect.stringMatching(note)
+      );
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(isBlocked ? null : "new-token");
+      expect(window.__EDGE_LINK_AUTH__).toEqual({ token: "new-token", headerMode: "token" });
     });
 
     test.each([
-      ["no token", undefined],
-      ["an old token", { token: "old-token" }]
+      ["has stored a newer one", "newest-token", "newest-token", /^Another tab of this browser/],
+      ["has forgotten the old one", "", "new-token", /was stored in this browser/]
+    ])("a late answer respects that another tab %s", async (_name, stored, kept, note) => {
+      window.localStorage.setItem(TOKEN_KEY, "old-token");
+      let answer;
+      await saveNewToken(new Promise((resolve) => (answer = resolve)));
+      window.localStorage.setItem(TOKEN_KEY, stored);
+      serverToken = kept;
+      answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
+      await opensAgain();
+      expect(screen.getByText(note)).toBeVisible();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(kept);
+    });
+
+    test.each([
+      ["success", makeOk({ success: true, message: "Saved." }), "Saved.", "new-token"],
+      ["failure", makeErr(500, "Disk full"), "The last save ended with an error: Disk full", null]
     ])(
-      "a page that was loaded with %s, and has got the right one since then, stays",
-      async (_name, onLoad) => {
-        window.__EDGE_LINK_AUTH__ = onLoad;
-        mockAuthOnLoad = onLoad ?? {};
-        // The browser has the right one, too, but the page gets the old one first when it loads again.
-        window.localStorage.setItem(TOKEN_KEY, onLoad ? "by-hand" : "");
-        apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
-        render(React.createElement(PluginConfigurationPanel));
-        await waitFor(() => screen.getByText("Save token and retry"));
-        window.__EDGE_LINK_AUTH__ = { token: "by-hand" };
-        serverToken = "by-hand";
-        apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
-        fireEvent.click(screen.getByText("Try again"));
-        await waitFor(() => screen.getByText("shore-server"));
-        apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
-        fireEvent.click(screen.getByText("Save Configuration"));
-        await staysWith(null);
+      "a user who has left during a save stays there, and is told of its %s on return",
+      async (_name, response, message, token) => {
+        let answer;
+        await saveNewToken(new Promise((resolve) => (answer = resolve)));
+        serverToken = token;
+        await choose(OTHER_PLUGIN, "Other plugin");
+        await act(async () => answer(response));
+        expect(window.location.hash).toBe(OTHER_PLUGIN);
+        expect(openings).toBe(1);
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe(token);
+        window.location.hash = SETTINGS;
+        await opensAgain();
+        expect(screen.getByText(message)).toBeVisible();
       }
     );
 
-    test("a page that gets the new token from elsewhere loads again", async () => {
-      // It does not matter then that the browser cannot store it, and nothing says that it did.
-      blockStorage();
-      await saveNewToken("new-token");
-      await loadsAgain();
+    test.each([
+      ["a save", false],
+      ["the save after a token was entered", true]
+    ])("settings that are opened during %s wait for its end", async (_name, isSecond) => {
+      let answer;
+      const save = new Promise((resolve) => (answer = resolve));
+      await saveNewToken(isSecond ? makeErr(401, "Unauthorized") : save);
+      if (isSecond) {
+        const field = await screen.findByLabelText("Management API token");
+        fireEvent.change(field, { target: { value: "old-token" } });
+        apiFetch.mockReturnValueOnce(save);
+        fireEvent.click(screen.getByText("Save token and retry"));
+      }
+      // The user looks twice, and is somewhere else when the save ends.
+      for (let turn = 0; turn < 2; turn++) {
+        await choose(OTHER_PLUGIN, "Other plugin");
+        await choose(SETTINGS, "Loading configuration...");
+      }
+      const requests = apiFetch.mock.calls.length;
+      await choose(OTHER_PLUGIN, "Other plugin");
+      await act(async () => answer(makeOk({ success: true, message: "Saved." })));
+      expect(window.location.hash).toBe(OTHER_PLUGIN);
+      expect(openings).toBe(1);
+      expect(apiFetch).toHaveBeenCalledTimes(requests);
+      window.location.hash = SETTINGS;
+      await opensAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
-      expect(screen.queryByText(/stored in this browser/)).not.toBeInTheDocument();
+    });
+
+    test("settings that wait for the end of a save are opened again after it", async () => {
+      let answer;
+      await saveNewToken(new Promise((resolve) => (answer = resolve)));
+      await choose(OTHER_PLUGIN, "Other plugin");
+      await choose(SETTINGS, "Loading configuration...");
+      answer(makeOk({ success: true, message: "Saved." }));
+      await opensAgain();
+      expect(screen.getByText("Saved.")).toBeVisible();
+      // To read the settings, to save them, and to read them again.
+      expect(apiFetch).toHaveBeenCalledTimes(3);
     });
 
     test("saving with the redacted token unchanged stores nothing", async () => {
@@ -1349,12 +1333,12 @@ describe("PluginConfigurationPanel", () => {
           })
         )
         .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText("shore-server"));
       await act(async () => {
         fireEvent.click(screen.getByText("Save Configuration"));
       });
-      await loadsAgain();
+      await opensAgain();
       expect(screen.getByText("Saved.")).toBeInTheDocument();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     });
@@ -1369,7 +1353,7 @@ describe("PluginConfigurationPanel", () => {
           json: () => Promise.resolve({})
         })
         .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
-      render(React.createElement(PluginConfigurationPanel));
+      render(React.createElement(SignalK));
       await waitFor(() => screen.getByText("shore-server"));
       await act(async () => {
         fireEvent.click(screen.getByText("Save Configuration"));
@@ -1380,11 +1364,9 @@ describe("PluginConfigurationPanel", () => {
       await act(async () => {
         fireEvent.click(screen.getByText("Save token and retry"));
       });
-      await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+      await opensAgain();
       const saves = apiFetch.mock.calls.filter(([, init]) => init?.method === "POST");
       expect(saves).toHaveLength(2);
-      expect(trackSave).toHaveBeenCalledTimes(2);
-      await loadsAgain();
       expect(screen.getByText("Saved.")).toBeInTheDocument();
 
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("op-token");
@@ -1413,7 +1395,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("legacy"));
     expect(screen.getByText(badge, { selector: ".skel-badge" })).toBeInTheDocument();
     expect(currentRjsfFormData().serverType).toBe(badge.toLowerCase());
@@ -1432,7 +1414,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("flat"));
     expect(currentRjsfFormData().udpAddress).toBe("10.0.0.1");
   });
@@ -1457,7 +1439,7 @@ describe("PluginConfigurationPanel", () => {
         }
       })
     );
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("aliased"));
     expect(currentRjsfFormData().protocolVersion).toBe(expected);
   });
@@ -1484,7 +1466,7 @@ describe("PluginConfigurationPanel", () => {
       )
       .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
 
-    render(React.createElement(PluginConfigurationPanel));
+    render(React.createElement(SignalK));
     await waitFor(() => screen.getByText("fleet-client"));
     await act(async () => {
       latestRjsfForm().onChange({ formData: { ...currentRjsfFormData(), protocolVersion: 1 } });
@@ -1493,7 +1475,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(reloadPage).toHaveBeenCalled());
+    await opensAgain();
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved.fleetSharing?.enabled).not.toBe(true);

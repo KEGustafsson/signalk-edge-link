@@ -42,7 +42,7 @@ Fleet sharing is off by default: set `fleetSharing.enabled` on the server and on
 
 ## Requirements
 
-- Two Signal K servers, with Node.js 24 or later.
+- Two Signal K servers, with Node.js 24 or later. The settings page of the plugin needs Signal K 2.24 or later.
 - For an Advanced connection, Signal K Edge Link 5.0.0 or later on both ends. In a relay chain, that is every server. An Advanced connection to an earlier version does not work.
 - The client can reach the server's UDP port (default `4446`).
 - The same encryption key on both ends: 32 printable ASCII characters without spaces, 64 hex characters, or base64 of exactly 32 bytes. Weak, low-variety keys are rejected whatever their length. Generate one with `openssl rand -hex 32`.
