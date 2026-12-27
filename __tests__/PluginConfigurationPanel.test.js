@@ -1211,7 +1211,9 @@ describe("PluginConfigurationPanel", () => {
     test("a panel does not interrupt a save that takes long, and can try again", async () => {
       lastSaveHasEnded.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
       render(React.createElement(PluginConfigurationPanel));
-      expect(await screen.findByText(/^The last save has not ended yet\./)).toBeVisible();
+      expect(
+        await screen.findByText(/^The last save has not ended yet\..* do not use a switch/)
+      ).toBeVisible();
       expect(reloadPage).not.toHaveBeenCalled();
       expect(apiFetch).not.toHaveBeenCalled();
       fireEvent.click(screen.getByText("Try again"));

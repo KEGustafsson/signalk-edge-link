@@ -904,7 +904,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       if (hasEnded) return reloadPage();
       try {
         if (hasEnded === false) {
-          throw new Error("The last save has not ended yet. Try again in a moment.");
+          throw new Error(
+            "The last save has not ended yet. Try again in a moment. Until then, do not use a switch at the top of this page."
+          );
         }
         const res = await apiFetch(`${API_BASE}/plugin-config`);
         if (res.status === 401) {
