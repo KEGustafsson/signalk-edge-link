@@ -182,7 +182,10 @@ function claimTelemetrySlot(
 /** Top-level metrics fields the single telemetry slot writes. */
 const SLOT_TOP_LEVEL_FIELDS = ["rtt", "jitter", "retransmissions", "queueDepth"] as const;
 
-/** The single slot shows the record of its owner, or an empty one. */
+/**
+ * The single slot shows the record of its owner, or an empty one. The record has the last
+ * value of each kind that this client has sent, before it took the slot, too.
+ */
 function showInSlot(metrics: Metrics, record: RemoteQuality): void {
   metrics.remoteNetworkQuality = record;
   for (const key of SLOT_TOP_LEVEL_FIELDS) {
