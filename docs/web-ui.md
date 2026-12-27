@@ -49,7 +49,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
-- A successful save restarts the plugin with the new configuration. The first save after the install starts it. A plugin that is switched off stays off, and the panel says how to turn it on.
+- A successful save restarts the plugin with the new configuration. The first save after the install turns the plugin on. One that is switched off stays off. If the plugin does not run after a save, the panel says how to turn it on.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser

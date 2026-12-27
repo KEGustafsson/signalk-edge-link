@@ -101,6 +101,8 @@ time: boats, shore server and relays.
 - With the plugin switched off, a change on the settings page was lost when it was switched
   on right after the save. Before Signal K 2.28, load the page again first, as the message
   after the save says.
+- A management API token that was set while the plugin was switched off counted at once, but
+  the browser kept the old one and was asked for the new one with its next request.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

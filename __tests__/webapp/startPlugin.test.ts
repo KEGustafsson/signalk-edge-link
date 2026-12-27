@@ -6,10 +6,7 @@ const answer = (status: number, body: unknown = {}) => ({
   status,
   json: () => Promise.resolve(body)
 });
-const notRunning = {
-  started: false,
-  message: expect.stringMatching(/not running.*load its settings page again.*“Enabled”/)
-};
+const notRunning = expect.stringMatching(/not running.*load its settings page again.*“Enabled”/);
 let fetchMock: jest.Mock;
 
 beforeEach(() => {
@@ -34,10 +31,7 @@ describe("a save while the plugin is not running", () => {
       "/plugins/signalk-edge-link/config"
     ]);
     expect(written()).toEqual({ configuration, enabled: true });
-    expect(result).toEqual({
-      started: true,
-      message: "Configuration saved. The plugin starts now."
-    });
+    expect(result).toBe("Configuration saved. The plugin starts now.");
   });
 
   test("leaves a plugin off that was switched off, and has Signal K read the settings again", async () => {

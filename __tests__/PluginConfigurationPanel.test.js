@@ -959,10 +959,11 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
-    test("a token saved without a restart keeps the browser's working token", async () => {
-      // Save-only: the running plugin keeps enforcing its current token until
-      // it restarts, so the browser must keep sending that one.
-      window.localStorage.setItem(TOKEN_KEY, "running-token");
+    test.each([
+      ["starts with this save", {}, "Configuration saved. The plugin starts now."],
+      ["is switched off", { enabled: false }, /the plugin is not running/]
+    ])("a new token counts at once when the plugin %s", async (_name, options, message) => {
+      window.localStorage.setItem(TOKEN_KEY, "old-token");
       apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
         makeOk({
           success: true,
@@ -971,46 +972,20 @@ describe("PluginConfigurationPanel", () => {
           managementTokenFromEnvironment: false
         })
       );
+      global.fetch = jest.fn().mockResolvedValue(makeOk({ ...options, configuration: {} }));
       render(React.createElement(PluginConfigurationPanel));
       await waitFor(() => screen.getByText("shore-server"));
 
       fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "next-token" }
+        target: { value: "new-token" }
       });
       await act(async () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
 
-      await waitFor(() =>
-        expect(screen.getByText(/takes effect when the plugin restarts/)).toBeVisible()
-      );
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("running-token");
-    });
-
-    test("the first save after the install starts the plugin, with its new token", async () => {
-      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
-        makeOk({
-          success: true,
-          message: "Configuration saved. Restart plugin to apply changes.",
-          restarting: false,
-          managementTokenFromEnvironment: false
-        })
-      );
-      global.fetch = jest.fn().mockResolvedValue(makeOk({ configuration: { connections: [] } }));
-      render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
-
-      fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "first-token" }
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
-
-      await waitFor(() =>
-        expect(screen.getByText("Configuration saved. The plugin starts now.")).toBeVisible()
-      );
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("first-token");
+      await waitFor(() => expect(screen.getByText(message)).toBeVisible());
+      // The server reads the stored token while the plugin is not running.
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
       delete global.fetch;
     });
 

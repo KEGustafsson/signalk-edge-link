@@ -8,6 +8,9 @@ const OPTIONS_URL = `${API_BASE}/config`;
  * that was switched off stays off. It is written back all the same: Signal K 2.28 and later then
  * tells its settings page to read the options again. Otherwise the switch, which saves all that the
  * page holds, would bring back the settings from before the save.
+ *
+ * This route replaces all options and cannot tell that they have changed since they were read. So
+ * a save from another page in the moment between the two requests would be undone.
  */
 async function writeOptionsBack(): Promise<boolean> {
   const stored = await fetch(OPTIONS_URL);
@@ -25,14 +28,10 @@ async function writeOptionsBack(): Promise<boolean> {
 
 /**
  * For a save while the plugin is not running. The first save after the install starts the plugin,
- * as a save in Signal K's own form does. `message` tells what follows the save.
+ * as a save in Signal K's own form does. Resolves to a message that tells what follows the save.
  */
-export async function startAfterFirstSave(): Promise<{ started: boolean; message: string }> {
-  const started = await writeOptionsBack().catch(() => false);
-  return {
-    started,
-    message: started
-      ? "Configuration saved. The plugin starts now."
-      : "Configuration saved, but the plugin is not running. To use it, load its settings page again and turn on “Enabled”."
-  };
+export async function startAfterFirstSave(): Promise<string> {
+  return (await writeOptionsBack().catch(() => false))
+    ? "Configuration saved. The plugin starts now."
+    : "Configuration saved, but the plugin is not running. To use it, load its settings page again and turn on “Enabled”.";
 }

@@ -107,26 +107,15 @@ const REDACTED_SECRET = "[redacted]";
 
 /**
  * After a save that changed managementApiToken, store it in this browser so
- * the restarted plugin's requests authenticate. Not when the server reports
+ * later requests authenticate. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out.
  */
-function adoptSavedToken(
-  token: string,
-  { envOverrides, restarting }: { envOverrides: boolean; restarting: boolean }
-): { stored: boolean; note: string } {
+function adoptSavedToken(token: string, envOverrides: boolean): { stored: boolean; note: string } {
   if (envOverrides) {
     return {
       stored: false,
       note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token."
-    };
-  }
-  if (!restarting) {
-    // Saved without a restart: the running plugin keeps enforcing its current
-    // token, so storing the new one now would lock this browser out.
-    return {
-      stored: false,
-      note: "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it."
     };
   }
   if (storeToken(token)) {
@@ -1043,28 +1032,22 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       const body = await res.json();
       if (res.ok && body.success) {
         // Only an explicit `restarting: false` means that the plugin is not running.
-        const { started, message } =
+        const message =
           body.restarting === false
             ? await startAfterFirstSave()
-            : {
-                started: true,
-                message: body.message || "Configuration saved. Plugin restarting..."
-              };
+            : body.message || "Configuration saved. Plugin restarting...";
         setSaveStatus({ type: "success", message });
         setIsDirty(false);
         setAuthRequired(false);
-        // The restarted plugin enforces the new token, and this browser would
-        // otherwise keep sending the old one (or none) and be locked out.
+        // The server checks the new token from now on, also while the plugin is not
+        // running. With the old one (or none), this browser would be locked out.
         const newToken = managementApiToken.trim();
         if (
           newToken &&
           newToken !== REDACTED_SECRET &&
           managementApiToken !== loadedTokenRef.current
         ) {
-          const outcome = adoptSavedToken(newToken, {
-            envOverrides: body.managementTokenFromEnvironment === true,
-            restarting: started
-          });
+          const outcome = adoptSavedToken(newToken, body.managementTokenFromEnvironment === true);
           if (outcome.stored) setHasStoredToken(true);
           setTokenNote(outcome.note);
           loadedTokenRef.current = managementApiToken;

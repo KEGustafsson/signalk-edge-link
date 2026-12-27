@@ -67,7 +67,7 @@ Then restart Signal K.
 
 In the Signal K Admin UI, open **Apps & Plugins → Configuration → Signal K Edge Link** on each server (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**).
 
-The plugin is off after the install, and starts with the first save on this page. After that, the switch **Enabled** at the top turns it off and on.
+The plugin is off after the install. The first save on this page turns it on; if that does not work, the page says what to do. After that, the switch **Enabled** at the top turns it off and on.
 
 A fresh install shows one empty client card. Configure that card in the steps below rather than adding a second one. The last card cannot be removed, and an empty card fails validation when you save.
 

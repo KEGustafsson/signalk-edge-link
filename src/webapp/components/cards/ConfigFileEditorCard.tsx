@@ -76,7 +76,7 @@ export function ConfigFileEditorCard({
       }
 
       onConfigSaved(parsed);
-      const { message } = result.restarting === false ? await startAfterFirstSave() : result;
+      const message = result.restarting === false ? await startAfterFirstSave() : result.message;
       onNotify(
         message ? String(message) : "Plugin configuration saved. Refresh to apply changes.",
         "success"
