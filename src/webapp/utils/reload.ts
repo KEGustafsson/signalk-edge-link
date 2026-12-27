@@ -14,20 +14,24 @@ function replaceState(state: object): void {
   }
 }
 
-/**
- * Whether the page of Signal K holds the settings from before a save. It takes until the end of a
- * save that is under way.
- */
-let stale: Promise<boolean> = Promise.resolve(false);
+/** A save takes less. The browser itself waits minutes for a server that is gone. */
+const SAVE_ENDS_MS = 15_000;
+
+let lastSave: Promise<void> | null = null;
 
 /** A save goes on when the user leaves its panel, and the next panel has to know of it. */
-export function trackSave(stored: Promise<boolean>): void {
-  const before = stale;
-  stale = stored.then((isStored) => isStored || before);
+export function trackSave(save: Promise<void>): void {
+  lastSave = save;
 }
 
-export function pageIsStale(): Promise<boolean> {
-  return stale;
+/**
+ * Whether the page of Signal K can hold the settings from before a save. Waits for the end of a
+ * save that is under way.
+ */
+export async function pageIsStale(): Promise<boolean> {
+  if (!lastSave) return false;
+  await Promise.race([lastSave, new Promise((resolve) => setTimeout(resolve, SAVE_ENDS_MS))]);
+  return true;
 }
 
 export function reloadPage(): void {

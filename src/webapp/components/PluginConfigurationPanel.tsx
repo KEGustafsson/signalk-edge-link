@@ -1034,10 +1034,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     setExpandedIndex((prev) => (prev === idx ? null : idx));
   }
 
-  /** Returns whether the server has stored the settings. */
-  const handleSave = useCallback(async (): Promise<boolean> => {
+  const handleSave = useCallback(async () => {
     if (savingRef.current) {
-      return false;
+      return;
     }
     if (connections.length === 0) {
       setInlineValidationMessage("At least one connection is required before saving.");
@@ -1045,7 +1044,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         type: "error",
         message: "Cannot save an empty configuration. Add at least one connection."
       });
-      return false;
+      return;
     }
 
     setInlineValidationMessage(null);
@@ -1054,7 +1053,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         type: "error",
         message: `Duplicate server ports detected: ${[...duplicatePortSet].join(", ")}. Each server must use a unique UDP port.`
       });
-      return false;
+      return;
     }
 
     savingRef.current = true;
@@ -1109,10 +1108,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         // The page is stale now. When the user has left this panel, the next one loads it again.
         reloadWith({ message, tokenNote: note });
       }
-      return true;
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
-      return false;
     } finally {
       savingRef.current = false;
     }

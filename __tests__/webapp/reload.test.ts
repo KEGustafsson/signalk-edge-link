@@ -14,7 +14,10 @@ const notice = { message: "Configuration saved.", tokenNote: null };
 const router = { key: "abc", idx: 1 };
 
 beforeEach(() => window.history.replaceState(router, ""));
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
 
 test("the page loads again, and has the notice until it is forgotten", () => {
   // jsdom cannot load a page, and reports each try.
@@ -63,19 +66,21 @@ test.each([
   expect(readNotice()).toBeNull();
 });
 
-test("the page is stale from the end of the first save that was stored", async () => {
-  expect(await pageIsStale()).toBe(false);
-  trackSave(Promise.resolve(false));
+test("the page can be stale once a save has ended, or does not end", async () => {
+  jest.useFakeTimers();
   expect(await pageIsStale()).toBe(false);
 
-  let end = (_isStored: boolean): void => undefined;
+  let end = (): void => undefined;
   trackSave(new Promise((resolve) => (end = resolve)));
-  const isStale = pageIsStale();
-  expect(await Promise.race([isStale, "under way"])).toBe("under way");
-  end(true);
-  expect(await isStale).toBe(true);
+  const afterSave = pageIsStale();
+  expect(await Promise.race([afterSave, "under way"])).toBe("under way");
+  end();
+  expect(await afterSave).toBe(true);
 
-  // A later save that fails changes nothing.
-  trackSave(Promise.resolve(false));
-  expect(await pageIsStale()).toBe(true);
+  trackSave(new Promise(() => undefined));
+  const withoutEnd = pageIsStale();
+  jest.advanceTimersByTime(14_999);
+  expect(await Promise.race([withoutEnd, "waits"])).toBe("waits");
+  jest.advanceTimersByTime(1);
+  expect(await withoutEnd).toBe(true);
 });
