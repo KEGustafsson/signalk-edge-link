@@ -898,12 +898,16 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   useEffect(() => {
     let isOpen = true;
     async function load() {
-      // After a save, the switches of Signal K above this panel would write the old settings back.
+      // After a save, the switches of Signal K above this panel can write the old settings back.
       const hasEnded = await lastSaveHasEnded();
       if (!isOpen) return;
       if (hasEnded) return reloadPage();
       try {
-        if (hasEnded === false) throw new Error("The last save has not ended yet.");
+        if (hasEnded === false) {
+          throw new Error(
+            "The last save has not ended yet. Try again, or load this page again to stop waiting."
+          );
+        }
         const res = await apiFetch(`${API_BASE}/plugin-config`);
         if (res.status === 401) {
           setAuthRequired(true);
