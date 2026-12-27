@@ -1117,32 +1117,29 @@ describe("PluginConfigurationPanel", () => {
       expect(screen.queryByText("Forget stored token")).not.toBeInTheDocument();
     });
 
-    test("a page that stays takes the token it has saved as no new one", async () => {
+    test("a page that stays also stays after the next save", async () => {
       await saveNewToken("old-token");
       await staysWith(/gets another one/);
-      fireEvent.click(screen.getByText("Forget stored token"));
-      // Somebody has set the old token again, so the server answers.
+      // Somebody has set the old token again, so the server answers. This save sets the new one.
       apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved again." }));
       fireEvent.click(screen.getByText("Save Configuration"));
-      await loadsAgain();
-      expect(screen.getByText("Saved again.")).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(await screen.findByText("Saved again.")).toBeVisible();
+      expect(reloadWith).not.toHaveBeenCalled();
     });
 
-    test("a page whose panel is closed before the answer loads again in any case", async () => {
-      window.__EDGE_LINK_AUTH__ = { token: "old-token" };
+    test("a page whose panel is closed before the answer loads again, without a notice", async () => {
       let answer;
       apiFetch
         .mockResolvedValueOnce(makeOk(ONE_SERVER))
         .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
       render(React.createElement(PluginConfigurationPanel));
       await waitFor(() => screen.getByText("shore-server"));
-      const field = screen.getByLabelText("Management API Token");
-      fireEvent.change(field, { target: { value: "new-token" } });
-      fireEvent.click(screen.getByText("Save Changes"));
+      fireEvent.click(screen.getByText("Save Configuration"));
       cleanup();
+      expect(reloadPage).not.toHaveBeenCalled();
       answer(makeOk({ success: true, message: "Saved.", restarting: true }));
-      await waitFor(() => expect(reloadWith).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+      expect(reloadWith).not.toHaveBeenCalled();
     });
 
     test("a page that gets the new token from elsewhere loads again", async () => {

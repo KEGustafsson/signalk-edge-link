@@ -1083,19 +1083,16 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         : { note: null, hasAccess: true };
       const message = body.message || "Configuration saved. Plugin restarting...";
       // The page of Signal K holds the settings from before the save, and its switch "Enabled"
-      // would write them back. So this is needed also when another plugin is on the screen by now.
-      // The notice is lost then, and so are entries there.
-      if (hasAccess || !formRef.current) {
-        reloadWith({ message, tokenNote: note });
-        return;
-      }
+      // would write them back. So the page loads again also when the user has left this panel by
+      // now, although that loses entries on another one.
+      if (!formRef.current) return reloadPage();
+      if (hasAccess) return reloadWith({ message, tokenNote: note });
       setMustReload(true);
       setSaveStatus({ type: "success", message });
       setIsDirty(false);
       setAuthRequired(false);
       setTokenNote(note);
       setHasStoredToken(readStoredToken() !== "");
-      loadedTokenRef.current = managementApiToken;
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
     } finally {
