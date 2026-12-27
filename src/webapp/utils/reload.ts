@@ -1,5 +1,6 @@
-/** What the settings page says after it has loaded again. */
+/** What a save has led to. The settings page says it after it has loaded again. */
 export interface Notice {
+  type: "success" | "error";
   message: string;
   tokenNote: string | null;
 }
@@ -17,9 +18,10 @@ function replaceState(state: object): void {
 /** The browser itself waits minutes for a server that is gone. */
 const WAIT_FOR_SAVE_MS = 15_000;
 
+// A save goes on when the user leaves its panel, and the next panel has to know of it.
 let lastSave: Promise<unknown> | null = null;
+let untold: Notice | null = null;
 
-/** A save goes on when the user leaves its panel, and the next panel has to know of it. */
 export function trackSave(save: Promise<void>): void {
   lastSave = Promise.all([lastSave, save]);
 }
@@ -31,16 +33,22 @@ export function lastSaveHasEnded(): Promise<boolean | null> {
   return Promise.race([lastSave.then(() => true), limit]);
 }
 
-export function reloadPage(): void {
-  window.location.reload();
+/** For a save whose panel is closed: the next panel loads the page again, and tells it then. */
+export function tellLater(notice: Notice): void {
+  untold = notice;
 }
 
 /**
  * Loads the page again. The notice waits in the history entry of the page: that stays through a
  * reload, also in a browser that blocks its storage.
  */
+export function reloadPage(): void {
+  if (untold) replaceState({ ...window.history.state, [KEY]: untold });
+  window.location.reload();
+}
+
 export function reloadWith(notice: Notice): void {
-  replaceState({ ...window.history.state, [KEY]: notice });
+  tellLater(notice);
   reloadPage();
 }
 
@@ -49,11 +57,13 @@ export function reloadWith(notice: Notice): void {
  * page and throw that away before it renders the one that is shown.
  */
 export function readNotice(): Notice | null {
-  const { message, tokenNote } = window.history.state?.[KEY] ?? {};
+  const { type, message, tokenNote } = window.history.state?.[KEY] ?? {};
   // Every script of the page can write there, and React cannot show an object.
   const isNotice =
-    typeof message === "string" && (tokenNote === null || typeof tokenNote === "string");
-  return isNotice ? { message, tokenNote } : null;
+    (type === "success" || type === "error") &&
+    typeof message === "string" &&
+    (tokenNote === null || typeof tokenNote === "string");
+  return isNotice ? { type, message, tokenNote } : null;
 }
 
 export function forgetNotice(): void {

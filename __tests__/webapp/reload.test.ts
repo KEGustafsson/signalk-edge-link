@@ -2,14 +2,17 @@
  * @jest-environment jsdom
  */
 import {
+  type Notice,
   forgetNotice,
   lastSaveHasEnded,
   readNotice,
+  reloadPage,
   reloadWith,
+  tellLater,
   trackSave
 } from "../../src/webapp/utils/reload";
 
-const notice = { message: "Configuration saved.", tokenNote: null };
+const notice: Notice = { type: "success", message: "Configuration saved.", tokenNote: null };
 // The router of Signal K keeps its own state there.
 const router = { key: "abc", idx: 1 };
 
@@ -47,6 +50,22 @@ test("a browser that refuses to keep the notice loads the page all the same", ()
   expect(forgetNotice).not.toThrow();
 });
 
+test("what the user has not seen yet is told after the next load of the page", () => {
+  jest.spyOn(console, "error").mockImplementation(() => undefined);
+  const failed: Notice = { type: "error", message: "Disk full", tokenNote: null };
+  tellLater(failed);
+  // The user is on another page, which has its own entry in the history.
+  expect(readNotice()).toBeNull();
+  reloadPage();
+  expect(readNotice()).toEqual(failed);
+});
+
+test("a load of the page with nothing to tell leaves the history as it is", () => {
+  jest.spyOn(console, "error").mockImplementation(() => undefined);
+  jest.isolateModules(() => jest.requireActual("../../src/webapp/utils/reload").reloadPage());
+  expect(window.history.state).toEqual(router);
+});
+
 test("without a notice, the history stays as it is", () => {
   for (const state of [router, null]) {
     window.history.replaceState(state, "");
@@ -58,9 +77,10 @@ test("without a notice, the history stays as it is", () => {
 
 test.each([
   ["a text", "Saved."],
-  ["an object in place of a text", { message: {}, tokenNote: null }],
-  ["half a notice", { message: "Saved." }],
-  ["a note that is no text", { message: "Saved.", tokenNote: {} }]
+  ["a notice of another kind", { type: "saving", message: "Saved.", tokenNote: null }],
+  ["an object in place of a text", { type: "error", message: {}, tokenNote: null }],
+  ["half a notice", { type: "success", message: "Saved." }],
+  ["a note that is no text", { type: "success", message: "Saved.", tokenNote: {} }]
 ])("does not show %s that something else has stored", (_name, signalkEdgeLinkNotice) => {
   window.history.replaceState({ ...router, signalkEdgeLinkNotice }, "");
   expect(readNotice()).toBeNull();

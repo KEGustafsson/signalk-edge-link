@@ -28,6 +28,7 @@ jest.mock("../src/webapp/utils/reload", () => ({
   lastSaveHasEnded: jest.fn(async () => null),
   reloadPage: jest.fn(),
   reloadWith: jest.fn(),
+  tellLater: jest.fn(),
   readNotice: jest.fn(() => null),
   forgetNotice: jest.fn()
 }));
@@ -76,6 +77,7 @@ import {
   readNotice,
   reloadPage,
   reloadWith,
+  tellLater,
   trackSave
 } from "../src/webapp/utils/reload";
 import PluginConfigurationPanel from "../src/webapp/components/PluginConfigurationPanel";
@@ -586,18 +588,23 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument();
   });
 
-  test("what a save has led to waits until the page has loaded without an error", async () => {
-    const notice = { message: "Turn it on.", tokenNote: null };
-    readNotice.mockReturnValueOnce(notice);
-    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
+  test("what a save has led to is told at once, also when the page cannot load its settings", async () => {
+    readNotice.mockReturnValueOnce({ type: "success", message: "Saved.", tokenNote: "Set it." });
+    let answer;
+    apiFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     render(React.createElement(PluginConfigurationPanel));
-    await waitFor(() => screen.getByText(/Starting/));
     expect(forgetNotice).not.toHaveBeenCalled();
+
+    await act(async () => answer(makeErr(503, "Starting")));
+    for (const text of [/Starting/, "Saved.", "Set it."]) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    expect(forgetNotice).toHaveBeenCalled();
 
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
     fireEvent.click(screen.getByText("Try again"));
-    await waitFor(() => expect(screen.getByText("Turn it on.")).toBeVisible());
-    expect(forgetNotice).toHaveBeenCalled();
+    await waitFor(() => screen.getByText("shore-server"));
+    expect(screen.getByText("Saved.")).toBeVisible();
   });
 
   test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
@@ -626,8 +633,9 @@ describe("PluginConfigurationPanel", () => {
     });
 
     await waitFor(() => expect(screen.getByText("Database write failed")).toBeInTheDocument());
-    // The entries stay.
+    // The entries stay, and nothing is left to be told.
     expect(reloadWith).not.toHaveBeenCalled();
+    expect(tellLater).not.toHaveBeenCalled();
   });
 
   test("shows 401 error message when save is unauthorised", async () => {
@@ -1098,6 +1106,7 @@ describe("PluginConfigurationPanel", () => {
     async function staysWith(reason) {
       expect(await screen.findByText("Saved.")).toBeVisible();
       expect(reloadWith).not.toHaveBeenCalled();
+      expect(tellLater).not.toHaveBeenCalled();
       expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
       expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
       expect(screen.getByText(reason)).toBeVisible();
@@ -1137,23 +1146,45 @@ describe("PluginConfigurationPanel", () => {
       expect(reloadWith).not.toHaveBeenCalled();
     });
 
-    test("a save of a panel that is closed ends without a load of the page, and the next one can wait for it", async () => {
-      let answer;
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-      render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
-      const field = screen.getByLabelText("Management API Token");
-      fireEvent.change(field, { target: { value: "new-token" } });
-      fireEvent.click(screen.getByText("Save Changes"));
-      cleanup();
-      answer(makeOk({ success: true, message: "Saved." }));
-      await trackSave.mock.lastCall[0];
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
-      // The user can have entries on another page.
-      expect(reloadWith).not.toHaveBeenCalled();
-    });
+    const SAVED = makeOk({ success: true, message: "Saved." });
+    test.each([
+      ["a save", "", SAVED, "success", "Saved.", /was stored in this browser/, "new-token"],
+      [
+        "a save on a page with an old token",
+        "old-token",
+        SAVED,
+        "success",
+        "Saved.",
+        /gets another one/,
+        "new-token"
+      ],
+      ["a failed save", "", makeErr(500, "Disk full"), "error", "Disk full", null, null]
+    ])(
+      "a panel that is closed leaves it to the next one to tell what %s has led to",
+      async (_name, injected, response, type, message, note, token) => {
+        if (injected) {
+          window.__EDGE_LINK_AUTH__ = { token: injected };
+        }
+        let answer;
+        apiFetch
+          .mockResolvedValueOnce(makeOk(ONE_SERVER))
+          .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        render(React.createElement(PluginConfigurationPanel));
+        await waitFor(() => screen.getByText("shore-server"));
+        const field = screen.getByLabelText("Management API Token");
+        fireEvent.change(field, { target: { value: "new-token" } });
+        fireEvent.click(screen.getByText("Save Changes"));
+        cleanup();
+        answer(response);
+        // The next panel waits for this.
+        await trackSave.mock.lastCall[0];
+        const tokenNote = note && expect.stringMatching(note);
+        expect(tellLater.mock.calls).toEqual([[{ type, message, tokenNote }]]);
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe(token);
+        // The user can have entries on another page.
+        expect(reloadWith).not.toHaveBeenCalled();
+      }
+    );
 
     test("a panel that is opened after a save loads the page again, and nothing else", async () => {
       let end;

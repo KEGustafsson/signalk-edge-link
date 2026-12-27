@@ -21,9 +21,11 @@ import {
 import {
   forgetNotice,
   lastSaveHasEnded,
+  type Notice,
   readNotice,
   reloadPage,
   reloadWith,
+  tellLater,
   trackSave
 } from "../utils/reload";
 // API_BASE is a plain string constant bundled into the federated remote (it is
@@ -871,12 +873,10 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   // What a save before the last load of the page has led to.
   const [notice] = useState(readNotice);
   useEffect(() => {
-    // Not before it is on the screen: an error on the way there does not show it.
-    if (!loading && !loadError) forgetNotice();
-  }, [loading, loadError]);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus | null>(
-    notice && { type: "success", message: notice.message }
-  );
+    // Not before it is on the screen.
+    if (!loading) forgetNotice();
+  }, [loading]);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus | null>(notice);
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
@@ -904,9 +904,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       if (hasEnded) return reloadPage();
       try {
         if (hasEnded === false) {
-          throw new Error(
-            "The last save has not ended yet. Try again, or load this page again to stop waiting."
-          );
+          throw new Error("The last save has not ended yet. Try again in a moment.");
         }
         const res = await apiFetch(`${API_BASE}/plugin-config`);
         if (res.status === 401) {
@@ -1100,20 +1098,27 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             inUse: body.restarting !== false || body.switchedOff === true
           })
         : { note: null, hasAccess: true };
-      const message = body.message || "Configuration saved. Plugin restarting...";
-      if (!hasAccess) {
+      const result: Notice = {
+        type: "success",
+        message: body.message || "Configuration saved. Plugin restarting...",
+        tokenNote: note
+      };
+      if (!formRef.current) {
+        tellLater(result);
+      } else if (hasAccess) {
+        reloadWith(result);
+      } else {
         setMustReload(true);
-        setSaveStatus({ type: "success", message });
+        setSaveStatus(result);
         setIsDirty(false);
         setAuthRequired(false);
         setTokenNote(note);
         setHasStoredToken(readStoredToken() !== "");
-      } else if (formRef.current) {
-        // When the user has left this panel, the next one loads the page again.
-        reloadWith({ message, tokenNote: note });
       }
     } catch (err: unknown) {
-      setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      setSaveStatus({ type: "error", message });
+      if (!formRef.current) tellLater({ type: "error", message, tokenNote: null });
     } finally {
       savingRef.current = false;
     }
@@ -1124,13 +1129,20 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     return <div style={{ padding: "20px", textAlign: "center" }}>Loading configuration...</div>;
   }
 
+  const saveAlert = saveStatus && (
+    <div className={`skel-alert skel-alert-${saveStatus.type}`}>{saveStatus.message}</div>
+  );
+  const tokenHint = tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>;
+
   if (loadError) {
     return (
       <div style={{ padding: "20px" }}>
         <style>{css}</style>
+        {saveAlert}
         <div className="skel-alert skel-alert-error">
           <strong>Error loading configuration:</strong> {loadError}
         </div>
+        {tokenHint}
         {authRequired && (
           <TokenPrompt
             idPrefix="skel-load"
@@ -1176,13 +1188,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         </div>
       )}
 
-      {saveStatus && (
-        <div
-          className={`skel-alert skel-alert-${saveStatus.type === "saving" ? "saving" : saveStatus.type === "success" ? "success" : "error"}`}
-        >
-          {saveStatus.message}
-        </div>
-      )}
+      {saveAlert}
 
       {/* Plugin-level security settings */}
       <div className="skel-plugin-settings">
@@ -1206,7 +1212,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             environment variable (env var takes priority). Leave empty to allow open access. This
             browser stores a new token when the server uses it, so the panel keeps working.
           </div>
-          {tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>}
+          {tokenHint}
           {hasStoredToken && (
             <button
               type="button"
