@@ -876,15 +876,21 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   // Set by a save after which this page sends another token than the server asks for. Loaded again,
   // it could not read its settings, so that waits until the user leaves the panel.
   const [mustReload, setMustReload] = useState(false);
-  useEffect(() => (mustReload ? reloadPage : undefined), [mustReload]);
+  const savingRef = useRef(false);
   const formRef = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (!mustReload) return undefined;
+    return () => {
+      // A save that is under way does it at its end, when the browser has stored a new token.
+      if (!savingRef.current) reloadPage();
+    };
+  }, [mustReload]);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
   const [authRequired, setAuthRequired] = useState(false);
   const [tokenNote, setTokenNote] = useState(notice && notice.tokenNote);
   const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
   const [reloadKey, setReloadKey] = useState(0);
-  const savingRef = useRef(false);
   // Token value as loaded (redacted or ""), to tell a newly typed token apart.
   const loadedTokenRef = useRef("");
 
@@ -1095,10 +1101,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       setHasStoredToken(readStoredToken() !== "");
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
+      if (mustReload && !formRef.current) reloadPage();
     } finally {
       savingRef.current = false;
     }
-  }, [connections, duplicatePortSet, managementApiToken, requireManagementApiToken]);
+  }, [connections, duplicatePortSet, managementApiToken, requireManagementApiToken, mustReload]);
 
   // ── Render ────────────────────────────────────────────────────────────────────
   if (loading) {

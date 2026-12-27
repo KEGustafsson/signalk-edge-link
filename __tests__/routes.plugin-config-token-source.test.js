@@ -102,12 +102,6 @@ describe("POST /plugin-config says which management token counts:", () => {
   const NEW_COUNTS = [401, 401, 200];
   const live = { managementApiToken: "old-token" };
   let configuration;
-  // Signal K's own handler. When it returns, the plugin has stopped; it starts again later.
-  function storesAndStops(saved) {
-    configuration = saved;
-    this._currentOptions = null;
-  }
-  const onlyLogs = () => undefined;
   test.each([
     [
       "is switched off",
@@ -118,14 +112,14 @@ describe("POST /plugin-config says which management token counts:", () => {
     ],
     [
       "restarts",
-      { _currentOptions: live, _restartPlugin: storesAndStops },
+      { _currentOptions: live, _restartPlugin: makeRestart((saved) => (configuration = saved)) },
       { success: true, restarting: true, switchedOff: false },
       /Plugin restarting/,
       NEW_COUNTS
     ],
     [
       "goes on because the disk is full",
-      { _currentOptions: live, _restartPlugin: onlyLogs },
+      { _currentOptions: live, _restartPlugin: () => undefined },
       { success: false, error: "Failed to save configuration" },
       undefined,
       OLD_COUNTS

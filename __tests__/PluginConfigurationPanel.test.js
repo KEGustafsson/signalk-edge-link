@@ -1117,29 +1117,53 @@ describe("PluginConfigurationPanel", () => {
       expect(screen.queryByText("Forget stored token")).not.toBeInTheDocument();
     });
 
-    test("a page that stays also stays after the next save", async () => {
+    test.each([
+      // Somebody has set the old token again, so the server answers. This save sets the new one.
+      ["the next save", makeOk({ success: true, message: "Saved again." }), "Saved again."],
+      ["an error", makeErr(401, "Unauthorized"), /^Management token required/]
+    ])("a page that stays also stays after %s", async (_name, response, message) => {
       await saveNewToken("old-token");
       await staysWith(/gets another one/);
-      // Somebody has set the old token again, so the server answers. This save sets the new one.
-      apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved again." }));
+      apiFetch.mockResolvedValueOnce(response);
       fireEvent.click(screen.getByText("Save Configuration"));
-      expect(await screen.findByText("Saved again.")).toBeVisible();
+      expect(await screen.findByText(message)).toBeVisible();
+      expect(screen.getByText(WARNING)).toBeVisible();
+      expect(reloadWith).not.toHaveBeenCalled();
+      expect(reloadPage).not.toHaveBeenCalled();
+    });
+
+    /** Save, and close the panel before the answer comes. Returns what gives the answer. */
+    function saveAndClose() {
+      let answer;
+      apiFetch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      fireEvent.click(screen.getByText(/^Save (Changes|Configuration)$/));
+      cleanup();
+      expect(reloadPage).not.toHaveBeenCalled();
+      return (response) => act(async () => answer(response));
+    }
+
+    test.each([
+      ["loads again after a save", makeOk({ success: true, message: "Saved." }), 1],
+      ["does not load again after an error", makeErr(500, "Disk full"), 0]
+    ])("a page whose panel is closed %s, without a notice", async (_name, response, loads) => {
+      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+      await saveAndClose()(response);
+      expect(reloadPage).toHaveBeenCalledTimes(loads);
       expect(reloadWith).not.toHaveBeenCalled();
     });
 
-    test("a page whose panel is closed before the answer loads again, without a notice", async () => {
-      let answer;
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-      render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
-      fireEvent.click(screen.getByText("Save Configuration"));
-      cleanup();
-      expect(reloadPage).not.toHaveBeenCalled();
-      answer(makeOk({ success: true, message: "Saved.", restarting: true }));
-      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
-      expect(reloadWith).not.toHaveBeenCalled();
+    test.each([
+      ["a newer token", makeOk({ success: true, message: "Saved." }), "newer-token"],
+      ["an error", makeErr(500, "Disk full"), "new-token"]
+    ])("a page that stays waits for %s when it is closed", async (_name, response, stored) => {
+      const field = await saveNewToken("old-token");
+      await staysWith(/gets another one/);
+      fireEvent.change(field, { target: { value: "newer-token" } });
+      await saveAndClose()(response);
+      expect(reloadPage).toHaveBeenCalledTimes(1);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(stored);
     });
 
     test("a page that gets the new token from elsewhere loads again", async () => {
