@@ -925,6 +925,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   }, [reloadKey]);
 
   function loadAgain() {
+    setAuthRequired(false);
     setLoading(true);
     setReloadKey((k) => k + 1);
   }
@@ -1045,7 +1046,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
       // The page of Signal K holds the settings from before the save, and its switch "Enabled"
-      // would write them back. So this is needed also when another plugin is on the screen now.
+      // would write them back. So this is needed also when another plugin is on the screen by now.
+      // Only the notice is lost then.
       reloadWith({
         message: body.message || "Configuration saved. Plugin restarting...",
         tokenNote: isNewToken
@@ -1075,17 +1077,16 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         <div className="skel-alert skel-alert-error">
           <strong>Error loading configuration:</strong> {loadError}
         </div>
-        {authRequired ? (
+        {authRequired && (
           <TokenPrompt
             idPrefix="skel-load"
             message="Enter the management API token to load the configuration."
             onTokenSaved={retryLoadWithToken}
           />
-        ) : (
-          <button type="button" className="skel-btn skel-btn-secondary" onClick={loadAgain}>
-            Load again
-          </button>
         )}
+        <button type="button" className="skel-btn skel-btn-secondary" onClick={loadAgain}>
+          Load again
+        </button>
       </div>
     );
   }
@@ -1140,9 +1141,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           <div className="skel-field-desc">
             Shared secret to protect the management API endpoints. Strongly recommended for
             production. Can also be set via the <code>SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN</code>{" "}
-            environment variable (env var takes priority). Leave empty to allow open access. Saving
-            a new token also stores it in this browser so the panel keeps working after the plugin
-            restarts.
+            environment variable (env var takes priority). Leave empty to allow open access. This
+            browser stores a new token when the server uses it, so the panel keeps working.
           </div>
           {tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>}
           {hasStoredToken && (

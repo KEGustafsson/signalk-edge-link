@@ -430,18 +430,19 @@ function register(router: Router, ctx: RouteContext): void {
         });
 
         const before = pluginRef._currentOptions;
+        let restarting = false;
         try {
           await pluginRef._restartPlugin?.(finalConfig);
+          // signalk-server's restart handler stores the configuration again, and has stopped the
+          // plugin when it returns. It reports an error only to its console: the plugin then goes
+          // on with the same live options, and the API with the old management token.
+          restarting = pluginRef._currentOptions !== before;
         } catch (error: unknown) {
           app.error(
             `Error restarting plugin: ${error instanceof Error ? error.message : String(error)}`
           );
         }
-        // signalk-server's restart handler stores the configuration again, and has stopped the
-        // plugin when it returns. It reports an error only to its console: the plugin then goes on
-        // with the same live options, and the API with the old management token.
-        const restarting = pluginRef._currentOptions !== before;
-        const switchedOff = !restarting && !before;
+        const switchedOff = !restarting && !pluginRef._currentOptions;
         return res.json({
           success: true,
           message: restarting

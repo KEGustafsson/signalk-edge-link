@@ -20,7 +20,11 @@ export function reloadWith(notice: Notice): void {
  * page and throw that away before it renders the one that is shown.
  */
 export function readNotice(): Notice | null {
-  return window.history.state?.[KEY] ?? null;
+  const { message, tokenNote } = window.history.state?.[KEY] ?? {};
+  // Every script of the page can write there, and React cannot show an object.
+  const isNotice =
+    typeof message === "string" && (tokenNote === null || typeof tokenNote === "string");
+  return isNotice ? { message, tokenNote } : null;
 }
 
 export function forgetNotice(): void {

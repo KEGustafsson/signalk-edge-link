@@ -4,29 +4,42 @@
 import { forgetNotice, readNotice, reloadWith } from "../../src/webapp/utils/reload";
 
 const notice = { message: "Configuration saved.", tokenNote: null };
+// The router of Signal K keeps its own state there.
+const router = { key: "abc", idx: 1 };
+
+beforeEach(() => window.history.replaceState(router, ""));
+afterEach(() => jest.restoreAllMocks());
 
 test("the page loads again, and has the notice until it is forgotten", () => {
   // jsdom cannot load a page, and reports each try.
   const reported = jest.spyOn(console, "error").mockImplementation(() => undefined);
-  // The router of Signal K keeps its own state there.
-  window.history.replaceState({ key: "abc", idx: 1 }, "");
-  expect(readNotice()).toBeNull();
   reloadWith(notice);
   expect(reported.mock.calls.map(([error]) => String(error?.message))).toEqual([
     expect.stringMatching(/navigation/)
   ]);
-  reported.mockRestore();
   expect(readNotice()).toEqual(notice);
   // React can render twice before the page is on screen.
   expect(readNotice()).toEqual(notice);
   forgetNotice();
   expect(readNotice()).toBeNull();
-  expect(window.history.state).toEqual({ key: "abc", idx: 1 });
+  expect(window.history.state).toEqual(router);
 });
 
 test("without a notice, the history stays as it is", () => {
-  window.history.replaceState(null, "");
+  for (const state of [router, null]) {
+    window.history.replaceState(state, "");
+    expect(readNotice()).toBeNull();
+    forgetNotice();
+    expect(window.history.state).toEqual(state);
+  }
+});
+
+test.each([
+  ["a text", "Saved."],
+  ["an object in place of a text", { message: {}, tokenNote: null }],
+  ["half a notice", { message: "Saved." }],
+  ["a note that is no text", { message: "Saved.", tokenNote: {} }]
+])("does not show %s that something else has stored", (_name, signalkEdgeLinkNotice) => {
+  window.history.replaceState({ ...router, signalkEdgeLinkNotice }, "");
   expect(readNotice()).toBeNull();
-  forgetNotice();
-  expect(window.history.state).toBeNull();
 });

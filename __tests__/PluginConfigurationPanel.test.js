@@ -586,6 +586,19 @@ describe("PluginConfigurationPanel", () => {
     expect(forgetNotice).toHaveBeenCalled();
   });
 
+  test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
+    apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("Save token and retry"));
+    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
+    fireEvent.click(screen.getByText("Load again"));
+    await waitFor(() => screen.getByText(/Starting/));
+    expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
+    apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
+    fireEvent.click(screen.getByText("Load again"));
+    await waitFor(() => expect(screen.getByText("shore-server")).toBeVisible());
+  });
+
   test("shows error message when save fails", async () => {
     apiFetch
       .mockResolvedValueOnce(makeOk(ONE_SERVER))

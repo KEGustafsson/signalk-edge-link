@@ -174,6 +174,7 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
   "success": true,
   "message": "Configuration saved. Plugin restarting...",
   "restarting": true,
+  "switchedOff": false,
   "managementTokenFromEnvironment": false
 }
 ```
@@ -184,11 +185,11 @@ The config is saved first; after that, a running plugin restarts with it. When s
 
 `message` says what happened and what to do:
 
-| `restarting` | `switchedOff` | Meaning                                                                                                                                                                                                      |
-| ------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `true`       | `false`       | The plugin restarts with the saved config. The [status of the connections](#connection-health) shows whether they start.                                                                                     |
-| `false`      | `true`        | The plugin is switched off and stays off.                                                                                                                                                                    |
-| `false`      | `false`       | The plugin runs on with its previous config: there is no restart handler, or it failed. The log of the server has the error. A new `managementApiToken` counts after a restart; in the other cases, at once. |
+| `restarting` | `switchedOff` | Meaning                                                                                                                                                                                                                                                                                                    |
+| ------------ | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `true`       | `false`       | The plugin restarts with the saved config. The [status of the connections](#connection-health) shows whether they start.                                                                                                                                                                                   |
+| `false`      | `true`        | The plugin is switched off and stays off.                                                                                                                                                                                                                                                                  |
+| `false`      | `false`       | The plugin runs on with its previous config: there is no restart handler, or it failed and the log of the server has the error. Restart the plugin before another change: `/instances` starts from the config that runs. A new `managementApiToken` counts after the restart; in the other cases, at once. |
 
 ---
 

@@ -109,7 +109,8 @@ time: boats, shore server and relays.
   next request. It stores the new one now.
 - When Signal K could not write its files while the plugin was running, `POST /plugin-config`
   still answered that the configuration was saved and the plugin restarts. It answers with an
-  error now, the plugin goes on as before, and the settings page keeps the entries.
+  error now, the plugin goes on as before, and the settings page keeps the entries. If only
+  the restart fails, `restarting` is `false`, and `message` asks for one.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

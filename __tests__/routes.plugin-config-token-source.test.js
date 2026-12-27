@@ -114,6 +114,17 @@ describe("POST /plugin-config says which management token counts:", () => {
       /Plugin restarting/,
       NEW_COUNTS
     ],
+    [
+      "stops, but does not start,",
+      on,
+      async (pluginRef) => {
+        Object.assign(pluginRef, off);
+        await Promise.reject(new Error("Port in use"));
+      },
+      [false, true],
+      /turn on "Enabled"/,
+      NEW_COUNTS
+    ],
     // Signal K could not store the configuration once more, and has only logged that.
     ["goes on", on, () => undefined, [false, false], /Restart plugin to apply/, OLD_COUNTS],
     ["has no restart handler", on, null, [false, false], /Restart plugin to apply/, OLD_COUNTS]

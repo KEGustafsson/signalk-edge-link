@@ -55,7 +55,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 ### Management token in the browser
 
-When a management request returns 401 or 403, the panel and the dashboard show a **Management API token** form. **Save token and retry** stores the token in `localStorage` under `signalkEdgeLinkManagementToken` (or the `localStorageKey` set in `window.__EDGE_LINK_AUTH__`) and repeats the request: the panel reloads the configuration or repeats the save, the dashboard reloads. **Forget stored token** removes it. A token in `window.__EDGE_LINK_AUTH__.token` takes precedence over the stored one. A 403 with no token configured on the server (`requireManagementApiToken` on) is not fixed by entering a token; the error text names the setting to change. Token sources: [management-tools.md](management-tools.md#web-ui-token-injection).
+When a management request returns 401 or 403, the panel and the dashboard show a **Management API token** form. **Save token and retry** stores the token in `localStorage` under `signalkEdgeLinkManagementToken` (or the `localStorageKey` set in `window.__EDGE_LINK_AUTH__`) and repeats the request: the panel reloads the configuration or repeats the save, the dashboard reloads. **Forget stored token** removes it. A token in `window.__EDGE_LINK_AUTH__.token` takes precedence over the stored one. A 403 with no token configured on the server (`requireManagementApiToken` on) is not fixed by entering a token; the error text names the setting to change. If the panel could not load the configuration, **Load again** repeats the request. Token sources: [management-tools.md](management-tools.md#web-ui-token-injection).
 
 ---
 
