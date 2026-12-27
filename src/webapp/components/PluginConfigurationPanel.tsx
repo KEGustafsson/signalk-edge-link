@@ -18,7 +18,7 @@ import {
   readStoredToken,
   storeToken
 } from "../utils/authToken";
-import { afterSave, closePanel, openPanel, type Saved, takeSaved } from "../utils/lastSave";
+import { afterSave, closePanel, lastSaved, openPanel, type Saved } from "../utils/lastSave";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -861,13 +861,14 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
   const [reloadKey, setReloadKey] = useState(0);
   const savingRef = useRef(false);
+  const formRef = useRef<HTMLFieldSetElement>(null);
   // Token value as loaded (redacted or ""), to tell a newly typed token apart.
   const loadedTokenRef = useRef("");
 
   // ── Load config ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (openPanel()) return closePanel;
-    const saved = takeSaved();
+    const saved = lastSaved();
     if (saved) {
       setSaveStatus({ type: "success", message: saved.message });
       setTokenNote(saved.tokenNote);
@@ -1077,7 +1078,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           loadedTokenRef.current = managementApiToken;
           saved.tokenNote = outcome.note;
         }
-        afterSave(saved);
+        afterSave(saved, formRef.current !== null);
       } else {
         throw new Error(body.error || "Failed to save");
       }
@@ -1113,7 +1114,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
   return (
     // The settings are opened again after a save, so nothing can be entered during one.
-    <fieldset className="skel-config" disabled={saveStatus?.type === "saving"}>
+    <fieldset ref={formRef} className="skel-config" disabled={saveStatus?.type === "saving"}>
       <style>{css}</style>
 
       <p className="skel-intro">

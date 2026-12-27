@@ -56,7 +56,7 @@ jest.mock("@rjsf/validator-ajv8", () => ({
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 import { apiFetch } from "../src/webapp/utils/apiFetch";
-import { closePanel, openPanel, takeSaved } from "../src/webapp/utils/lastSave";
+import { closePanel, openPanel } from "../src/webapp/utils/lastSave";
 import PluginConfigurationPanel from "../src/webapp/components/PluginConfigurationPanel";
 
 function makeOk(data) {
@@ -1205,7 +1205,6 @@ describe("after a save, on the page of Signal K", () => {
   beforeEach(() => {
     openPanel();
     closePanel();
-    takeSaved();
     window.localStorage.clear();
     window.history.replaceState(null, "", PAGE + OURS);
     openings = 0;
@@ -1269,16 +1268,18 @@ describe("after a save, on the page of Signal K", () => {
     expect(apiFetch).toHaveBeenCalledTimes(3);
   });
 
-  test("a user who is back before its end sees the settings opened again after it", async () => {
+  test("a user who is back before its end sees what the server has after it", async () => {
     const answer = await startSave();
     choose("other-plugin");
     choose(OURS);
     await screen.findByText("shore-server");
     expect(openings).toBe(1);
     await answer(makeOk(OFF));
-    expect(await screen.findByText("Saved.")).toBeVisible();
-    expect(screen.getByText("srv1")).toBeVisible();
-    expect(openings).toBe(2);
+    await waitFor(() => expect(openings).toBe(2));
+    // Not what this save has stored: somebody can have changed the settings after it.
+    expect(await screen.findByText("shore-server")).toBeVisible();
+    expect(screen.queryByText("srv1")).not.toBeInTheDocument();
+    expect(apiFetch).toHaveBeenCalledTimes(4);
   });
 
   test.each([

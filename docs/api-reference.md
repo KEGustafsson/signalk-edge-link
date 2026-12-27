@@ -174,12 +174,11 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
   "success": true,
   "message": "Configuration saved. Plugin restarting...",
   "restarting": true,
-  "managementTokenFromEnvironment": false,
-  "configuration": { "connections": [] }
+  "managementTokenFromEnvironment": false
 }
 ```
 
-`configuration` is what is stored now, with the secrets as `"[redacted]"`, as in the answer to the `GET`.
+The response also has `configuration`: what this save has stored, with the secrets as `"[redacted]"`, as in the response to the `GET`.
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
