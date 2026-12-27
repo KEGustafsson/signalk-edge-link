@@ -42,7 +42,6 @@ time: boats, shore server and relays.
   after the page was opened.
 - The response of `POST /plugin-config` has `switchedOff`, and `message` says when the plugin
   has to be turned on.
-- The settings page has a button to try again when it could not load the configuration.
 - **Copy report for support** collects a connection's state and counters.
 
 ### Changed
