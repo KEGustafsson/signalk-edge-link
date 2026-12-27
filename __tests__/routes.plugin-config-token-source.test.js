@@ -27,8 +27,7 @@ function setup(pluginRefExtras) {
   const app = {
     debug: jest.fn(),
     error: jest.fn(),
-    readPluginOptions: () => ({ configuration: { connections: [connection] } }),
-    savePluginOptions: (config, done) => done(null)
+    readPluginOptions: () => ({ configuration: { connections: [connection] } })
   };
   const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
   const router = makeRouter();
@@ -101,47 +100,59 @@ describe("POST /plugin-config says which management token counts:", () => {
   // The answers to requests without a token, with the old and with the new one.
   const OLD_COUNTS = [401, 200, 401];
   const NEW_COUNTS = [401, 401, 200];
-  const off = { _currentOptions: null };
-  const on = { _currentOptions: { managementApiToken: "old-token" } };
+  const live = { managementApiToken: "old-token" };
   test.each([
-    ["is switched off", off, null, [false, true], /turn on "Enabled"/, NEW_COUNTS],
-    // Signal K has stopped the plugin when its restart handler returns, and starts it later.
+    [
+      "is switched off",
+      { _currentOptions: null },
+      { success: true, restarting: false, switchedOff: true },
+      /turn on "Enabled"/,
+      NEW_COUNTS
+    ],
     [
       "restarts",
-      on,
-      (pluginRef) => Object.assign(pluginRef, off),
-      [true, false],
+      { _currentOptions: live, _restartPlugin: "stores and stops" },
+      { success: true, restarting: true },
       /Plugin restarting/,
       NEW_COUNTS
     ],
     [
-      "stops, but does not start,",
-      on,
-      async (pluginRef) => {
-        Object.assign(pluginRef, off);
-        await Promise.reject(new Error("Port in use"));
-      },
-      [false, true],
-      /turn on "Enabled"/,
-      NEW_COUNTS
+      "goes on because the disk is full",
+      { _currentOptions: live, _restartPlugin: "only logs" },
+      { success: false, error: "Failed to save configuration" },
+      undefined,
+      OLD_COUNTS
     ],
-    // Signal K could not store the configuration once more, and has only logged that.
-    ["goes on", on, () => undefined, [false, false], /Restart plugin to apply/, OLD_COUNTS],
-    ["has no restart handler", on, null, [false, false], /Restart plugin to apply/, OLD_COUNTS]
+    [
+      "has no restart handler",
+      { _currentOptions: live },
+      { success: true, restarting: false, switchedOff: false },
+      /Restart plugin to apply/,
+      OLD_COUNTS
+    ]
   ])(
     "a plugin that %s after the save says so, and which token counts",
-    async (_name, state, restart, [restarting, switchedOff], message, statuses) => {
+    async (_name, state, expected, message, statuses) => {
       const { router, app, pluginRef } = setup(state);
-      pluginRef._restartPlugin = restart && (() => restart(pluginRef));
       let configuration = { connections: [connection], managementApiToken: "old-token" };
       app.readPluginOptions = () => ({ configuration });
       app.savePluginOptions = (saved, done) => {
         configuration = saved;
         done(null);
       };
-      const { body } = await save(router, { authorization: "Bearer old-token" });
-      expect(body).toMatchObject({ success: true, restarting, switchedOff });
-      expect(body.message).toMatch(message);
+      // Signal K's own handler. When it returns, the plugin has stopped; it starts again later.
+      const storeAndStop = (saved) => {
+        configuration = saved;
+        pluginRef._currentOptions = null;
+      };
+      if (state._restartPlugin) {
+        pluginRef._restartPlugin =
+          state._restartPlugin === "stores and stops" ? storeAndStop : () => undefined;
+      }
+      const { statusCode, body } = await save(router, { authorization: "Bearer old-token" });
+      expect(statusCode).toBe(expected.success ? 200 : 500);
+      expect(body).toMatchObject(expected);
+      expect(body.message ?? "").toMatch(message ?? "");
       const answers = ["", "Bearer old-token", "Bearer new-token"].map((authorization) =>
         invoke(
           router.routes.get("GET /plugin-config"),

@@ -111,14 +111,12 @@ describe("config route error contract", () => {
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("registry corrupted"));
   });
 
-  test("POST /plugin-config returns a generic 500 when the save rejects, and does not restart", async () => {
+  test("POST /plugin-config returns a generic 500 when the save rejects", async () => {
     const SAVE_ERROR = "EACCES: permission denied, open '/srv/signalk/plugin-config.json'";
-    const _restartPlugin = jest.fn();
     const { router, app } = registerRoutes({
       app: {
         savePluginOptions: (config, cb) => cb(new Error(SAVE_ERROR))
-      },
-      pluginRef: { _restartPlugin }
+      }
     });
     const res = makeResponse();
     await lastHandler(
@@ -145,15 +143,11 @@ describe("config route error contract", () => {
     expect(res.statusCode).toBe(500);
     expect(res.body).toEqual({ success: false, error: "Failed to save configuration" });
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("EACCES"));
-    expect(_restartPlugin).not.toHaveBeenCalled();
   });
 
-  test("POST /plugin-config logs why a restart fails, and says that it is still to be done", async () => {
-    const savePluginOptions = jest.fn((config, cb) => cb(null));
+  test("POST /plugin-config returns a generic 500 when the restart handler rejects", async () => {
     const { router, app } = registerRoutes({
-      app: { savePluginOptions },
       pluginRef: {
-        _currentOptions: {},
         _restartPlugin: () => Promise.reject(new Error("ENOSPC: no space left on device"))
       }
     });
@@ -179,31 +173,8 @@ describe("config route error contract", () => {
       },
       res
     );
-    expect(res.statusCode).toBe(200);
-    expect(savePluginOptions).toHaveBeenCalledTimes(1);
-    expect(res.body).toMatchObject({
-      success: true,
-      restarting: false,
-      message: "Configuration saved. Restart plugin to apply changes."
-    });
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toEqual({ success: false, error: "Failed to save configuration" });
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("ENOSPC"));
-  });
-
-  test("POST /plugin-config needs a function to save with", async () => {
-    const _restartPlugin = jest.fn();
-    const { router } = registerRoutes({ pluginRef: { _restartPlugin } });
-    const res = makeResponse();
-    const connection = {
-      serverType: "server",
-      udpPort: 4567,
-      secretKey: "12345678901234567890123456789012"
-    };
-    await lastHandler(
-      router,
-      "post",
-      "/plugin-config"
-    )({ body: { connections: [connection] } }, res);
-    expect(res.statusCode).toBe(503);
-    expect(_restartPlugin).not.toHaveBeenCalled();
   });
 });

@@ -84,8 +84,7 @@ describe("legacy serverType: false (client)", () => {
     const app = {
       debug: jest.fn(),
       error: jest.fn(),
-      readPluginOptions: () => ({ configuration: { ...legacyClient } }),
-      savePluginOptions: (config, done) => done(null)
+      readPluginOptions: () => ({ configuration: { ...legacyClient } })
     };
     const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
     const router = makeRouter();

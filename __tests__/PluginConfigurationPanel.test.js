@@ -160,6 +160,8 @@ describe("PluginConfigurationPanel", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // After a save, the page can read its settings.
+    apiFetch.mockResolvedValue({ ok: true });
     mockRjsfForms.length = 0;
   });
 
@@ -439,7 +441,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
     const [, postCall] = apiFetch.mock.calls;
     expect(postCall[1].method).toBe("POST");
     const body = JSON.parse(postCall[1].body);
@@ -478,7 +480,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
     const body = JSON.parse(apiFetch.mock.calls[1][1].body);
     const saved = body.connections[0];
     expect(saved).not.toHaveProperty("_id");
@@ -514,7 +516,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
     const body = JSON.parse(apiFetch.mock.calls[1][1].body);
     expect(body.managementApiToken).toBe("secret-token");
     expect(body.requireManagementApiToken).toBe(true);
@@ -548,7 +550,7 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save Configuration"));
       });
 
-      await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(reloadWith).toHaveBeenCalled());
       const body = JSON.parse(apiFetch.mock.calls[1][1].body);
       expect(body.requireManagementApiToken).toBe(expected);
     }
@@ -584,6 +586,28 @@ describe("PluginConfigurationPanel", () => {
     fireEvent.click(screen.getByText("Load again"));
     await waitFor(() => expect(screen.getByText("Turn it on.")).toBeVisible());
     expect(forgetNotice).toHaveBeenCalled();
+  });
+
+  test.each([
+    ["is refused", () => makeErr(401, "Unauthorized"), /The server says: HTTP 401$/],
+    ["gets no answer", () => Promise.reject(new TypeError("Failed to fetch")), /does not answer/]
+  ])("a page that %s after the save stays, and says so", async (_name, again, reason) => {
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting: true }))
+      .mockImplementationOnce(again);
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("shore-server"));
+    fireEvent.change(screen.getByLabelText("Management API Token"), {
+      target: { value: "new-token" }
+    });
+    fireEvent.click(screen.getByText("Save Changes"));
+    // For example, the page gets the old token from window.__EDGE_LINK_AUTH__.
+    const text = await screen.findByText(/^Configuration saved, but this page cannot read it/);
+    expect(text).toHaveTextContent(reason);
+    expect(reloadWith).not.toHaveBeenCalled();
+    expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
+    expect(screen.getByText("shore-server")).toBeVisible();
   });
 
   test("a page that cannot load can always try again, and asks for a token only after a 401", async () => {
@@ -864,7 +888,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.udpPort).toBe(5000);
     expect(saved.useMsgpack).toBe(true);
@@ -909,7 +933,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved).not.toHaveProperty("useValueDedup");
@@ -1091,7 +1115,7 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save token and retry"));
       });
       await waitFor(() => expect(reloadWith).toHaveBeenCalled());
-      expect(apiFetch).toHaveBeenCalledTimes(3);
+      expect(apiFetch).toHaveBeenCalledTimes(4);
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeInTheDocument();
 
@@ -1201,7 +1225,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Changes"));
     });
 
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reloadWith).toHaveBeenCalled());
     const saved = JSON.parse(apiFetch.mock.calls[1][1].body).connections[0];
     expect(saved.protocolVersion).toBe(1);
     expect(saved.fleetSharing?.enabled).not.toBe(true);

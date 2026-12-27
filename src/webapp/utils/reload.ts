@@ -6,12 +6,20 @@ export interface Notice {
 
 const KEY = "signalkEdgeLinkNotice";
 
+function setState(state: object): void {
+  try {
+    window.history.replaceState(state, "");
+  } catch {
+    // Browsers refuse it when it happens too often. The page works without the notice, too.
+  }
+}
+
 /**
  * Loads the page again. The notice waits in the history entry of the page: that stays through a
  * reload, also in a browser that blocks its storage.
  */
 export function reloadWith(notice: Notice): void {
-  window.history.replaceState({ ...window.history.state, [KEY]: notice }, "");
+  setState({ ...window.history.state, [KEY]: notice });
   window.location.reload();
 }
 
@@ -30,5 +38,5 @@ export function readNotice(): Notice | null {
 export function forgetNotice(): void {
   if (!readNotice()) return;
   const { [KEY]: _shown, ...state } = window.history.state;
-  window.history.replaceState(state, "");
+  setState(state);
 }

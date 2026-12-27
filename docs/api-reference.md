@@ -174,22 +174,15 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
   "success": true,
   "message": "Configuration saved. Plugin restarting...",
   "restarting": true,
-  "switchedOff": false,
   "managementTokenFromEnvironment": false
 }
 ```
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-The config is saved first; after that, a running plugin restarts with it. When saving fails, the response is `500 Failed to save configuration`, nothing is stored, and the plugin goes on as before. Without a save handler: `503`.
+`"restarting": true` says that the config is stored and that the plugin restarts with it; the [status of the connections](#connection-health) shows whether they start. When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason.
 
-`message` says what happened and what to do:
-
-| `restarting` | `switchedOff` | Meaning                                                                                                                                                                                                                                                                                                    |
-| ------------ | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `true`       | `false`       | The plugin restarts with the saved config. The [status of the connections](#connection-health) shows whether they start.                                                                                                                                                                                   |
-| `false`      | `true`        | The plugin is switched off and stays off.                                                                                                                                                                                                                                                                  |
-| `false`      | `false`       | The plugin runs on with its previous config: there is no restart handler, or it failed and the log of the server has the error. Restart the plugin before another change: `/instances` starts from the config that runs. A new `managementApiToken` counts after the restart; in the other cases, at once. |
+Without a restart handler, the config is only stored. The response then has `"restarting": false`, a `message` that says what to do, and `switchedOff`: with `true`, the plugin is switched off, and a new `managementApiToken` counts at once; with `false`, the plugin runs on with its previous config until it is restarted. With neither handler: `503`.
 
 ---
 

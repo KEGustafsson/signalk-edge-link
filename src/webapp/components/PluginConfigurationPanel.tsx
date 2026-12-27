@@ -105,6 +105,10 @@ function defaultServerConnection(name?: string): ConnectionData {
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
 
+/** The page stays then: loaded again, it would show nothing but the error. */
+const CANNOT_READ_AGAIN =
+  'Configuration saved, but this page cannot read it any more. If its management token comes from window.__EDGE_LINK_AUTH__ or its address, change it there. Load the page again before you use the switch "Enabled".';
+
 /**
  * After a save that changed managementApiToken, store it in this browser so
  * later requests authenticate. Not when the server reports
@@ -1042,21 +1046,30 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
       const body = await res.json();
       if (!res.ok || !body.success) throw new Error(body.error || "Failed to save");
+      setIsDirty(false);
       const newToken = managementApiToken.trim();
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
+      const tokenNote = isNewToken
+        ? adoptSavedToken(newToken, {
+            envOverrides: body.managementTokenFromEnvironment === true,
+            // A plugin that is switched off checks the stored token at once.
+            inUse: body.restarting !== false || body.switchedOff === true
+          })
+        : null;
+      const again = await apiFetch(`${API_BASE}/plugin-config`).catch(() => null);
+      if (!again?.ok) {
+        const reason = again
+          ? `The server says: ${await readErrorMessage(again, `HTTP ${again.status}`)}`
+          : "The server does not answer.";
+        throw new Error(`${CANNOT_READ_AGAIN} ${reason}`);
+      }
       // The page of Signal K holds the settings from before the save, and its switch "Enabled"
       // would write them back. So this is needed also when another plugin is on the screen by now.
       // Only the notice is lost then.
       reloadWith({
         message: body.message || "Configuration saved. Plugin restarting...",
-        tokenNote: isNewToken
-          ? adoptSavedToken(newToken, {
-              envOverrides: body.managementTokenFromEnvironment === true,
-              // A plugin that is switched off checks the stored token at once.
-              inUse: body.restarting !== false || body.switchedOff === true
-            })
-          : null
+        tokenNote
       });
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });

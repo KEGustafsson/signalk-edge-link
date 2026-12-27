@@ -25,6 +25,16 @@ test("the page loads again, and has the notice until it is forgotten", () => {
   expect(window.history.state).toEqual(router);
 });
 
+test("a browser that refuses to keep the notice loads the page all the same", () => {
+  const reported = jest.spyOn(console, "error").mockImplementation(() => undefined);
+  jest.spyOn(window.history, "replaceState").mockImplementation(() => {
+    throw new DOMException("Too many calls", "SecurityError");
+  });
+  reloadWith(notice);
+  expect(reported).toHaveBeenCalledTimes(1);
+  expect(readNotice()).toBeNull();
+});
+
 test("without a notice, the history stays as it is", () => {
   for (const state of [router, null]) {
     window.history.replaceState(state, "");
