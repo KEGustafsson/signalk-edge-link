@@ -13,12 +13,15 @@ import { orderProperties } from "@rjsf/utils";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
+// What the page was loaded with. A test can set another token in the open page later.
+let mockAuthOnLoad;
 jest.mock("../src/webapp/utils/apiFetch", () => ({
   apiFetch: jest.fn(),
   MANAGEMENT_TOKEN_ERROR_MESSAGE: "Management token required/invalid.",
   // As in the real one: the page's own token has priority over the stored one.
-  getAuthToken: (config = global.__EDGE_LINK_AUTH__) =>
-    config?.token || global.localStorage.getItem("signalkEdgeLinkManagementToken")
+  getTokenAfterLoad: () =>
+    (mockAuthOnLoad ?? global.__EDGE_LINK_AUTH__)?.token ||
+    global.localStorage.getItem("signalkEdgeLinkManagementToken")
 }));
 
 // jsdom cannot load a page again.
@@ -171,9 +174,18 @@ describe("PluginConfigurationPanel", () => {
     await waitFor(() => screen.getByText("shore-server"));
   }
 
+  // The token that the server asks for after a save. Null: for none.
+  let serverToken;
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockRjsfForms.length = 0;
+    serverToken = null;
+    apiFetch
+      .mockReset()
+      .mockImplementation(async (_url, _init, token) =>
+        [null, token].includes(serverToken) ? makeOk(ONE_SERVER) : makeErr(401, "Unauthorized")
+      );
   });
 
   // ── Loading & error states ─────────────────────────────────────────────────
@@ -1086,12 +1098,17 @@ describe("PluginConfigurationPanel", () => {
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
+      // The server blocks an address that sends a wrong token too often.
+      const askedWith = apiFetch.mock.calls.slice(2, 4).map(([, , token]) => token);
+      expect(askedWith).toEqual(["next-token", "next-token"]);
     });
 
-    const WARNING = /^Load this page again before you use a switch at its top\./;
+    const WARNING =
+      /^Load this page again before you use a switch at its top\..* may ask for the management token then\.$/;
 
     /** Save a new token at the second try, on a page that gets this one from elsewhere. */
     async function saveNewToken(injected) {
+      serverToken = "new-token";
       if (injected) {
         window.__EDGE_LINK_AUTH__ = { token: injected };
       }
@@ -1114,9 +1131,11 @@ describe("PluginConfigurationPanel", () => {
       expect(reloadPage).not.toHaveBeenCalled();
       expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
       expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
-      expect(screen.getByText(reason)).toBeVisible();
+      if (reason) {
+        expect(screen.getByText(reason)).toBeVisible();
+      }
       expect(screen.getByText(WARNING)).toBeVisible();
-      const tokenNote = expect.stringMatching(reason);
+      const tokenNote = reason && expect.stringMatching(reason);
       expect(tellLater).toHaveBeenLastCalledWith({ type: "success", message: "Saved.", tokenNote });
     }
 
@@ -1228,7 +1247,14 @@ describe("PluginConfigurationPanel", () => {
       await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
     });
 
-    test("a late answer does not replace a newer token that another tab has stored", async () => {
+    const NEWER = /^Somebody has saved another management token since then\./;
+    test.each([
+      ["a newer token that another tab has stored", "newest-token", "newest-token", NEWER, 1],
+      ["a wrong token that another tab has stored", "new-token", "wrong-token", /was stored/, 1],
+      ["that another tab has forgotten the token", "new-token", "", /was stored/, 1],
+      ["a newer token from another browser", "newest-token", "first-token", NEWER, 0]
+    ])("a save ends well with %s meanwhile", async (_name, asksFor, stored, note, loads) => {
+      window.localStorage.setItem(TOKEN_KEY, "first-token");
       let answer;
       apiFetch
         .mockResolvedValueOnce(makeOk(ONE_SERVER))
@@ -1238,11 +1264,41 @@ describe("PluginConfigurationPanel", () => {
       const field = screen.getByLabelText("Management API Token");
       fireEvent.change(field, { target: { value: "new-token" } });
       fireEvent.click(screen.getByText("Save Changes"));
-      window.localStorage.setItem(TOKEN_KEY, "newest-token");
-      answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
-      await loadsAgain();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("newest-token");
-      expect(tellLater.mock.lastCall[0].tokenNote).toBeNull();
+      window.localStorage.setItem(TOKEN_KEY, stored);
+      serverToken = asksFor;
+      await act(async () => {
+        answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
+        await trackSave.mock.lastCall[0];
+      });
+      const kept = note === NEWER ? stored : "new-token";
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(kept);
+      const tokenNote = expect.stringMatching(note);
+      expect(tellLater.mock.calls).toEqual([[{ type: "success", message: "Saved.", tokenNote }]]);
+      expect(reloadPage).toHaveBeenCalledTimes(loads);
+    });
+
+    test.each([
+      ["is busy", () => Promise.resolve(makeErr(503, "Unavailable"))],
+      ["does not answer", () => Promise.reject(new Error("Network failure"))],
+      [
+        "cannot get this token",
+        () => {
+          throw new TypeError("not a ByteString");
+        }
+      ]
+    ])("a page stays when the server %s after the save", async (_name, answer) => {
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
+        .mockImplementationOnce(answer)
+        .mockImplementationOnce(answer);
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+      const field = screen.getByLabelText("Management API Token");
+      fireEvent.change(field, { target: { value: "new-token" } });
+      fireEvent.click(screen.getByText("Save Changes"));
+      await staysWith(/was stored in this browser/);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
     });
 
     test.each([
@@ -1252,18 +1308,21 @@ describe("PluginConfigurationPanel", () => {
       "a page that was loaded with %s, and has got the right one since then, stays",
       async (_name, onLoad) => {
         window.__EDGE_LINK_AUTH__ = onLoad;
+        mockAuthOnLoad = onLoad ?? {};
         // The browser has the right one, too, but the page gets the old one first when it loads again.
         window.localStorage.setItem(TOKEN_KEY, onLoad ? "by-hand" : "");
         apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
         render(React.createElement(PluginConfigurationPanel));
         await waitFor(() => screen.getByText("Save token and retry"));
         window.__EDGE_LINK_AUTH__ = { token: "by-hand" };
+        serverToken = "by-hand";
         apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
         fireEvent.click(screen.getByText("Try again"));
         await waitFor(() => screen.getByText("shore-server"));
         apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
         fireEvent.click(screen.getByText("Save Configuration"));
-        await staysWith(/Set it there again after the next load/);
+        await staysWith(null);
+        mockAuthOnLoad = undefined;
       }
     );
 
@@ -1317,7 +1376,8 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save token and retry"));
       });
       await waitFor(() => expect(reloadPage).toHaveBeenCalled());
-      expect(apiFetch).toHaveBeenCalledTimes(3);
+      const saves = apiFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+      expect(saves).toHaveLength(2);
       expect(trackSave).toHaveBeenCalledTimes(2);
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeInTheDocument();

@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Form from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
 import { RJSFSchema, UiSchema, ValidatorType, getDefaultFormState } from "@rjsf/utils";
-import { apiFetch, getAuthToken, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "../utils/apiFetch";
+import { apiFetch, getTokenAfterLoad, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "../utils/apiFetch";
 import { readErrorMessage } from "../hooks/useApi";
 import {
   buildWebappConnectionSchema,
@@ -13,7 +13,6 @@ import { parseFlag } from "../../shared/flag";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { TokenPrompt } from "./TokenPrompt";
 import {
-  type AuthConfig,
   forgetStoredToken,
   readRuntimeAuthConfig,
   readStoredToken,
@@ -113,22 +112,13 @@ function defaultServerConnection(name?: string): ConnectionData {
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
 
-interface Adoption {
-  /** What to tell the user. */
-  note: string | null;
-  /** False when this page, loaded again, would not send the token that the server asks for. */
-  hasAccess: boolean;
-}
-
-/**
- * For a save after which the server still asks for the same token. Somebody can have set that one in
- * the open page, and a load of the page would lose it.
- */
-function keepToken(onOpen: AuthConfig, note: string | null = null): Adoption {
-  const hasAccess = getAuthToken(onOpen) === getAuthToken();
-  const lost =
-    "The management token of this page was set in window.__EDGE_LINK_AUTH__ after it had been loaded. Set it there again after the next load.";
-  return { note: hasAccess ? note : lost, hasAccess };
+/** What the server answers when this page asks for its settings with this token. Null: nothing. */
+async function requestSettings(token: string): Promise<Response | null> {
+  try {
+    return await apiFetch(`${API_BASE}/plugin-config`, {}, token);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -136,47 +126,33 @@ function keepToken(onOpen: AuthConfig, note: string | null = null): Adoption {
  * later requests authenticate. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out.
+ * Returns what to tell the user about it.
  */
-function adoptSavedToken(
+async function adoptSavedToken(
   token: string,
-  {
-    envOverrides,
-    inUse,
-    storedBefore,
-    onOpen
-  }: { envOverrides: boolean; inUse: boolean; storedBefore: string; onOpen: AuthConfig }
-): Adoption {
+  { envOverrides, inUse }: { envOverrides: boolean; inUse: boolean }
+): Promise<string | null> {
   if (envOverrides) {
-    return keepToken(
-      onOpen,
-      "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token."
-    );
+    return "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.";
   }
   if (!inUse) {
     // The running plugin keeps enforcing its current token, so storing the new
     // one now would lock this browser out.
-    return keepToken(
-      onOpen,
-      "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it."
-    );
+    return "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.";
   }
-  // Another tab has stored a newer one since the save began.
-  if (readStoredToken() !== storedBefore) return keepToken(onOpen);
+  // Another tab can have saved another one since then. It has stored that one in this browser.
+  if ((await requestSettings(token))?.status === 401) {
+    return "Somebody has saved another management token since then. The server asks for that one.";
+  }
   const isStored = storeToken(token);
-  if (getAuthToken(onOpen) === token) {
-    return {
-      note: isStored
-        ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate.`
-        : null,
-      hasAccess: true
-    };
+  if (getTokenAfterLoad() === token) {
+    return isStored
+      ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate.`
+      : null;
   }
-  return {
-    note: isStored
-      ? "The new management token was stored in this browser. But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too."
-      : "The token was saved, but this browser refused to store it (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.",
-    hasAccess: false
-  };
+  return isStored
+    ? "The new management token was stored in this browser. But a token from window.__EDGE_LINK_AUTH__ or the address of this page has priority, so change it there, too."
+    : "The token was saved, but this browser refused to store it (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.";
 }
 
 /**
@@ -896,11 +872,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
-  // Set by a save after which this page, loaded again, would not send the token that the server asks
-  // for. It could not read its settings then, so that waits until the panel is opened the next time.
+  // Set by a save after which this page, loaded again, could not read its settings. So that waits
+  // until the panel is opened the next time.
   const [mustReload, setMustReload] = useState(false);
-  // What this page has got its token from. It gets the same again when it is loaded again.
-  const [onOpen] = useState(readRuntimeAuthConfig);
   const formRef = useRef<HTMLFieldSetElement>(null);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
@@ -1079,7 +1053,6 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     }
 
     savingRef.current = true;
-    const storedBefore = readStoredToken();
     setSaveStatus({ type: "saving", message: "Saving configuration..." });
     try {
       const payload = connections.map(({ _id, ...rest }) => ({
@@ -1112,18 +1085,16 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       const newToken = managementApiToken.trim();
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
-      const { note, hasAccess } = isNewToken
-        ? adoptSavedToken(newToken, {
+      const note = isNewToken
+        ? await adoptSavedToken(newToken, {
             envOverrides: body.managementTokenFromEnvironment === true,
             // A plugin that is switched off checks the stored token at once.
-            inUse: body.restarting !== false || body.switchedOff === true,
-            storedBefore,
-            onOpen
+            inUse: body.restarting !== false || body.switchedOff === true
           })
-        : keepToken(onOpen);
+        : null;
       const message = body.message || "Configuration saved. Plugin restarting...";
       tellLater({ type: "success", message, tokenNote: note });
-      if (!hasAccess) {
+      if (!(await requestSettings(getTokenAfterLoad()))?.ok) {
         setMustReload(true);
         setSaveStatus({ type: "success", message });
         setIsDirty(false);
@@ -1142,14 +1113,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     } finally {
       savingRef.current = false;
     }
-  }, [
-    connections,
-    duplicatePortSet,
-    managementApiToken,
-    requireManagementApiToken,
-    tokenNote,
-    onOpen
-  ]);
+  }, [connections, duplicatePortSet, managementApiToken, requireManagementApiToken, tokenNote]);
 
   // ── Render ────────────────────────────────────────────────────────────────────
   if (loading) {
@@ -1211,7 +1175,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       {mustReload && (
         <div className="skel-alert skel-alert-error">
           Load this page again before you use a switch at its top. The switches may still have the
-          settings from before the save.
+          settings from before the save. The page may ask for the management token then.
         </div>
       )}
 

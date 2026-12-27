@@ -50,8 +50,16 @@ function attachAuthHeaders(headers: Headers, token: string, headerMode: string):
   return headers;
 }
 
-export function getAuthToken(config = readRuntimeAuthConfig()): string {
-  return resolveToken(config);
+export function getAuthToken(): string {
+  return resolveToken(readRuntimeAuthConfig());
+}
+
+// Somebody can set window.__EDGE_LINK_AUTH__ in the open page. A load of the page loses that.
+const configOnLoad = readRuntimeAuthConfig();
+
+/** The token that this page would send after it has been loaded again. */
+export function getTokenAfterLoad(): string {
+  return resolveToken(configOnLoad);
 }
 
 export function getTokenHelpText(): string {
@@ -69,11 +77,13 @@ export function getTokenHelpText(): string {
   return `The server-side token is configured in plugin settings (managementApiToken) or via the SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable. To authenticate from the browser, enter the token in the prompt this page shows after a 401/403 (it is stored under localStorage key "${config.localStorageKey}"), or provide it using window.__EDGE_LINK_AUTH__.token${queryHint}. Requests send ${modeText} when a token is available.`;
 }
 
-export function apiFetch(input: string | Request, init: RequestInit = {}): Promise<Response> {
-  const config = readRuntimeAuthConfig();
-  const token = resolveToken(config);
+export function apiFetch(
+  input: string | Request,
+  init: RequestInit = {},
+  token = getAuthToken()
+): Promise<Response> {
   const headers = new Headers(init.headers || {});
-  attachAuthHeaders(headers, token, config.headerMode);
+  attachAuthHeaders(headers, token, readRuntimeAuthConfig().headerMode);
 
   return fetch(input, {
     ...init,

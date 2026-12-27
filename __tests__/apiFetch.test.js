@@ -7,6 +7,7 @@
 import {
   MANAGEMENT_TOKEN_ERROR_MESSAGE,
   getAuthToken,
+  getTokenAfterLoad,
   getTokenHelpText,
   apiFetch
 } from "../src/webapp/utils/apiFetch";
@@ -122,6 +123,30 @@ describe("apiFetch module", () => {
     });
   });
 
+  describe("getTokenAfterLoad", () => {
+    const KEY = "signalkEdgeLinkManagementToken";
+
+    it("does not know a token that somebody has set in the open page", () => {
+      window.localStorage.setItem(KEY, "stored-token");
+      window.__EDGE_LINK_AUTH__ = { token: "by-hand" };
+      expect(getAuthToken()).toBe("by-hand");
+      expect(getTokenAfterLoad()).toBe("stored-token");
+    });
+
+    it("knows the token that the page is loaded with, and what is stored now", () => {
+      window.__EDGE_LINK_AUTH__ = { token: "on-load" };
+      jest.isolateModules(() => {
+        const loaded = require("../src/webapp/utils/apiFetch");
+        window.__EDGE_LINK_AUTH__ = { token: "by-hand" };
+        expect(loaded.getTokenAfterLoad()).toBe("on-load");
+      });
+      window.localStorage.setItem(KEY, "stored-token");
+      expect(getTokenAfterLoad()).toBe("stored-token");
+      window.localStorage.setItem(KEY, "newer-token");
+      expect(getTokenAfterLoad()).toBe("newer-token");
+    });
+  });
+
   describe("apiFetch – header modes", () => {
     it("sets both headers by default (headerMode 'both')", async () => {
       window.__EDGE_LINK_AUTH__ = { token: "tok123" };
@@ -199,6 +224,17 @@ describe("apiFetch module", () => {
       const headers = global.fetch.mock.calls[0][1].headers;
       expect(headers.get("Content-Type")).toBe("application/json");
       expect(headers.get("X-Edge-Link-Token")).toBe("t");
+    });
+
+    it("sends the token that the caller names, also when it is none", async () => {
+      window.__EDGE_LINK_AUTH__ = { token: "t" };
+      await apiFetch("/api/data", {}, "another-token");
+      await apiFetch("/api/data", {}, "");
+      const [first, second] = global.fetch.mock.calls.map(([, init]) => init.headers);
+      expect(first.get("X-Edge-Link-Token")).toBe("another-token");
+      expect(first.get("Authorization")).toBe("Bearer another-token");
+      expect(second.get("X-Edge-Link-Token")).toBeNull();
+      expect(second.get("Authorization")).toBeNull();
     });
   });
 
