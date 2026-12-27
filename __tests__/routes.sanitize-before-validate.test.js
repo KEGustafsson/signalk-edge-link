@@ -72,8 +72,10 @@ function registerRoutes({ getCurrentConnectionsConfig, restartCapture, getBundle
     buildFullMetricsResponse: () => ({}),
     pluginRef: {
       _currentOptions: { connections: getCurrentConnectionsConfig() },
-      _restartPlugin: async (config) => {
+      async _restartPlugin(config) {
         restartCapture.lastConfig = config;
+        // As signalk-server does: when it returns, the plugin has stopped.
+        this._currentOptions = null;
       }
     },
     authorizeManagement: () => true,

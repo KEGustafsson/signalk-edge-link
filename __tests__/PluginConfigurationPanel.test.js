@@ -1084,18 +1084,21 @@ describe("PluginConfigurationPanel", () => {
       expect(await screen.findByText("Saved.")).toBeVisible();
       expect(reloadWith).not.toHaveBeenCalled();
       expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
-      // The next change does not take the warning away: it is true until the page is loaded again.
+      expect(screen.getByText(reason)).toBeVisible();
+      // Nothing takes this warning away: it is true until the page is loaded again.
       fireEvent.change(field, { target: { value: "another-token" } });
-      const note = screen.getByText(reason);
-      expect(note).toHaveTextContent(/Load this page again before you use the switch "Enabled"\.$/);
+      const forget = screen.queryByText("Forget stored token");
+      if (forget) {
+        fireEvent.click(forget);
+      }
+      expect(screen.getByText(/^Load this page again before you use the switch/)).toBeVisible();
     }
 
     test("a page that gets the old token from elsewhere stays, because it could not load again", async () => {
       const field = await saveNewToken("old-token");
+      // Other pages can use it, such as the dashboard in another tab.
+      await waitFor(() => expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token"));
       await staysWith(field, /gets another one from window\.__EDGE_LINK_AUTH__/);
-      // A token that is not used does not stay in the browser.
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
-      expect(screen.queryByText("Forget stored token")).not.toBeInTheDocument();
     });
 
     test("a page that cannot store the new token stays, because it could not load again", async () => {

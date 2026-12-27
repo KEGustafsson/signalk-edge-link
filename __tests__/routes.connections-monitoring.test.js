@@ -249,11 +249,10 @@ describe("/instances mutation routes — restart rejection", () => {
     // Its own restart handler only logs that, and the plugin goes on.
     const live = ctx.pluginRef._currentOptions;
     ctx.pluginRef._restartPlugin = () => undefined;
-    ctx.app.readPluginOptions = () => ({ configuration: { connections: [conn("primary")] } });
     const res = makeResponse();
     await lastHandler(router, "post", "/instances")({ body: conn("tertiary") }, res);
     expect(res.statusCode).toBe(500);
-    expect(ctx.app.error).toHaveBeenCalledWith(expect.stringContaining("could not store"));
+    expect(ctx.app.error).toHaveBeenCalledWith(expect.stringContaining("did not store"));
     // So the next change does not start from this one.
     expect(ctx.pluginRef._currentOptions).toBe(live);
   });

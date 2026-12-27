@@ -1,6 +1,7 @@
 "use strict";
 
 const createRoutes = require("../lib/routes");
+const { makeRestart } = require("./helpers/route-harness");
 const { RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_MAX_KEYS } = require("../lib/constants");
 
 function makeRouterCollector() {
@@ -810,7 +811,7 @@ describe("instances management route", () => {
   test("POST /instances appends a new connection and triggers restart", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
     const pluginRef = {
       _restartPlugin: restart,
       _currentOptions: {
@@ -865,7 +866,7 @@ describe("instances management route", () => {
   test("POST /instances preserves managementApiToken across restart and keeps auth enforced", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
     const pluginRef = {
       _restartPlugin: restart,
       _currentOptions: {
@@ -1030,7 +1031,7 @@ describe("instances management route", () => {
   test("POST /instances validates secretKey length", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
 
     const routes = createRoutes(
       app,
@@ -1081,7 +1082,7 @@ describe("instances management route", () => {
   test("POST /instances accepts 64-character hex secret keys", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
 
     const routes = createRoutes(
       app,
@@ -1140,7 +1141,7 @@ describe("instances management route", () => {
   test("POST /instances accepts 44-character base64 secret keys", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
 
     const routes = createRoutes(
       app,
@@ -1251,7 +1252,7 @@ describe("instances management route", () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
     bundle.name = "base";
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
 
     const pluginRef = {
       _restartPlugin: restart,
@@ -1323,7 +1324,7 @@ describe("instances management route", () => {
     const bundle = makeBundle();
     bundle.name = "alpha";
 
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
     const pluginRef = {
       _restartPlugin: restart,
       _currentOptions: {
@@ -1394,7 +1395,7 @@ describe("instances management route", () => {
   test("POST /instances rejects duplicate server UDP ports", async () => {
     const app = { get: jest.fn(() => false) };
     const bundle = makeBundle();
-    const restart = jest.fn().mockResolvedValue(undefined);
+    const restart = makeRestart();
 
     const routes = createRoutes(
       app,

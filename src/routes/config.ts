@@ -419,9 +419,9 @@ function register(router: Router, ctx: RouteContext): void {
           finalConfig.requireManagementApiToken = persistedConfig.requireManagementApiToken;
         }
 
-        let restarting = false;
-        if (typeof pluginRef._restartPlugin === "function") {
-          restarting = await storeAndRestart(ctx, finalConfig);
+        const restarting = typeof pluginRef._restartPlugin === "function";
+        if (restarting) {
+          await storeAndRestart(ctx, finalConfig);
         } else if (typeof app.savePluginOptions === "function") {
           await new Promise<void>((resolve, reject) => {
             app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));

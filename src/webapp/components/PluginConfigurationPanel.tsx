@@ -145,13 +145,10 @@ function adoptSavedToken(
       hasAccess: true
     };
   }
-  // No use for it here, so it does not stay.
-  forgetStoredToken();
-  const reason = isStored
-    ? "The token was saved, but this page gets another one from window.__EDGE_LINK_AUTH__ or its address, and that has priority. Change it there."
-    : "The token was saved, but this browser refused to store it (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.";
   return {
-    note: `${reason} Load this page again before you use the switch "Enabled".`,
+    note: isStored
+      ? "The new management token was stored in this browser, but this page gets another one from window.__EDGE_LINK_AUTH__ or its address, and that has priority. Change it there."
+      : "The token was saved, but this browser refused to store it (storage disabled or private mode). Set window.__EDGE_LINK_AUTH__.token instead.",
     hasAccess: false
   };
 }
@@ -876,6 +873,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
+  // Set by a save after which the page could not load again by itself.
+  const [mustReload, setMustReload] = useState(false);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
   const [authRequired, setAuthRequired] = useState(false);
@@ -1088,10 +1087,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         return;
       }
       // Loaded again, the page could not read its settings.
+      setMustReload(true);
       setSaveStatus({ type: "success", message });
       setIsDirty(false);
       setTokenNote(note);
-      setHasStoredToken(false);
+      setHasStoredToken(readStoredToken() !== "");
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -1145,6 +1145,13 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         <div className="skel-dirty-banner">
           <span>&#9888;</span>
           <span>You have unsaved changes.</span>
+        </div>
+      )}
+
+      {mustReload && (
+        <div className="skel-alert skel-alert-error">
+          Load this page again before you use the switch &quot;Enabled&quot;. It would store the
+          settings from before the last save.
         </div>
       )}
 

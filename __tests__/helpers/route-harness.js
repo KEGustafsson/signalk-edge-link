@@ -78,4 +78,11 @@ function makeReq(body = {}, overrides = {}) {
   };
 }
 
-module.exports = { makeRouter, makeRes, invoke, makeReq };
+/** Like signalk-server's restart handler: when it returns, the plugin has stopped. */
+function makeRestart() {
+  return jest.fn(async function restart() {
+    this._currentOptions = null;
+  });
+}
+
+module.exports = { makeRouter, makeRes, invoke, makeReq, makeRestart };

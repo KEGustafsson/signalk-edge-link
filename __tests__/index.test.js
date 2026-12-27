@@ -2121,7 +2121,7 @@ describe("SignalK Data Connector Plugin", () => {
     });
 
     test("POST /instances preserves top-level plugin options during restart", async () => {
-      const restartPlugin = jest.fn().mockResolvedValue(undefined);
+      const restartPlugin = jest.fn(() => plugin.stop());
       await plugin.start(
         {
           managementApiToken: "super-secret-token",
