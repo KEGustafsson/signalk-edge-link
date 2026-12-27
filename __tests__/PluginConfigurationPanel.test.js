@@ -636,34 +636,6 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
   });
 
-  test("a save soon after another one hands over its settings, too", async () => {
-    let answer;
-    apiFetch
-      .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(makeOk({ success: true, message: "First." }))
-      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-    render(React.createElement(SignalK));
-    await screen.findByText("shore-server");
-    jest.useFakeTimers();
-    const pass = (time) => act(() => jest.advanceTimersByTimeAsync(time));
-    fireEvent.click(screen.getByText("Save Configuration"));
-    await pass(0);
-    await pass(9_000);
-    expect(screen.getByText("First.")).toBeVisible();
-    fireEvent.click(screen.getByText("Save Configuration"));
-    window.location.hash = OTHER_PLUGIN;
-    await pass(100);
-    answer(makeOk({ success: true, message: "Second." }));
-    await pass(2_000);
-    window.location.hash = SETTINGS;
-    await pass(100);
-    await pass(100);
-    jest.useRealTimers();
-    expect(await screen.findByText("Second.")).toBeVisible();
-    expect(screen.getByText("shore-server")).toBeVisible();
-    expect(apiFetch).toHaveBeenCalledTimes(3);
-  });
-
   /** A save that fails. The settings are read again when they are opened the next time. */
   async function failToSave() {
     apiFetch
@@ -790,6 +762,30 @@ describe("PluginConfigurationPanel", () => {
     ).toBeVisible();
     expect(window.location.hash).toBe(SETTINGS);
     expect(screen.queryByText("You have unsaved changes.")).not.toBeInTheDocument();
+  });
+
+  test("shows the settings then also after a save that took long", async () => {
+    let answer;
+    apiFetch
+      .mockResolvedValueOnce(makeOk(ONE_SERVER))
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const first = render(React.createElement(PluginConfigurationPanel));
+    await screen.findByText("shore-server");
+    fireEvent.click(screen.getByText("Save Configuration"));
+    first.unmount();
+    jest.useFakeTimers();
+    const pass = (time) => act(() => jest.advanceTimersByTimeAsync(time));
+    render(React.createElement(PluginConfigurationPanel));
+    await pass(5_100);
+    expect(screen.getByText(/^The last save has not ended yet/)).toBeVisible();
+    answer(makeOk({ success: true, message: "Saved." }));
+    await pass(0);
+    fireEvent.click(screen.getByText("Try again"));
+    await pass(3_100);
+    jest.useRealTimers();
+    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(screen.getByText("shore-server")).toBeVisible();
+    expect(screen.queryByText(/^The last save has not ended yet/)).not.toBeInTheDocument();
   });
 
   test("scrolls to what it says about a save, once", async () => {
@@ -1277,26 +1273,20 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
     });
 
-    test.each([
-      ["at once", 9_000, "Saved.", 2],
-      ["after somebody else can have changed them, and reads them", 10_100, FORM, 3]
-    ])("a user who comes back to the settings %s", async (_name, time, text, requests) => {
+    test("a user who has left the settings during a save gets them from the server", async () => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       let answer;
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
       await choose(OTHER_PLUGIN, "Other plugin");
-      jest.useFakeTimers();
       await act(async () => {
         answer(makeOk({ ...SAVED, restarting: false, switchedOff: true }));
-        await jest.advanceTimersByTimeAsync(time);
       });
-      jest.useRealTimers();
       window.location.hash = SETTINGS;
-      expect(await screen.findByText(text)).toBeVisible();
+      expect(await screen.findByText(FORM)).toBeVisible();
       expect(screen.getByText("Saved.")).toBeVisible();
       expect(screen.getByText(/^The server asks for the new management token/)).toBeVisible();
       expect(openings).toBe(2);
-      expect(apiFetch).toHaveBeenCalledTimes(requests);
+      expect(apiFetch).toHaveBeenCalledTimes(3);
     });
 
     test.each([
@@ -1392,10 +1382,12 @@ describe("PluginConfigurationPanel", () => {
       await saveNewToken(new Promise((resolve) => (answer = resolve)));
       await choose(OTHER_PLUGIN, "Other plugin");
       await choose(SETTINGS, "Loading configuration...");
+      // Another tab has stored other settings meanwhile.
+      apiFetch.mockResolvedValueOnce(makeOk(TWO_CONNECTIONS));
       answer(makeOk({ success: true, message: "Saved." }));
-      await opensAgain();
+      await opensAgain("srv1");
       expect(screen.getByText("Saved.")).toBeVisible();
-      expect(apiFetch).toHaveBeenCalledTimes(2);
+      expect(apiFetch).toHaveBeenCalledTimes(3);
     });
 
     test("saving with the redacted token unchanged stores nothing", async () => {

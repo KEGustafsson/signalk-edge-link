@@ -58,13 +58,32 @@ test("goes on after 3 seconds when Signal K stays on its page", async () => {
 });
 
 test("keeps what a save has led to until that is forgotten", () => {
-  const notice: Notice = { type: "success", message: "Saved.", tokenNote: null };
+  const notice: Notice = { type: "error", message: "Failed", tokenNote: null, settings: null };
   expect(readNotice()).toBeNull();
   tellLater(notice);
   // React can render twice before the page is on screen.
   expect([readNotice(), readNotice()]).toEqual([notice, notice]);
   forgetNotice();
   expect(readNotice()).toBeNull();
+});
+
+test("drops the settings of a save after 5 seconds, and nothing else", () => {
+  const settings = {
+    connections: [],
+    managementApiToken: "a-token",
+    requireManagementApiToken: false,
+    expandedIndex: null
+  };
+  tellLater({ type: "success", message: "Saved.", tokenNote: "Note", settings });
+  jest.advanceTimersByTime(4_999);
+  expect(readNotice()?.settings).toBe(settings);
+  jest.advanceTimersByTime(1);
+  expect(readNotice()).toEqual({
+    type: "success",
+    message: "Saved.",
+    tokenNote: "Note",
+    settings: null
+  });
 });
 
 test("waits for the end of the last save, but not for ever", async () => {

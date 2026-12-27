@@ -110,24 +110,11 @@ function defaultServerConnection(name?: string): ConnectionData {
   };
 }
 
-interface Settings {
+export interface Settings {
   connections: ConnectionData[];
   managementApiToken: string;
   requireManagementApiToken: boolean;
   expandedIndex: number | null;
-}
-
-// After a save, Signal K opens its page again, and with it a new panel. That one goes on with these
-// settings, as if it had stayed on screen. It makes no request for them, because the save can have
-// changed the token that the server asks for.
-let justSaved: Settings | null = null;
-
-function handOver(settings: Settings): void {
-  justSaved = settings;
-  // Later, somebody else can have changed them.
-  setTimeout(() => {
-    if (justSaved === settings) justSaved = null;
-  }, 10_000);
 }
 
 /** For a message above the form. The button to save is below it, often out of sight of that. */
@@ -158,7 +145,7 @@ function adoptSavedToken(
     return "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.";
   }
   if (switchedOff) {
-    return "The server asks for the new management token from now on, so this page will ask you for it.";
+    return "The server asks for the new management token from now on. This page asks you for it when it needs it.";
   }
   if (!restarting) {
     // Saved without a restart: the running plugin keeps enforcing its current
@@ -890,6 +877,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
+  const formRef = useRef<HTMLFieldSetElement>(null);
   const [mustReopen, setMustReopen] = useState(false);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
@@ -924,14 +912,15 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             "The last save has not ended yet. Try again in a moment. Until then, do not use a switch at the top of this page."
           );
         }
-        if (justSaved) {
-          setConnections(justSaved.connections);
-          loadedTokenRef.current = justSaved.managementApiToken;
-          setManagementApiToken(justSaved.managementApiToken);
-          setRequireManagementApiToken(justSaved.requireManagementApiToken);
-          setExpandedIndex(justSaved.expandedIndex);
+        if (notice?.settings) {
+          // No request for them: the save can have changed the token that the server asks for.
+          const { settings } = notice;
+          setConnections(settings.connections);
+          loadedTokenRef.current = settings.managementApiToken;
+          setManagementApiToken(settings.managementApiToken);
+          setRequireManagementApiToken(settings.requireManagementApiToken);
+          setExpandedIndex(settings.expandedIndex);
           setIsDirty(false);
-          justSaved = null;
           forgetNotice();
           return;
         }
@@ -985,8 +974,6 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         setRequireManagementApiToken(requireFlag === "true" || requireFlag === "invalid");
         setExpandedIndex(0);
         setIsDirty(false);
-        setLoadError(null);
-        setAuthRequired(false);
         if (isOpen) forgetNotice();
       } catch (err: unknown) {
         setLoadError(err instanceof Error ? err.message : String(err));
@@ -1002,6 +989,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   }, [reloadKey]);
 
   function loadAgain() {
+    setLoadError(null);
     setAuthRequired(false);
     setLoading(true);
     setReloadKey((k) => k + 1);
@@ -1134,15 +1122,20 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             before: [sentToken, storedToken]
           })
         : null;
-      tellLater({ type: "success", message, tokenNote });
-      handOver({ connections, managementApiToken, requireManagementApiToken, expandedIndex });
-      // Does nothing when the user has left this panel. The next one sees to it then.
+      // A user who has left the settings meanwhile gets them from the server when they come back.
+      const settings = formRef.current && {
+        connections,
+        managementApiToken,
+        requireManagementApiToken,
+        expandedIndex
+      };
+      tellLater({ type: "success", message, tokenNote, settings });
       loadAgain();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setSaveStatus({ type: "error", message });
       const later = `The last save ended with an error: ${message}`;
-      tellLater({ type: "error", message: later, tokenNote: null });
+      tellLater({ type: "error", message: later, tokenNote: null, settings: null });
     } finally {
       savingRef.current = false;
     }
@@ -1193,6 +1186,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   return (
     // The settings are opened again after a save, so nothing can be entered while one is under way.
     <fieldset
+      ref={formRef}
       className="skel-config"
       aria-label="Settings of Signal K Edge Link"
       disabled={saveStatus?.type === "saving"}
