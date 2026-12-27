@@ -36,6 +36,10 @@ test.each([
   expect(fs.readFileSync(file, "utf8")).toBe(options);
 });
 
+test("without a path to the options, the plugin works all the same", () => {
+  expect(createPlugin({ debug: jest.fn(), error, config: {} })).toHaveProperty("start");
+});
+
 test("when the file cannot be written, the log says so, and the plugin works", () => {
   fs.rmSync(path.dirname(file), { recursive: true });
   expect(load()).toHaveProperty("start");

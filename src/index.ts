@@ -34,7 +34,7 @@ module.exports = function createPlugin(app: SignalKApp) {
   plugin.name = "Signal K Edge Link";
   plugin.description = pkg.description;
 
-  if (app.config) {
+  if (app.config?.configPath) {
     switchOnNewInstall(app, app.config.configPath);
   }
 
