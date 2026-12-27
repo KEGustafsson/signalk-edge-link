@@ -11,6 +11,7 @@ import { Notification } from "./components/Notification";
 import { ConfigFileEditorCard } from "./components/cards/ConfigFileEditorCard";
 import { getTokenHelpText, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "./utils/apiFetch";
 import { TokenPrompt } from "./components/TokenPrompt";
+import { SetupPage } from "./setup/SetupPage";
 import { onAuthRequired } from "./utils/authToken";
 
 interface NotificationState {
@@ -127,14 +128,14 @@ function Dashboard() {
   const missing = !active && stays;
   const shown = active ?? (missing ? lastShown.info : null);
 
-  const shownName = shown ? shown.name || shown.id : null;
+  const shownName = route.setup ? "Set up" : shown ? shown.name || shown.id : null;
   useEffect(() => {
     document.title = shownName ? `${shownName} – Edge Link` : "Edge Link";
   }, [shownName]);
 
   // After a link was followed, keyboard and screen reader users continue at the
   // new page's heading and not at the top of the document.
-  const routeKey = route.connectionId;
+  const routeKey = route.setup ?? route.connectionId;
   const previousKey = useRef(routeKey);
   useEffect(() => {
     if (previousKey.current === routeKey) return;
@@ -159,7 +160,16 @@ function Dashboard() {
         </div>
       )}
 
-      {shown ? (
+      {route.setup ? (
+        <SetupPage
+          key={route.setup}
+          step={route.setup}
+          onDone={() => {
+            refetch();
+            navigate({ connectionId: null, tab: "overview" });
+          }}
+        />
+      ) : shown ? (
         // The key remounts the view on every connection switch. Without it the
         // settings of the previous connection stay on screen when the new
         // one's fail to load, and Save would write them to the new connection.
@@ -200,12 +210,13 @@ function Dashboard() {
             A connection sends this boat&apos;s data to another Signal K server, or receives data
             from one.
           </p>
-          <a className="btn btn-primary" href={ADMIN_CONFIG_URL}>
+          <a className="btn btn-primary" href="#/setup">
             Set up a connection
           </a>
           <p className="page-intro">
-            If you already set one up, its settings may contain a mistake. The plugin page and the
-            Signal K server log say which one.
+            If you already set one up, the plugin is switched off, or its settings contain a
+            mistake. <a href={ADMIN_CONFIG_URL}>Its settings page</a> and the Signal K server log
+            say which one.
           </p>
           <details className="disclosure">
             <summary>Edit the whole plugin configuration as JSON</summary>
@@ -220,6 +231,12 @@ function Dashboard() {
             />
           </details>
         </section>
+      )}
+
+      {!route.setup && connections.length > 0 && (
+        <p className="panel-note">
+          <a href="#/setup">Set up another connection, or show a pairing code</a>
+        </p>
       )}
     </>
   );

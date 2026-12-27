@@ -71,6 +71,15 @@ function register(router: Router, ctx: RouteContext): void {
     return out;
   }
 
+  /**
+   * The configuration as the clients get it: without the secrets, and with a `revision` that comes
+   * back with a save. It does not cover the secrets, because it could be used to test guesses.
+   */
+  function forClients(configuration: object) {
+    const redacted = redactSecretKeys(configuration);
+    return { ...(redacted as object), revision: fileTag("plugin-config", redacted).slice(1, -1) };
+  }
+
   function getPersistedConfiguration() {
     const options =
       (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
@@ -249,12 +258,7 @@ function register(router: Router, ctx: RouteContext): void {
     managementAuthMiddleware("config.read"),
     (req: RouteRequest, res: RouteResponse) => {
       try {
-        const pluginConfig =
-          (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
-        res.json({
-          success: true,
-          configuration: redactSecretKeys(pluginConfig.configuration || {})
-        });
+        res.json({ success: true, configuration: forClients(getPersistedConfiguration()) });
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
         app.error(`Error reading plugin config: ${msg}`);
@@ -277,6 +281,16 @@ function register(router: Router, ctx: RouteContext): void {
         }
 
         const persistedConfig = getPersistedConfiguration() as Record<string, unknown>;
+        // No other save can come between this and the store: nothing is awaited before that, and
+        // signalk-server stores before it returns.
+        const { revision } = req.body;
+        if (revision !== undefined && revision !== forClients(persistedConfig).revision) {
+          return res.status(409).json({
+            success: false,
+            error:
+              "Somebody has changed the settings since you opened them. Open them again, then make your change."
+          });
+        }
         let connectionList;
         if (Array.isArray(req.body.connections)) {
           if (req.body.connections.length === 0) {
@@ -425,7 +439,8 @@ function register(router: Router, ctx: RouteContext): void {
             success: true,
             message: "Configuration saved. Plugin restarting...",
             restarting: true,
-            managementTokenFromEnvironment: managementTokenFromEnvironment()
+            managementTokenFromEnvironment: managementTokenFromEnvironment(),
+            revision: forClients(finalConfig).revision
           });
         }
 
@@ -437,7 +452,8 @@ function register(router: Router, ctx: RouteContext): void {
             success: true,
             message: 'Configuration saved. To use it, turn on "Enabled".',
             restarting: false,
-            managementTokenFromEnvironment: managementTokenFromEnvironment()
+            managementTokenFromEnvironment: managementTokenFromEnvironment(),
+            revision: forClients(finalConfig).revision
           });
         }
 

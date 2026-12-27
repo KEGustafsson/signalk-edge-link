@@ -6,12 +6,15 @@ export interface Route {
   /** Null on the list of connections. */
   connectionId: string | null;
   tab: LinkTab;
+  /** The step of the setup that is open. */
+  setup?: string;
 }
 
 const TABS: readonly LinkTab[] = ["overview", "send", "details"];
 
 export function parseRoute(hash: string): Route {
   const [section, id, tab] = hash.replace(/^#?\/?/, "").split("/");
+  if (section === "setup") return { connectionId: null, tab: "overview", setup: id || "choose" };
   if (section !== "connections" || !id) return { connectionId: null, tab: "overview" };
   let connectionId: string;
   try {

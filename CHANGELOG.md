@@ -2,6 +2,20 @@
 
 All notable changes to signalk-edge-link are documented here.
 
+## [5.1.0] - 2026-12-28
+
+A guided setup for connections. A connection to 5.0.0 works; only a pairing code needs this
+version at both ends.
+
+### Added
+
+- **Guided setup with a pairing code.** The dashboard sets up the first end of a connection,
+  with a new key, turns the plugin on and shows a code. Pasting it at the other end sets up
+  that one. More boats can use the code of a server.
+- `GET /plugin-config` gives a `revision`, and `POST` refuses one that is not the current one.
+  The settings page, the setup and the JSON editor use it, so a save cannot undo a change that
+  somebody else has made since.
+
 ## [5.0.0] - 2026-12-27
 
 A new dashboard. And Advanced (v3) packets, except for bonding probes, are now bound to

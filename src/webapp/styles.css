@@ -717,6 +717,12 @@ textarea {
   margin-bottom: 16px;
 }
 
+.setup {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .form-group label,
 .edge-link-token-prompt label {
   display: block;

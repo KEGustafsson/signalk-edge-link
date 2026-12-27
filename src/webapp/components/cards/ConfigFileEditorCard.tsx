@@ -74,7 +74,7 @@ export function ConfigFileEditorCard({
         );
       }
 
-      onConfigSaved(parsed);
+      onConfigSaved({ ...parsed, revision: result.revision });
       onNotify(
         result.message
           ? String(result.message)

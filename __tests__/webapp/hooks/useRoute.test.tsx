@@ -17,6 +17,11 @@ test.each([
   expect(parseRoute(hash)).toEqual({ connectionId, tab });
 });
 
+test("the setup has an address for each step", () => {
+  expect(parseRoute("#/setup").setup).toBe("choose");
+  expect(parseRoute("#/setup/code").setup).toBe("code");
+});
+
 test("a route survives the trip through the URL", () => {
   const route = { connectionId: "a/b c", tab: "details" } as const;
   expect(parseRoute(routeHash(route))).toEqual(route);

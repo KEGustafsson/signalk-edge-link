@@ -1,0 +1,170 @@
+/**
+ * @jest-environment jsdom
+ */
+import "@testing-library/jest-dom";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import React from "react";
+import { decodePairingCode, encodePairingCode } from "../../../src/webapp/setup/pairingCode";
+import { SetupPage } from "../../../src/webapp/setup/SetupPage";
+import { TextDecoder, TextEncoder } from "util";
+
+// Browsers have them, jsdom does not.
+Object.assign(global, { TextDecoder, TextEncoder });
+
+const KEY = "k".repeat(43) + "=";
+const SHORE = { name: "Shore", serverType: "server", udpPort: 4446, secretKey: KEY };
+const CODE = encodePairingCode({ ...SHORE, serverType: "client" } as never);
+
+/** What Signal K has stored for the plugin. */
+let options: { enabled?: boolean; configuration?: Record<string, any> };
+let isAdministrator: boolean;
+/** Called before the plugin answers to a save. */
+let onSave: () => void;
+const onDone = jest.fn();
+
+const answer = (status: number, body: unknown) =>
+  ({
+    ok: status < 300,
+    status,
+    json: () => Promise.resolve(body),
+    clone: () => answer(status, body)
+  }) as any;
+
+/** The routes of a Signal K server with the plugin. */
+function server(url: string, init?: RequestInit) {
+  const [, path] = /^\/plugins\/signalk-edge-link(\/.*)$/.exec(url) ?? [];
+  const body = init?.body && JSON.parse(String(init.body));
+  if (path === "/config") {
+    if (!isAdministrator) return answer(401, {});
+    if (body) options = body;
+    return answer(200, options);
+  }
+  const revision = JSON.stringify(options.configuration ?? {});
+  if (!body) return answer(200, { configuration: { ...options.configuration, revision } });
+  if (body.revision !== revision) return answer(409, { error: "Somebody has changed them." });
+  options = { ...options, configuration: { connections: body.connections } };
+  onSave();
+  return answer(200, { success: true });
+}
+
+beforeEach(() => {
+  options = {};
+  isAdministrator = true;
+  onSave = () => undefined;
+  onDone.mockClear();
+  global.fetch = jest.fn(async (...request) => await server(...request)) as never;
+});
+
+const connections = () => options.configuration?.connections;
+const open = (step: string) => render(<SetupPage step={step} onDone={onDone} />);
+const enter = async (label: string, value: string) =>
+  fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+const press = async (name: string | RegExp) =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+const shownCode = async () =>
+  decodePairingCode((await screen.findByLabelText<HTMLTextAreaElement>("Pairing code")).value);
+
+test("a new server receives, and the code sets up the boat", async () => {
+  const { unmount } = open("receive");
+  await enter("Name of this connection", "Boats");
+  await press(/^Save and show/);
+  // Once is enough.
+  expect(screen.getByRole("button", { name: /^Save and show/ })).toBeDisabled();
+  await enter("Address of this server, as the boat reaches it", " shore.example.com ");
+  const [stored] = connections();
+  expect(stored).toMatchObject({ name: "Boats", serverType: "server", udpPort: 4446 });
+  expect(stored.protocolVersion).toBe(3);
+  expect(atob(stored.secretKey)).toHaveLength(32);
+  // The plugin is off after the install.
+  expect(options.enabled).toBe(true);
+
+  const code = await shownCode();
+  expect(code).toMatchObject({ serverType: "client", secretKey: stored.secretKey });
+  unmount();
+  options = {};
+  open("code");
+  await enter("Pairing code", CODE);
+  await enter("Pairing code", encodePairingCode(code!));
+  expect(screen.getByText("This server will send.")).toBeVisible();
+  await press("Connect");
+  await press("Show the connection");
+  expect(onDone).toHaveBeenCalled();
+  expect(connections()).toEqual([{ ...code, protocolVersion: 3, skipOwnData: true }]);
+});
+
+test("a new boat sends, and the code sets up the server", async () => {
+  open("send");
+  await enter("Address of the server that receives", "shore.example.com");
+  await press(/^Save and show/);
+  const code = await shownCode();
+  expect(connections()[0]).toMatchObject({ serverType: "client", udpAddress: "shore.example.com" });
+  expect(code).toMatchObject({ serverType: "server", udpAddress: undefined, udpPort: 4446 });
+});
+
+test("the connections that exist stay, and give their port and their code", async () => {
+  // Older versions stored a boolean.
+  const old = { ...SHORE, serverType: true, connectionId: "a", protocolVersion: 3 };
+  const basic = { ...old, connectionId: "b", name: "Basic", udpPort: 4447, protocolVersion: 1 };
+  const twoLinks = { ...old, connectionId: "c", name: "Two", bonding: { enabled: true } };
+  options = { enabled: true, configuration: { connections: [old, basic, twoLinks] } };
+  const { unmount } = open("choose");
+  await press(/^Pairing code of/);
+  expect(await shownCode()).toMatchObject({ serverType: "client", secretKey: KEY });
+  unmount();
+
+  open("receive");
+  expect(await screen.findByLabelText("UDP port")).toHaveValue(4448);
+  await press(/^Save and show/);
+  await shownCode();
+  expect(connections()).toEqual([old, basic, twoLinks, expect.objectContaining({ udpPort: 4448 })]);
+  // It was on already.
+  const posts = (global.fetch as jest.Mock).mock.calls.filter(([, init]) => init?.method);
+  expect(posts).toHaveLength(1);
+});
+
+test("a second try after a lost answer adds no second connection", async () => {
+  onSave = () => {
+    throw new TypeError("Failed to fetch");
+  };
+  open("receive");
+  await press(/^Save and show/);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
+  await press(/^Save and show/);
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent("This server has this connection already")
+  );
+  expect(connections()).toHaveLength(1);
+});
+
+test("a save does not undo what somebody else saves at the same moment", async () => {
+  const theirs = { connections: [SHORE] };
+  global.fetch = jest.fn((url: string, init?: RequestInit) => {
+    if (init?.method && !options.configuration) options.configuration = theirs;
+    return Promise.resolve(server(url, init));
+  }) as never;
+  open("receive");
+  await press(/^Save and show/);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Somebody has changed them.");
+  expect(options.configuration).toBe(theirs);
+});
+
+test.each([
+  ["nobody but an administrator gets the keys", () => (isAdministrator = false), /^Log in to/],
+  [
+    "settings of an old version are not replaced",
+    () => (options = { configuration: SHORE }),
+    /^The settings are from an old version/
+  ]
+])("%s", async (_name, prepare, message) => {
+  prepare();
+  open("receive");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+test("a code that is not complete says so", async () => {
+  open("code");
+  await enter("Pairing code", CODE.slice(0, 60));
+  expect(screen.getByText(/^The code is not complete/)).toBeVisible();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});

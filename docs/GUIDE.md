@@ -1,6 +1,6 @@
 # Signal K Edge Link — Setup and Operations Guide
 
-How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.0.0 (current: 5.0.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
+How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.0.0 (current: 5.1.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
 
 ![Data Connector Concept](assets/dataconnectorconcept.jpg)
 
@@ -66,7 +66,7 @@ See the [README](../README.md#install).
 
 ## 5. First Connection
 
-The steps and the configuration of both servers are in the [README](../README.md#quick-start). The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
+The steps are in the [README](../README.md#quick-start), also those [by hand](../README.md#by-hand) with the configuration of both servers. The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
 
 ## 6. Basic or Advanced
 
@@ -106,7 +106,7 @@ Edit them in the dashboard, or with `GET`/`POST /plugins/signalk-edge-link/conne
 
 ## 9. Topology: Point to Point
 
-One client sends to one server. The [quick start](../README.md#quick-start) configuration is the minimal form. For a WAN link, add to the client:
+One client sends to one server. The configuration in the [README](../README.md#by-hand) is the minimal form. For a WAN link, add to the client:
 
 ```json
 {

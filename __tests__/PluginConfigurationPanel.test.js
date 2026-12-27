@@ -1219,6 +1219,13 @@ describe("after a save, on the page of Signal K", () => {
     }
   );
 
+  test("a save goes with the revision of the settings that were read", async () => {
+    const configuration = { ...ONE_SERVER.configuration, revision: "1" };
+    apiFetch.mockResolvedValueOnce(makeOk({ success: true, configuration }));
+    await startSave();
+    expect(JSON.parse(apiFetch.mock.calls[1][1].body).revision).toBe("1");
+  });
+
   test("a save that fails keeps the entries", async () => {
     const answer = await startSave();
     await answer(makeErr(500, "Disk full"));

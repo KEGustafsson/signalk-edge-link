@@ -1,0 +1,33 @@
+import { decodePairingCode, encodePairingCode } from "../../../src/webapp/setup/pairingCode";
+
+const CONNECTION = {
+  serverType: "client" as const,
+  name: "Äiti – Åland 🚤",
+  udpAddress: "shore.example.com",
+  udpPort: 4446,
+  secretKey: "a".repeat(43) + "=",
+  stretchAsciiKey: undefined
+};
+const CODE = encodePairingCode(CONNECTION);
+
+test("a code brings the settings to the other end, also through a mail or chat program", () => {
+  expect(CODE).toMatch(/^EL1[A-Za-z0-9+/]+=*$/);
+  expect(decodePairingCode(CODE)).toEqual(CONNECTION);
+  const quoted = `Hello!\n> ${CODE.slice(0, 70)}\n> \u200b${CODE.slice(70)}\n`;
+  expect(decodePairingCode(quoted)).toEqual(CONNECTION);
+});
+
+test("a code brings nothing but the settings that both ends must agree on", () => {
+  const other = { ...CONNECTION, connectionId: "x", bonding: { enabled: true } };
+  expect(decodePairingCode(encodePairingCode(other))).toEqual(CONNECTION);
+});
+
+test.each([
+  ["nothing", ""],
+  ["another text", "hello"],
+  ["a part of a code", CODE.slice(0, 90)],
+  ["no settings", `EL1${btoa("null")}`],
+  ["settings of no end", `EL1${btoa('{"udpPort":4446}')}`]
+])("%s is no code", (_name, text) => {
+  expect(decodePairingCode(text)).toBeNull();
+});

@@ -1,6 +1,6 @@
 # Documentation Index
 
-Documentation for Signal K Edge Link (current: 5.0.0).
+Documentation for Signal K Edge Link (current: 5.1.0).
 
 Installation and the first connection are in the project [README](../README.md#install). [GUIDE.md](GUIDE.md) is the setup and operations guide. It links to the reference docs below, which own the settings, API, metrics and wire format.
 

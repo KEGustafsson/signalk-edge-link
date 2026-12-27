@@ -853,6 +853,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
   const [reloadKey, setReloadKey] = useState(0);
   const savingRef = useRef(false);
+  /** Of the settings that were loaded: the server refuses a save that would undo a later one. */
+  const revisionRef = useRef<unknown>(undefined);
   // Token value as loaded (redacted or ""), to tell a newly typed token apart.
   const loadedTokenRef = useRef("");
 
@@ -886,6 +888,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         }
 
         const cfg = body.configuration || {};
+        revisionRef.current = cfg.revision;
         let list: ConnectionData[];
         if (Array.isArray(cfg.connections) && cfg.connections.length > 0) {
           list = cfg.connections.map((c: Omit<ConnectionData, "_id">) =>
@@ -1022,6 +1025,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          revision: revisionRef.current,
           connections: payload,
           managementApiToken: managementApiToken,
           requireManagementApiToken: requireManagementApiToken
@@ -1099,7 +1103,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       <style>{css}</style>
 
       <p className="skel-intro">
-        Add one connection per link — pick <strong>Server mode</strong> to receive data or{" "}
+        New here? Start with the <a href="/signalk-edge-link/#/setup">guided setup</a>. By hand: add
+        one connection per link — pick <strong>Server mode</strong> to receive data or{" "}
         <strong>Client mode</strong> to send it. Fill in the essentials (address, port, encryption
         key, protocol); both ends must use the same key and protocol. Extra tuning lives under{" "}
         <em>Advanced settings</em> on each connection and is safe to leave at the defaults.
