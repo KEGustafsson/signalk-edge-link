@@ -20,7 +20,7 @@ const WAIT_FOR_SAVE_MS = 5_000;
 
 // A save goes on when the user leaves its panel, and the next panel has to know of it.
 let lastSave: Promise<unknown> | null = null;
-let untold: Notice | null = null;
+let lastResult: Notice | null = null;
 
 export function trackSave(save: Promise<void>): void {
   lastSave = Promise.all([lastSave, save]);
@@ -35,7 +35,7 @@ export function lastSaveHasEnded(): Promise<boolean | null> {
 
 /** For the next load of the page: at once, or when the user opens the settings again. */
 export function tellLater(notice: Notice): void {
-  untold = notice;
+  lastResult = notice;
 }
 
 /**
@@ -43,7 +43,7 @@ export function tellLater(notice: Notice): void {
  * reload, also in a browser that blocks its storage.
  */
 export function reloadPage(): void {
-  if (untold) replaceState({ ...window.history.state, [KEY]: untold });
+  if (lastResult) replaceState({ ...window.history.state, [KEY]: lastResult });
   window.location.reload();
 }
 

@@ -633,6 +633,11 @@ describe("PluginConfigurationPanel", () => {
     await waitFor(() => expect(screen.getByText("Database write failed")).toBeInTheDocument());
     // The entries stay.
     expect(reloadPage).not.toHaveBeenCalled();
+    expect(tellLater).toHaveBeenLastCalledWith({
+      type: "error",
+      message: "The last save ended with an error: Database write failed",
+      tokenNote: null
+    });
   });
 
   test("shows 401 error message when save is unauthorised", async () => {
@@ -1107,6 +1112,8 @@ describe("PluginConfigurationPanel", () => {
       expect(screen.queryByText("Save token and retry")).not.toBeInTheDocument();
       expect(screen.getByText(reason)).toBeVisible();
       expect(screen.getByText(WARNING)).toBeVisible();
+      const tokenNote = expect.stringMatching(reason);
+      expect(tellLater).toHaveBeenLastCalledWith({ type: "success", message: "Saved.", tokenNote });
     }
 
     test("a page that gets the old token from elsewhere stays, because it could not load again", async () => {
@@ -1139,6 +1146,7 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Configuration"));
       expect(await screen.findByText(message)).toBeVisible();
       expect(screen.getByText(WARNING)).toBeVisible();
+      expect(tellLater.mock.lastCall[0].tokenNote).toMatch(/gets another one/);
       expect(reloadPage).not.toHaveBeenCalled();
     });
 

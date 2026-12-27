@@ -1115,11 +1115,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       const message = err instanceof Error ? err.message : String(err);
       setSaveStatus({ type: "error", message });
       const later = `The last save ended with an error: ${message}`;
-      tellLater({ type: "error", message: later, tokenNote: null });
+      tellLater({ type: "error", message: later, tokenNote });
     } finally {
       savingRef.current = false;
     }
-  }, [connections, duplicatePortSet, managementApiToken, requireManagementApiToken]);
+  }, [connections, duplicatePortSet, managementApiToken, requireManagementApiToken, tokenNote]);
 
   // ── Render ────────────────────────────────────────────────────────────────────
   if (loading) {

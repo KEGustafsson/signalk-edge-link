@@ -51,7 +51,7 @@ test("a browser that refuses to keep the notice loads the page all the same", ()
   expect(forgetNotice).not.toThrow();
 });
 
-test("what the user has not seen yet is told after the next load of the page", () => {
+test("the result of the last save is told after the next load of the page", () => {
   jest.spyOn(console, "error").mockImplementation(() => undefined);
   const failed: Notice = { type: "error", message: "Disk full", tokenNote: null };
   tellLater(failed);
