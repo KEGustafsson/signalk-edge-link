@@ -10,6 +10,7 @@ import "@testing-library/jest-dom";
 // The real RJSF ordering helper. @rjsf/core is mocked below; @rjsf/utils is not,
 // so the ui:order contract can still be checked against RJSF's own rule.
 import { orderProperties } from "@rjsf/utils";
+import { POLL_TIMEOUT_MS } from "../src/webapp/utils/withTimeout";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
@@ -181,6 +182,7 @@ describe("PluginConfigurationPanel", () => {
     jest.clearAllMocks();
     mockRjsfForms.length = 0;
     serverToken = null;
+    mockAuthOnLoad = undefined;
     apiFetch
       .mockReset()
       .mockImplementation(async (_url, _init, token) =>
@@ -1279,7 +1281,8 @@ describe("PluginConfigurationPanel", () => {
 
     test.each([
       ["is busy", () => Promise.resolve(makeErr(503, "Unavailable"))],
-      ["does not answer", () => Promise.reject(new Error("Network failure"))],
+      ["cannot be reached", () => Promise.reject(new Error("Network failure"))],
+      ["never answers", () => new Promise(() => {})],
       [
         "cannot get this token",
         () => {
@@ -1292,11 +1295,14 @@ describe("PluginConfigurationPanel", () => {
         .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
         .mockImplementationOnce(answer)
         .mockImplementationOnce(answer);
+      jest.useFakeTimers();
       render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
+      await act(() => jest.advanceTimersByTimeAsync(0));
       const field = screen.getByLabelText("Management API Token");
       fireEvent.change(field, { target: { value: "new-token" } });
       fireEvent.click(screen.getByText("Save Changes"));
+      await act(() => jest.advanceTimersByTimeAsync(2 * POLL_TIMEOUT_MS));
+      jest.useRealTimers();
       await staysWith(/was stored in this browser/);
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
     });
@@ -1322,7 +1328,6 @@ describe("PluginConfigurationPanel", () => {
         apiFetch.mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
         fireEvent.click(screen.getByText("Save Configuration"));
         await staysWith(null);
-        mockAuthOnLoad = undefined;
       }
     );
 

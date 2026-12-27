@@ -4,6 +4,7 @@ import Form from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
 import { RJSFSchema, UiSchema, ValidatorType, getDefaultFormState } from "@rjsf/utils";
 import { apiFetch, getTokenAfterLoad, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "../utils/apiFetch";
+import { withTimeout } from "../utils/withTimeout";
 import { readErrorMessage } from "../hooks/useApi";
 import {
   buildWebappConnectionSchema,
@@ -114,8 +115,10 @@ const REDACTED_SECRET = "[redacted]";
 
 /** What the server answers when this page asks for its settings with this token. Null: nothing. */
 async function requestSettings(token: string): Promise<Response | null> {
+  const controller = new AbortController();
+  const init = { signal: controller.signal };
   try {
-    return await apiFetch(`${API_BASE}/plugin-config`, {}, token);
+    return await withTimeout(apiFetch(`${API_BASE}/plugin-config`, init, token), controller);
   } catch {
     return null;
   }
