@@ -25,7 +25,7 @@ export function trackSave(save: Promise<void>): void {
   lastSave = Promise.all([lastSave, save]);
 }
 
-/** Waits for a save that is under way, but not for ever. Null when there was none. */
+/** Waits for a save that is under way, but not for ever. Null when none was tried. */
 export function lastSaveHasEnded(): Promise<boolean | null> {
   if (!lastSave) return Promise.resolve(null);
   const limit = new Promise<boolean>((resolve) => setTimeout(resolve, WAIT_FOR_SAVE_MS, false));

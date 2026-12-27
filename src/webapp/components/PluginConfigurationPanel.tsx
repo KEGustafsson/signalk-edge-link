@@ -1139,8 +1139,19 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
   // ── Render ────────────────────────────────────────────────────────────────────
   const saveAlert = saveStatus && (
-    <div ref={scrollToIt} className={`skel-alert skel-alert-${saveStatus.type}`}>
+    <div
+      // Every step is a new element, and the page scrolls to it.
+      key={saveStatus.type}
+      ref={scrollToIt}
+      className={`skel-alert skel-alert-${saveStatus.type}`}
+    >
       {saveStatus.message}
+    </div>
+  );
+  const switchWarning = mustReopen && (
+    <div className="skel-alert skel-alert-error">
+      Go to another page of Signal K and come back before you use a switch at the top of this page.
+      The switches may still have the settings from before the save.
     </div>
   );
 
@@ -1161,6 +1172,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       <div style={{ padding: "20px" }}>
         <style>{css}</style>
         {saveAlert}
+        {switchWarning}
         <div className="skel-alert skel-alert-error">
           <strong>Error loading configuration:</strong> {loadError}
         </div>
@@ -1216,12 +1228,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         />
       )}
 
-      {mustReopen && (
-        <div className="skel-alert skel-alert-error">
-          Go to another page of Signal K and come back before you use a switch at the top of this
-          page. The switches may still have the settings from before the save.
-        </div>
-      )}
+      {switchWarning}
 
       {/* Plugin-level security settings */}
       <div className="skel-plugin-settings">

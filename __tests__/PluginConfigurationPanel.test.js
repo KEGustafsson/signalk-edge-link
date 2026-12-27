@@ -753,10 +753,14 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("Saved.")).toBeVisible();
   });
 
-  test("warns of the switches when Signal K stays on its page", async () => {
+  test.each([
+    ["and the settings are there", makeOk(ONE_SERVER), "shore-server"],
+    ["and the settings cannot be read", makeErr(503, "Starting"), /Starting/]
+  ])("warns of the switches when Signal K stays on its page %s", async (_name, answer, text) => {
     apiFetch
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+      .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }))
+      .mockResolvedValueOnce(answer);
     // A later version of Signal K can have other addresses.
     render(React.createElement(PluginConfigurationPanel));
     await screen.findByText("shore-server");
@@ -767,7 +771,7 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("Loading configuration...")).toBeVisible();
     await act(() => jest.advanceTimersByTimeAsync(3_000));
     jest.useRealTimers();
-    expect(screen.getByText("shore-server")).toBeVisible();
+    expect(screen.getByText(text)).toBeVisible();
     expect(screen.getByText("Saved.")).toBeVisible();
     expect(
       screen.getByText(/^Go to another page of Signal K and come back before you use a switch/)
@@ -800,22 +804,24 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.queryByText(/^The last save has not ended yet/)).not.toBeInTheDocument();
   });
 
-  test("scrolls to what it says about a save, once", async () => {
+  test("scrolls to what it says about a save, every time", async () => {
     const scrolled = [];
     Element.prototype.scrollIntoView = function (options) {
-      scrolled.push([this.textContent.slice(0, 6), options]);
+      scrolled.push([this.textContent.slice(0, 6), options.block]);
     };
-    apiFetch
-      .mockResolvedValueOnce(makeOk(ONE_SERVER))
-      .mockResolvedValueOnce(makeErr(500, "Disk full"));
     render(React.createElement(SignalK));
     await screen.findByText("shore-server");
-    expect(scrolled).toEqual([]);
-    fireEvent.click(screen.getByText("Save Configuration"));
-    await screen.findByText("Disk full");
+    for (let turn = 1; turn <= 2; turn++) {
+      expect(scrolled).toEqual([]);
+      apiFetch.mockResolvedValueOnce(makeErr(500, "Disk full"));
+      fireEvent.click(screen.getByText("Save Configuration"));
+      await screen.findByText("Disk full");
+      expect(scrolled.splice(0)).toEqual([
+        ["Saving", "nearest"],
+        ["Disk f", "nearest"]
+      ]);
+    }
     delete Element.prototype.scrollIntoView;
-    // The result takes the place of that text.
-    expect(scrolled).toEqual([["Saving", { block: "nearest" }]]);
   });
 
   test("shows error message when save fails", async () => {
