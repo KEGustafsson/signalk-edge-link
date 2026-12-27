@@ -955,11 +955,7 @@ describe("SignalK Data Connector Plugin", () => {
 
       expect(mockApp.savePluginOptions).toHaveBeenCalled();
       expect(mockRes.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          message: expect.stringContaining("turn on “Enabled”"),
-          restarting: false
-        })
+        expect.objectContaining({ success: true, restarting: false })
       );
     });
 
@@ -1714,9 +1710,17 @@ describe("SignalK Data Connector Plugin", () => {
   });
 
   describe("Error Handling", () => {
-    test("should wait for a connection when there are no options", async () => {
+    test("should handle missing required options gracefully", async () => {
+      const options = {};
+
+      await plugin.start(options);
+
+      expect(mockApp.error).toHaveBeenCalled();
+    });
+
+    test("should handle undefined options gracefully", async () => {
       await expect(plugin.start()).resolves.toBeUndefined();
-      expect(mockApp.setPluginStatus).toHaveBeenLastCalledWith("No connection is set up yet");
+      expect(mockApp.error).toHaveBeenCalled();
     });
 
     test("should not throw on stop if never started", () => {
@@ -1922,10 +1926,10 @@ describe("SignalK Data Connector Plugin", () => {
       ).toHaveLength(0);
     });
 
-    test("should wait for a connection with an empty connections array", async () => {
+    test("should reject an empty connections array", async () => {
       await plugin.start({ connections: [] });
 
-      expect(mockApp.setPluginStatus).toHaveBeenLastCalledWith("No connection is set up yet");
+      expect(mockApp.error).toHaveBeenCalled();
     });
 
     test("clients on same port as server do not trigger duplicate port error", async () => {

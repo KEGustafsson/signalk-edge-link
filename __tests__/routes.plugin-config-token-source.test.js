@@ -2,8 +2,9 @@
 
 /**
  * POST /plugin-config reports whether SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN is
- * set. The web panel stores a newly saved managementApiToken in the browser
- * only when the server will enforce it; the environment variable wins.
+ * set, and whether the plugin is switched off. The web panel stores a newly
+ * saved managementApiToken in the browser only when the server will enforce it:
+ * the environment variable wins, and so do the options of a running plugin.
  */
 
 const createRoutes = require("../lib/routes");
@@ -96,4 +97,26 @@ describe("POST /plugin-config managementTokenFromEnvironment", () => {
     expect(res.body.restarting).toBe(false);
     expect(res.body.managementTokenFromEnvironment).toBe(true);
   });
+
+  test.each([
+    ["switched off", null, true, /turn on “Enabled”/, 401],
+    ["running", { connections: [connection] }, false, /Restart plugin/, 200]
+  ])(
+    "without a restart, a plugin that is %s says so, and which token counts",
+    async (_state, _currentOptions, switchedOff, message, statusWithoutToken) => {
+      const { router, app } = setup({ _currentOptions });
+      let configuration = { connections: [connection] };
+      app.readPluginOptions = () => ({ configuration });
+      app.savePluginOptions = (saved, done) => {
+        configuration = saved;
+        done(null);
+      };
+      const { body } = await save(router);
+      expect(body).toMatchObject({ success: true, restarting: false, switchedOff });
+      expect(body.message).toMatch(message);
+      // The new token counts at once only while the plugin is switched off.
+      const res = await invoke(router.routes.get("GET /plugin-config"), makeReq());
+      expect(res.statusCode).toBe(statusWithoutToken);
+    }
+  );
 });

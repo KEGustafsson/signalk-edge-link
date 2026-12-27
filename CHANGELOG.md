@@ -49,9 +49,6 @@ time: boats, shore server and relays.
   data use per day, in Advanced mode also delay and loss; what a client sends
   and the counters have their own pages. It works on a phone, and each page has its
   own address.
-- The plugin is on after the install, and waits for a connection. Before, it was off, and the
-  first save on the settings page left it off, without a switch to turn it on until the page
-  was loaded again. The update also turns it on where nothing was ever saved.
 - The Webapps list and the App Store show the name "Signal K Edge Link" instead of
   "Edge Link Configuration". The App Store shows the new dashboard, and the first
   picture of the README, which was missing there.
@@ -99,11 +96,11 @@ time: boats, shore server and relays.
   `pathThrottle`, raised and cleared no link alarms, and did not answer when a server
   asked for all values or metadata. Other boats still refuse the data of a boat whose
   clock was set back until it has caught up.
+- After the first save on the settings page, the switch to turn the plugin on was missing
+  until the page was loaded again. The page loads again after a save now, and says that the
+  switch has to be turned on.
 - A change on the settings page was lost when the switch **Enabled** was used right after
-  the save, if the plugin was off or Signal K older than 2.28. The page loads again after a
-  save now.
-- The settings page refused to save a connection without a name, as older versions stored it:
-  "no stored secretKey exists for this connection identity". It finds the stored key now.
+  the save, if the plugin was off or Signal K older than 2.28.
 - A management API token that was set on the settings page while the plugin was switched off
   counted at once, but the browser kept the old one and was asked for the new one with its
   next request. It stores the new one now.

@@ -978,8 +978,32 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
-    // The server checks a stored token at once, also while the plugin is switched off.
+    test("a token saved without a restart keeps the browser's working token", async () => {
+      // Save-only: the running plugin keeps enforcing its current token until
+      // it restarts, so the browser must keep sending that one.
+      window.localStorage.setItem(TOKEN_KEY, "running-token");
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(
+          makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: false })
+        );
+      render(React.createElement(PluginConfigurationPanel));
+      await waitFor(() => screen.getByText("shore-server"));
+
+      fireEvent.change(screen.getByLabelText("Management API Token"), {
+        target: { value: "next-token" }
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save Changes"));
+      });
+
+      await loadsAgain();
+      expect(screen.getByText(/takes effect when the plugin restarts/)).toBeVisible();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("running-token");
+    });
+
     test("a token saved while the plugin is switched off is stored in the browser", async () => {
+      // The server checks it at once.
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       let answer;
       apiFetch
@@ -993,7 +1017,7 @@ describe("PluginConfigurationPanel", () => {
       // What is entered now would be lost, because the page loads again.
       expect(field).toBeDisabled();
 
-      answer(makeOk({ success: true, message: "Saved.", restarting: false }));
+      answer(makeOk({ success: true, message: "Saved.", restarting: false, switchedOff: true }));
       await loadsAgain();
       expect(screen.getByText("Saved.")).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
@@ -1076,16 +1100,12 @@ describe("PluginConfigurationPanel", () => {
     expect(currentRjsfFormData().serverType).toBe(badge.toLowerCase());
   });
 
-  test.each([
-    ["flat", "flat"],
-    // The name that the plugin runs it with.
-    [undefined, "default"]
-  ])("loads a legacy flat client with the name %s as %s", async (stored, shown) => {
+  test("loads a legacy flat config with serverType false as a client", async () => {
     apiFetch.mockResolvedValueOnce(
       makeOk({
         success: true,
         configuration: {
-          name: stored,
+          name: "flat",
           serverType: false,
           udpPort: 4446,
           udpAddress: "10.0.0.1",
@@ -1094,7 +1114,7 @@ describe("PluginConfigurationPanel", () => {
       })
     );
     render(React.createElement(PluginConfigurationPanel));
-    await waitFor(() => screen.getByText(shown));
+    await waitFor(() => screen.getByText("flat"));
     expect(currentRjsfFormData().udpAddress).toBe("10.0.0.1");
   });
 

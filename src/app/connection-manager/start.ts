@@ -75,27 +75,22 @@ function generateInstanceId(name: unknown, usedIds: Set<string>): string {
 
 /**
  * Parse the options payload into a connection list, applying both the new
- * array format and the flat legacy single-connection form. Returns `null`, and
- * sets the status, when there is none, as after the install.
+ * array format and the flat legacy single-connection form. Returns `null` (and
+ * sets an error status) when no connections are configured.
  */
 function parseConnectionList(
   ctx: ManagerContext,
   options: Record<string, unknown>
 ): ConnectionConfig[] | null {
-  const { connections = [], serverType } = options;
-  if (Array.isArray(connections) && connections.length > 0) {
-    return connections as ConnectionConfig[];
+  if (Array.isArray(options.connections) && options.connections.length > 0) {
+    return options.connections as ConnectionConfig[];
   }
   // Presence, not truthiness: legacy `serverType: false` means client.
-  if (serverType !== undefined) {
+  if (options.serverType !== undefined) {
     return [{ ...options, name: String(options.name || "default") } as ConnectionConfig];
   }
-  if (Array.isArray(connections)) {
-    ctx.updateAggregatedStatus();
-  } else {
-    ctx.app.error("Configuration error: `connections` is not a list.");
-    ctx.setError("Configuration error: `connections` is not a list");
-  }
+  ctx.app.error("No connections configured. Add at least one connection.");
+  ctx.setError("No connections configured");
   return null;
 }
 

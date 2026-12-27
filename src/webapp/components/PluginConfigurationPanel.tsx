@@ -107,15 +107,22 @@ const REDACTED_SECRET = "[redacted]";
 
 /**
  * After a save that changed managementApiToken, store it in this browser so
- * later requests authenticate: the server checks it from now on, also while the
- * plugin is switched off. Not when the server reports
+ * later requests authenticate. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out. Returns
  * what to tell the user.
  */
-function adoptSavedToken(token: string, envOverrides: boolean): string {
+function adoptSavedToken(
+  token: string,
+  { envOverrides, inUse }: { envOverrides: boolean; inUse: boolean }
+): string {
   if (envOverrides) {
     return "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.";
+  }
+  if (!inUse) {
+    // The running plugin keeps enforcing its current token, so storing the new
+    // one now would lock this browser out.
+    return "The token was saved but takes effect when the plugin restarts. This browser keeps its current token until then and asks for the new one once the server requires it.";
   }
   return storeToken(token)
     ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`
@@ -886,10 +893,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           cfg.serverType !== null &&
           cfg.serverType !== ""
         ) {
-          // `serverType: false` is a legacy client, not "no connection". Without a name, it runs
-          // as "default".
-          const connection = { ...cfg, name: cfg.name || "default" };
-          list = [withSchemaDefaults(withId(normalizeLoadedConnection(connection)))];
+          // `serverType: false` is a legacy client, not "no connection".
+          list = [withSchemaDefaults(withId(normalizeLoadedConnection(cfg)))];
         } else {
           list = [defaultClientConnection()];
         }
@@ -1037,7 +1042,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       reloadWith({
         message: body.message || "Configuration saved. Plugin restarting...",
         tokenNote: isNewToken
-          ? adoptSavedToken(newToken, body.managementTokenFromEnvironment === true)
+          ? adoptSavedToken(newToken, {
+              envOverrides: body.managementTokenFromEnvironment === true,
+              // A plugin that is switched off checks the stored token at once.
+              inUse: body.restarting !== false || body.switchedOff === true
+            })
           : null
       });
     } catch (err: unknown) {

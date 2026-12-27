@@ -76,17 +76,16 @@ function register(router: Router, ctx: RouteContext): void {
     return options.configuration || {};
   }
 
-  function getConnections(config: Record<string, unknown>): Record<string, unknown>[] {
+  function getPersistedConnections(config: Record<string, unknown>): Record<string, unknown>[] {
     if (Array.isArray(config.connections)) {
       return config.connections.map((connection: unknown) => ({
         ...(connection as Record<string, unknown>)
       }));
     }
 
-    // `serverType: false` is the legacy boolean for client mode. Without a name, the
-    // connection of this older layout runs as "default".
+    // `serverType: false` is the legacy boolean for client mode.
     if (config && typeof config === "object" && config.serverType !== undefined) {
-      return [{ ...config, name: config.name || "default" }];
+      return [{ ...config }];
     }
 
     return [];
@@ -113,12 +112,16 @@ function register(router: Router, ctx: RouteContext): void {
   function getLegacyConnectionIdentityKey(connection: Record<string, unknown>): string | null {
     // Normalized so the legacy boolean `serverType: false` matches "client".
     const serverType = normalizeServerType(connection.serverType);
-    if (!serverType || connection.udpPort === undefined || connection.udpPort === null) {
+    if (
+      !connection.name ||
+      !serverType ||
+      connection.udpPort === undefined ||
+      connection.udpPort === null
+    ) {
       return null;
     }
 
-    // In a list, a connection without a name runs as "connection".
-    return `legacy:${connection.name || "connection"}::${serverType}::${connection.udpPort}`;
+    return `legacy:${connection.name}::${serverType}::${connection.udpPort}`;
   }
 
   function getConnectionIdentityKey(connection: Record<string, unknown>): string | null {
@@ -138,7 +141,7 @@ function register(router: Router, ctx: RouteContext): void {
     connectionList: Record<string, unknown>[],
     persistedConfig: Record<string, unknown>
   ) {
-    const persistedConnections = getConnections(persistedConfig);
+    const persistedConnections = getPersistedConnections(persistedConfig);
     const persistedByIdentity = new Map<string, Record<string, unknown>>();
     const duplicateIdentityKeys = new Set<string>();
 
@@ -189,7 +192,7 @@ function register(router: Router, ctx: RouteContext): void {
 
       if (!identityKey && !indexFallbackIsSafe) {
         throw new Error(
-          `connections[${index}].secretKey is redacted, but connection identity is incomplete (requires connectionId or serverType/udpPort)`
+          `connections[${index}].secretKey is redacted, but connection identity is incomplete (requires connectionId or name/serverType/udpPort)`
         );
       }
 
@@ -206,7 +209,7 @@ function register(router: Router, ctx: RouteContext): void {
         !matchedPersisted.secretKey
       ) {
         throw new Error(
-          `connections[${index}] (${connection.name || "unnamed"} ${connection.serverType || "unknown"} ${connection.udpPort || "unknown"}) has redacted secretKey, but no stored secretKey exists for this connection identity. If you gave it a new name, save it with the old one first.`
+          `connections[${index}] (${connection.name || "unnamed"} ${connection.serverType || "unknown"} ${connection.udpPort || "unknown"}) has redacted secretKey, but no stored secretKey exists for this connection identity`
         );
       }
 
@@ -284,7 +287,7 @@ function register(router: Router, ctx: RouteContext): void {
             ...(connection as object)
           }));
         } else if (req.body.serverType !== undefined) {
-          connectionList = getConnections(req.body);
+          connectionList = [{ ...req.body }];
         } else {
           return res.status(400).json({
             success: false,
@@ -430,16 +433,18 @@ function register(router: Router, ctx: RouteContext): void {
           });
         }
 
-        // Signal K gives the restart handler with the start, so here the plugin is switched off.
         if (typeof app.savePluginOptions === "function") {
           await new Promise<void>((resolve, reject) => {
             app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
           });
+          const switchedOff = !pluginRef._currentOptions;
           return res.json({
             success: true,
-            message:
-              "Configuration saved. To use it, turn on “Enabled” on the settings page of the plugin.",
+            message: switchedOff
+              ? "Configuration saved. To use it, turn on “Enabled” on the settings page of the plugin."
+              : "Configuration saved. Restart plugin to apply changes.",
             restarting: false,
+            switchedOff,
             managementTokenFromEnvironment: managementTokenFromEnvironment()
           });
         }

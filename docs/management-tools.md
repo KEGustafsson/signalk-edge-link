@@ -35,7 +35,7 @@ Once a token is configured, every route requires it, including the read-only one
 | 401  | Invalid or missing token                                                                                                                 |
 | 403  | Token required but not configured (`requireManagementApiToken: true`)                                                                    |
 | 429  | Rate limit exceeded (120 req/min/IP), or 10 wrong tokens from one source within 60 s ([budget](#failed-token-budget-and-denial-logging)) |
-| 503  | Plugin not started, or no connection set up                                                                                              |
+| 503  | Plugin not started                                                                                                                       |
 
 Full list: [api-reference.md](api-reference.md#conventions).
 

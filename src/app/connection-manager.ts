@@ -95,7 +95,7 @@ export function createConnectionManager({
     if (ctx.tearingDown) return;
     const all = [...instances.values()];
     if (all.length === 0) {
-      setStatus("No connection is set up yet");
+      setStatus("No connections configured");
       return;
     }
     const healthy = all.filter((inst) => inst.getStatus().healthy).length;

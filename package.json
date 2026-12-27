@@ -26,6 +26,7 @@
       "./docs/assets/edge-plugin-config.jpg"
     ]
   },
+  "signalk-plugin-enabled-by-default": false,
   "scripts": {
     "clean:lib": "node -e \"const fs=require('fs');if(fs.existsSync('lib'))fs.rmSync('lib',{recursive:true,force:true});\"",
     "clean:public": "node -e \"const fs=require('fs');if(fs.existsSync('public'))fs.rmSync('public',{recursive:true,force:true});\"",

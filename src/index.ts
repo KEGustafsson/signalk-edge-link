@@ -1,7 +1,5 @@
 "use strict";
 
-import { existsSync, renameSync, writeFileSync } from "fs";
-import { join } from "path";
 import createRoutes = require("./routes");
 import { createConnectionManager } from "./app/connection-manager";
 import { buildPluginSchema } from "./app/config/schema";
@@ -10,33 +8,12 @@ import type { Router } from "./routes/types";
 
 const pkg = require("../package.json");
 
-/**
- * A new install is on, and waits for a connection. Signal K has a setting for that,
- * signalk-plugin-enabled-by-default, but it also empties stored options that do not say whether
- * the plugin is on, or that have a syntax error.
- */
-function switchOnNewInstall(app: SignalKApp, configPath: string): void {
-  const file = join(configPath, "plugin-config-data", `${pkg.name}.json`);
-  if (existsSync(file)) return;
-  try {
-    // With its name at the end only, the file is never there in part.
-    writeFileSync(`${file}.new`, JSON.stringify({ enabled: true, configuration: {} }));
-    renameSync(`${file}.new`, file);
-  } catch (err: unknown) {
-    app.error(`The new install stays switched off: ${(err as Error).message}`);
-  }
-}
-
 /** Signal K Edge Link plugin factory. Returns the plugin object registered with the Signal K server. */
 module.exports = function createPlugin(app: SignalKApp) {
   const plugin: Record<string, unknown> = {};
   plugin.id = pkg.name;
   plugin.name = "Signal K Edge Link";
   plugin.description = pkg.description;
-
-  if (app.config?.configPath) {
-    switchOnNewInstall(app, app.config.configPath);
-  }
 
   // ── Status helpers ────────────────────────────────────────────────────────
   const setStatus = app.setPluginStatus || app.setProviderStatus || (() => {});
