@@ -3,7 +3,7 @@
  */
 import {
   forgetNotice,
-  pageIsStale,
+  lastSaveHasEnded,
   readNotice,
   reloadWith,
   trackSave
@@ -66,21 +66,21 @@ test.each([
   expect(readNotice()).toBeNull();
 });
 
-test("the page can be stale once a save has ended, or does not end", async () => {
+test("waits for the end of the last save, but not for ever", async () => {
   jest.useFakeTimers();
-  expect(await pageIsStale()).toBe(false);
+  expect(await lastSaveHasEnded()).toBeNull();
 
   let end = (): void => undefined;
   trackSave(new Promise((resolve) => (end = resolve)));
-  const afterSave = pageIsStale();
-  expect(await Promise.race([afterSave, "under way"])).toBe("under way");
-  end();
-  expect(await afterSave).toBe(true);
+  // Two clicks: the second save does nothing while the first is under way.
+  trackSave(Promise.resolve());
+  const hasEnded = lastSaveHasEnded();
+  await jest.advanceTimersByTimeAsync(14_999);
+  expect(await Promise.race([hasEnded, "waits"])).toBe("waits");
+  await jest.advanceTimersByTimeAsync(1);
+  expect(await hasEnded).toBe(false);
 
-  trackSave(new Promise(() => undefined));
-  const withoutEnd = pageIsStale();
-  jest.advanceTimersByTime(14_999);
-  expect(await Promise.race([withoutEnd, "waits"])).toBe("waits");
-  jest.advanceTimersByTime(1);
-  expect(await withoutEnd).toBe(true);
+  const again = lastSaveHasEnded();
+  end();
+  expect(await again).toBe(true);
 });

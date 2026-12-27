@@ -20,7 +20,7 @@ import {
 } from "../utils/authToken";
 import {
   forgetNotice,
-  pageIsStale,
+  lastSaveHasEnded,
   readNotice,
   reloadPage,
   reloadWith,
@@ -898,12 +898,12 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   useEffect(() => {
     let isOpen = true;
     async function load() {
-      // Signal K shows its switches above this panel. When the page is stale, they would write the
-      // settings from before a save back.
-      const isStale = await pageIsStale();
+      // After a save, the switches of Signal K above this panel would write the old settings back.
+      const hasEnded = await lastSaveHasEnded();
       if (!isOpen) return;
-      if (isStale) return reloadPage();
+      if (hasEnded) return reloadPage();
       try {
+        if (hasEnded === false) throw new Error("The last save has not ended yet.");
         const res = await apiFetch(`${API_BASE}/plugin-config`);
         if (res.status === 401) {
           setAuthRequired(true);
@@ -1105,7 +1105,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         setTokenNote(note);
         setHasStoredToken(readStoredToken() !== "");
       } else if (formRef.current) {
-        // The page is stale now. When the user has left this panel, the next one loads it again.
+        // When the user has left this panel, the next one loads the page again.
         reloadWith({ message, tokenNote: note });
       }
     } catch (err: unknown) {

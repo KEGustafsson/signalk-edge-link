@@ -25,7 +25,7 @@ jest.mock("../src/webapp/utils/apiFetch", () => ({
 // jsdom cannot load a page again.
 jest.mock("../src/webapp/utils/reload", () => ({
   trackSave: jest.fn(),
-  pageIsStale: jest.fn(async () => false),
+  lastSaveHasEnded: jest.fn(async () => null),
   reloadPage: jest.fn(),
   reloadWith: jest.fn(),
   readNotice: jest.fn(() => null),
@@ -72,7 +72,7 @@ jest.mock("@rjsf/validator-ajv8", () => ({
 import { apiFetch } from "../src/webapp/utils/apiFetch";
 import {
   forgetNotice,
-  pageIsStale,
+  lastSaveHasEnded,
   readNotice,
   reloadPage,
   reloadWith,
@@ -1155,19 +1155,28 @@ describe("PluginConfigurationPanel", () => {
       expect(reloadWith).not.toHaveBeenCalled();
     });
 
-    test("a panel that is opened on a stale page loads the page again, and nothing else", async () => {
+    test("a panel that is opened after a save loads the page again, and nothing else", async () => {
       let end;
-      const isStale = new Promise((resolve) => (end = resolve));
-      pageIsStale.mockReturnValueOnce(isStale).mockReturnValueOnce(isStale);
+      const hasEnded = new Promise((resolve) => (end = resolve));
+      lastSaveHasEnded.mockReturnValueOnce(hasEnded).mockReturnValueOnce(hasEnded);
       render(React.createElement(PluginConfigurationPanel));
       cleanup();
       render(React.createElement(PluginConfigurationPanel));
-      // A save of the panel before is under way.
       expect(screen.getByText("Loading configuration...")).toBeVisible();
       await act(async () => end(true));
       // Once, and not for the panel that is closed again.
       expect(reloadPage).toHaveBeenCalledTimes(1);
       expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    test("a panel does not interrupt a save that takes long, and can try again", async () => {
+      lastSaveHasEnded.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      render(React.createElement(PluginConfigurationPanel));
+      expect(await screen.findByText("The last save has not ended yet.")).toBeVisible();
+      expect(reloadPage).not.toHaveBeenCalled();
+      expect(apiFetch).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Try again"));
+      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
     });
 
     test("a page that gets the new token from elsewhere loads again", async () => {
