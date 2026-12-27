@@ -2,27 +2,27 @@
 
 Documentation for Signal K Edge Link (current: 5.0.0).
 
-Start with [GUIDE.md](GUIDE.md), the setup and operations guide. It links to the reference docs below, which own the settings, API, metrics and wire format.
+Installation and the first connection are in the project [README](../README.md#install). [GUIDE.md](GUIDE.md) is the setup and operations guide. It links to the reference docs below, which own the settings, API, metrics and wire format.
 
 ## Operator docs
 
-| Doc                                                      | Covers                                                                             |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| [GUIDE.md](GUIDE.md)                                     | Setup and operations: install, first link, topologies, keys, upgrades (start here) |
-| [configuration-reference.md](configuration-reference.md) | Every setting with defaults and valid ranges                                       |
-| [configuration-schema.json](configuration-schema.json)   | JSON Schema of the configuration payload                                           |
-| [web-ui.md](web-ui.md)                                   | Configuration panel and runtime dashboard (server, client, relay nodes)            |
-| [api-reference.md](api-reference.md)                     | REST endpoints, request and response shapes, rate limit                            |
-| [management-tools.md](management-tools.md)               | Management API token, web UI token injection, CLI                                  |
-| [metrics.md](metrics.md)                                 | JSON metrics, Signal K paths, Prometheus output, alerts                            |
-| [protocol-v3.md](protocol-v3.md)                         | How Basic (v1) and Advanced (v3) modes work                                        |
-| [bonding.md](bonding.md)                                 | Dual-link failover                                                                 |
-| [congestion-control.md](congestion-control.md)           | Send-rate control and tuning                                                       |
-| [performance-tuning.md](performance-tuning.md)           | Settings profiles by hardware and link type                                        |
-| [security.md](security.md)                               | Encryption, keys, deployment hardening                                             |
-| [troubleshooting.md](troubleshooting.md)                 | Symptoms and fixes, including relay chains                                         |
-| [migration/v2-to-v3.md](migration/v2-to-v3.md)           | Upgrading from protocol v2; automatic coercion of `protocolVersion: 2`             |
-| [`../samples/`](../samples/)                             | Sample configs: minimal, development, bonding, v3 control, fleet sharing           |
+| Doc                                                      | Covers                                                                   |
+| -------------------------------------------------------- | ------------------------------------------------------------------------ |
+| [GUIDE.md](GUIDE.md)                                     | Setup and operations: topologies, keys, configuration changes, upgrades  |
+| [configuration-reference.md](configuration-reference.md) | Every setting with defaults and valid ranges                             |
+| [configuration-schema.json](configuration-schema.json)   | JSON Schema of the configuration payload                                 |
+| [web-ui.md](web-ui.md)                                   | Configuration panel and runtime dashboard (server, client, relay nodes)  |
+| [api-reference.md](api-reference.md)                     | REST endpoints, request and response shapes, rate limit                  |
+| [management-tools.md](management-tools.md)               | Management API token, web UI token injection, CLI                        |
+| [metrics.md](metrics.md)                                 | JSON metrics, Signal K paths, Prometheus output, alerts                  |
+| [protocol-v3.md](protocol-v3.md)                         | How Basic (v1) and Advanced (v3) modes work                              |
+| [bonding.md](bonding.md)                                 | Dual-link failover                                                       |
+| [congestion-control.md](congestion-control.md)           | Send-rate control and tuning                                             |
+| [performance-tuning.md](performance-tuning.md)           | Settings profiles by hardware and link type                              |
+| [security.md](security.md)                               | Encryption, keys, deployment hardening                                   |
+| [troubleshooting.md](troubleshooting.md)                 | Symptoms and fixes, including relay chains                               |
+| [migration/v2-to-v3.md](migration/v2-to-v3.md)           | Upgrading from protocol v2; automatic coercion of `protocolVersion: 2`   |
+| [`../samples/`](../samples/)                             | Sample configs: minimal, development, bonding, v3 control, fleet sharing |
 
 No Grafana dashboard ships with the plugin; build one from the `/prometheus` metrics described in [metrics.md](metrics.md).
 

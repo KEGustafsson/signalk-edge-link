@@ -73,7 +73,7 @@ A fresh install shows one empty client card. Configure that card in the steps be
 
 1. **Receiving server:** switch the initial card's type to server (or click **Add Server**, then remove the initial card). Set a name, the UDP port, the encryption key and protocol **Advanced**. Save.
 2. **Sending server:** use the initial client card. Set a name, the receiving server's address, the same UDP port, the same key and protocol **Advanced**. Save.
-3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. The sending server should say **Sending data**, the receiving server **Receiving data**. Otherwise the page says why and what to do.
+3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. The sending server should say **Sending data**, the receiving server **Receiving data**. While the instruments are off, both say that there is no new data; that is normal. Otherwise the page says why and what to do.
 
 Each Signal K server stores its own list of connections and starts every connection in it. The two lists for the steps above:
 
@@ -140,7 +140,7 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 | Document                                                             | Covers                                              |
 | -------------------------------------------------------------------- | --------------------------------------------------- |
-| [`docs/GUIDE.md`](docs/GUIDE.md)                                     | Full setup and operations guide                     |
+| [`docs/GUIDE.md`](docs/GUIDE.md)                                     | Setup of each topology, operation, upgrades         |
 | [`docs/configuration-reference.md`](docs/configuration-reference.md) | Every setting, default and range                    |
 | [`docs/web-ui.md`](docs/web-ui.md)                                   | Configuration panel and dashboard, including relays |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md)                 | Symptoms, causes and fixes                          |

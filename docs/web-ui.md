@@ -2,10 +2,10 @@
 
 Signal K Edge Link has two browser pages:
 
-| Page                    | Where                                                                                         | Purpose                                                                                          |
-| ----------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link**                      | Create and edit connections. Saving restarts the plugin when the server supports it.             |
-| **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/` | Whether each connection works, what to do if it does not, what a client sends, and the counters. |
+| Page                    | Where                                                                                                                                            | Purpose                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts the plugin when the server supports it.             |
+| **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/`                                                    | Whether each connection works, what to do if it does not, what a client sends, and the counters. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).
 
@@ -156,7 +156,7 @@ The status covers this. To check by hand, on **Details**:
 
 ## Related docs
 
-- [GUIDE.md — Quick Start](GUIDE.md#5-quick-start--minimal-setup): server and client setup
+- [README — Quick start](../README.md#quick-start): server and client setup
 - [configuration-reference.md](configuration-reference.md): every field
 - [metrics.md](metrics.md): the metrics behind the figures
 - [management-tools.md](management-tools.md): token setup for the dashboard's API calls

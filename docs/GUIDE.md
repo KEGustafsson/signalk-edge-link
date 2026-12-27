@@ -1,6 +1,6 @@
 # Signal K Edge Link — Setup and Operations Guide
 
-How to install the plugin, set up each topology, and run it day to day. This guide matches release 5.0.0 (current: 5.0.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
+How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.0.0 (current: 5.0.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
 
 ![Data Connector Concept](assets/dataconnectorconcept.jpg)
 
@@ -58,76 +58,19 @@ Diagrams and module responsibilities: [architecture-overview.md](architecture-ov
 
 ## 3. Requirements
 
-- Two Signal K servers with Node.js 24 or later (`node --version`).
-- The client can reach the server's UDP port (default `4446`).
-- The same encryption key on both ends of each connection: 32 ASCII characters, 64 hex characters or 44 base64 characters.
+See the [README](../README.md#requirements).
 
 ## 4. Installation
 
-From the Signal K Admin UI: **Apps & Plugins → Store** (before Signal K 2.28: **Appstore**), search for **Edge Link**, install **Signal K Edge Link**, restart Signal K.
-
-From source:
-
-```bash
-cd ~/.signalk/node_modules
-git clone https://github.com/KEGustafsson/signalk-edge-link.git
-cd signalk-edge-link
-npm install
-npm run build        # compiles TypeScript and builds the web UI into public/
-sudo systemctl restart signalk   # or however your Signal K server is run
-```
+See the [README](../README.md#install).
 
 ## 5. Quick Start — Minimal Setup
 
-Generate one key and use it on both servers:
+The steps and the configuration of both servers are in the [README](../README.md#quick-start).
 
-```bash
-openssl rand -hex 32
-```
+Saving restarts an enabled plugin; no separate restart is needed. The default `protocolVersion` is `1` (Basic), so a configuration written by hand needs `3` for Advanced.
 
-In the Signal K Admin UI, open **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) on each server and enable the plugin; it is disabled after install. A fresh install shows one empty client card: configure that card rather than adding a second one (the last card cannot be removed, and an empty card fails validation).
-
-1. **Receiving server (shore):** switch the initial card's type to server. Set **Connection Name** (for example `shore-server`), **UDP Port** `4446`, **Encryption Key**, and **Protocol Version** Advanced. Click **Save Changes**.
-2. **Sending server (vessel):** use the initial client card. Set **Connection Name** (for example `vessel-client`), **Server Address** (hostname or IP of the shore server), the same **UDP Port**, the same key and Advanced. Click **Save Changes**.
-
-Saving restarts an enabled plugin; no separate restart is needed. Each server stores its own connection list, and starts every connection in it.
-
-Receiving server (shore):
-
-```json
-{
-  "connections": [
-    {
-      "name": "shore-server",
-      "serverType": "server",
-      "udpPort": 4446,
-      "secretKey": "<64-hex-key>",
-      "protocolVersion": 3
-    }
-  ]
-}
-```
-
-Sending server (vessel):
-
-```json
-{
-  "connections": [
-    {
-      "name": "vessel-client",
-      "serverType": "client",
-      "udpAddress": "shore.example.com",
-      "udpPort": 4446,
-      "secretKey": "<64-hex-key>",
-      "protocolVersion": 3
-    }
-  ]
-}
-```
-
-The default `protocolVersion` is `1` (Basic). Set `3` (Advanced) explicitly.
-
-3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. The sending server should say **Sending data**, the receiving server **Receiving data**. Otherwise the page says why and what to do. From the command line:
+To check the link from the command line:
 
 ```bash
 curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://vessel:3000/plugins/signalk-edge-link/metrics \
@@ -176,7 +119,7 @@ Edit them in the dashboard, or with `GET`/`POST /plugins/signalk-edge-link/conne
 
 ## 9. Topology: Point to Point
 
-One client sends to one server. The [Quick Start](#5-quick-start--minimal-setup) configuration is the minimal form. For a WAN link, add to the client:
+One client sends to one server. The [quick start](../README.md#quick-start) configuration is the minimal form. For a WAN link, add to the client:
 
 ```json
 {
