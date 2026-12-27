@@ -48,8 +48,8 @@ restarted. For that, boats, shore server and relays need this version at the sam
   data use per day, in Advanced mode also delay and loss; what a client sends
   and the counters have their own pages. It works on a phone, and each page has its
   own address.
-- The Webapps list and the App Store show the name "Edge Link" instead of "Edge Link
-  Configuration".
+- The Webapps list and the App Store show the name "Signal K Edge Link" instead of
+  "Edge Link Configuration".
 
 ### Fixed
 

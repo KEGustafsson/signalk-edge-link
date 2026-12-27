@@ -64,7 +64,7 @@ Diagrams and module responsibilities: [architecture-overview.md](architecture-ov
 
 ## 4. Installation
 
-From the Signal K Admin UI: **Apps & Plugins → Store** (before Signal K 2.28: **Appstore**), search for **Edge Link**, install it, restart Signal K.
+From the Signal K Admin UI: **Apps & Plugins → Store** (before Signal K 2.28: **Appstore**), search for **Edge Link**, install **Signal K Edge Link**, restart Signal K.
 
 From source:
 

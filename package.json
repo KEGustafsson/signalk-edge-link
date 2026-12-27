@@ -19,7 +19,7 @@
   ],
   "signalk": {
     "appIcon": "./icons/icon-72x72.png",
-    "displayName": "Edge Link",
+    "displayName": "Signal K Edge Link",
     "screenshots": [
       "./docs/assets/edge-dashboard.png",
       "./docs/assets/edge-plugin-config.jpg"
