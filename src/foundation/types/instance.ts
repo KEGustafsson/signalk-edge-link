@@ -199,6 +199,7 @@ export interface SignalKApp {
   reportOutputMessages: (count?: number) => void;
   getSelfPath: (path: string) => unknown;
   getDataDirPath: () => string;
+  config?: { configPath: string };
   readPluginOptions?: () => Record<string, unknown>;
   savePluginOptions?: (config: unknown, callback: (error: Error | null) => void) => void;
   subscriptionmanager: {

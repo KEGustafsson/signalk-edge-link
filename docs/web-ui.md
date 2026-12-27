@@ -49,8 +49,8 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
-- A successful save restarts the plugin with the new configuration. The first save after the install turns the plugin on. A plugin that is switched off stays off.
-- After a successful save, the page loads again, so that the switch **Enabled** of Signal K has the new settings, too. The message about the save appears after that.
+- A successful save restarts the plugin with the new configuration. A plugin that is switched off stays off.
+- After a successful save, the page loads again, so that the switch **Enabled** of Signal K has the new settings, too.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser

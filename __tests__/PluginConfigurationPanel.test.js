@@ -978,81 +978,15 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
-    describe("while the plugin is not running", () => {
-      const saveNewToken = async (answer, reply = makeOk({})) => {
-        window.localStorage.setItem(TOKEN_KEY, "old-token");
-        apiFetch
-          .mockResolvedValueOnce(makeOk(ONE_SERVER))
-          .mockResolvedValueOnce(makeOk({ success: true, ...answer }));
-        global.fetch = jest.fn().mockResolvedValue(reply);
-        render(React.createElement(PluginConfigurationPanel));
-        await waitFor(() => screen.getByText("shore-server"));
-        fireEvent.change(screen.getByLabelText("Management API Token"), {
-          target: { value: "new-token" }
-        });
-        await act(async () => {
-          fireEvent.click(screen.getByText("Save Changes"));
-        });
-      };
-      // The server's form of what was sent, without the keys.
-      const firstSave = {
-        connections: [{ connectionId: "a", name: "shore-server", secretKey: "[redacted]" }],
-        managementApiToken: "[redacted]",
-        schemaVersion: 1
-      };
-      afterEach(() => {
-        delete global.fetch;
-      });
-
-      test("the first save turns the plugin on, with the checked settings and the own keys", async () => {
-        await saveNewToken({ firstSave });
-        expect(apiFetch.mock.calls[1][0]).toBe(
-          "/plugins/signalk-edge-link/plugin-config?firstSave=check"
-        );
-        const sent = JSON.parse(apiFetch.mock.calls[1][1].body);
-        expect(global.fetch).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
-          enabled: true,
-          configuration: {
-            ...firstSave,
-            connections: [
-              { ...firstSave.connections[0], secretKey: sent.connections[0].secretKey }
-            ],
-            managementApiToken: "new-token"
-          }
-        });
-        await loadsAgain();
-        expect(screen.getByText("Configuration saved. The plugin starts now.")).toBeVisible();
-        expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
-      });
-
-      test("a first save that Signal K refuses keeps the entries and the token of the browser", async () => {
-        await saveNewToken({ firstSave }, makeErr(401, "Unauthorized"));
-        expect(screen.getByText(/Signal K did not save the configuration/)).toBeVisible();
-        expect(screen.getByLabelText("Management API Token")).toHaveValue("new-token");
-        expect(window.localStorage.getItem(TOKEN_KEY)).toBe("old-token");
-        expect(reloadWith).not.toHaveBeenCalled();
-      });
-
-      test("the server checks the new token at once, so the browser stores it", async () => {
-        await saveNewToken({ restarting: false });
-        expect(global.fetch).not.toHaveBeenCalled();
-        await loadsAgain();
-        expect(screen.getByText(/switched off: turn on “Enabled”/)).toBeVisible();
-        expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
-      });
-    });
-
-    test("a token saved with a restart is stored in the browser", async () => {
+    // The server checks a stored token at once also while the plugin is switched off.
+    test.each([
+      ["restarts", true],
+      ["is switched off", false]
+    ])("a token saved when the plugin %s is stored in the browser", async (_name, restarting) => {
       window.localStorage.setItem(TOKEN_KEY, "running-token");
-      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
-        makeOk({
-          success: true,
-          message: "Configuration saved. Plugin restarting...",
-          restarting: true,
-          managementTokenFromEnvironment: false
-        })
-      );
+      apiFetch
+        .mockResolvedValueOnce(makeOk(ONE_SERVER))
+        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting }));
       render(React.createElement(PluginConfigurationPanel));
       await waitFor(() => screen.getByText("shore-server"));
 
@@ -1062,8 +996,9 @@ describe("PluginConfigurationPanel", () => {
       await act(async () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
-
-      await waitFor(() => expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token"));
+      await loadsAgain();
+      expect(screen.getByText("Saved.")).toBeVisible();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("next-token");
     });
 
     test("saving with the redacted token unchanged stores nothing", async () => {

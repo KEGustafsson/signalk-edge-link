@@ -70,18 +70,10 @@ function register(router: Router, ctx: RouteContext): void {
     return out;
   }
 
-  function readOptions(): Record<string, unknown> {
-    return (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
-  }
-
   function getPersistedConfiguration() {
-    return readOptions().configuration || {};
-  }
-
-  /** Nothing was ever saved, and nobody has used the switch "Enabled" of Signal K. */
-  function isNewInstall(): boolean {
-    const { enabled, configuration } = readOptions();
-    return enabled === undefined && configuration === undefined;
+    const options =
+      (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
+    return options.configuration || {};
   }
 
   function getConnections(config: Record<string, unknown>): Record<string, unknown>[] {
@@ -253,9 +245,11 @@ function register(router: Router, ctx: RouteContext): void {
     managementAuthMiddleware("config.read"),
     (req: RouteRequest, res: RouteResponse) => {
       try {
+        const pluginConfig =
+          (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
         res.json({
           success: true,
-          configuration: redactSecretKeys(getPersistedConfiguration())
+          configuration: redactSecretKeys(pluginConfig.configuration || {})
         });
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -421,16 +415,6 @@ function register(router: Router, ctx: RouteContext): void {
           finalConfig.requireManagementApiToken = persistedConfig.requireManagementApiToken;
         }
 
-        // Only Signal K's own route can turn the plugin on, so the web pages store the first
-        // save there (src/webapp/utils/finishSave.ts). Until here, this one has checked it.
-        if (req.query?.firstSave === "check" && isNewInstall()) {
-          return res.json({
-            success: true,
-            firstSave: redactSecretKeys(finalConfig),
-            managementTokenFromEnvironment: managementTokenFromEnvironment()
-          });
-        }
-
         if (typeof pluginRef._restartPlugin === "function") {
           // Await so a promise-returning restart handler (tests, future server
           // versions) surfaces failures as a 500. Note signalk-server's own
@@ -446,13 +430,15 @@ function register(router: Router, ctx: RouteContext): void {
           });
         }
 
+        // Signal K gives the restart handler with the start, so here the plugin is switched off.
         if (typeof app.savePluginOptions === "function") {
           await new Promise<void>((resolve, reject) => {
             app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
           });
           return res.json({
             success: true,
-            message: "Configuration saved. Restart plugin to apply changes.",
+            message:
+              "Configuration saved. The plugin is switched off: turn on “Enabled” on its settings page to use it.",
             restarting: false,
             managementTokenFromEnvironment: managementTokenFromEnvironment()
           });

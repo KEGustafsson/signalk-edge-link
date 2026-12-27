@@ -75,8 +75,8 @@ function generateInstanceId(name: unknown, usedIds: Set<string>): string {
 
 /**
  * Parse the options payload into a connection list, applying both the new
- * array format and the flat legacy single-connection form. Returns `null` (and
- * sets an error status) when no connections are configured.
+ * array format and the flat legacy single-connection form. Returns `null` when
+ * there are none, as after the install.
  */
 function parseConnectionList(
   ctx: ManagerContext,
@@ -89,8 +89,7 @@ function parseConnectionList(
   if (options.serverType !== undefined) {
     return [{ ...options, name: String(options.name || "default") } as ConnectionConfig];
   }
-  ctx.app.error("No connections configured. Add at least one connection.");
-  ctx.setError("No connections configured");
+  ctx.updateAggregatedStatus();
   return null;
 }
 

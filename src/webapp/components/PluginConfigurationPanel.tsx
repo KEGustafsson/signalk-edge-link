@@ -18,7 +18,6 @@ import {
   readStoredToken,
   storeToken
 } from "../utils/authToken";
-import { finishSave, SAVE_URL } from "../utils/finishSave";
 import { forgetNotice, readNotice, reloadWith } from "../utils/reload";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
@@ -109,7 +108,7 @@ const REDACTED_SECRET = "[redacted]";
 /**
  * After a save that changed managementApiToken, store it in this browser so
  * later requests authenticate: the server checks it from now on, also while the
- * plugin is not running. Returns what to tell. Not when the server reports
+ * plugin is switched off. Returns what to tell. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out.
  */
@@ -1009,15 +1008,14 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             ? rest.connectionId.trim()
             : _id
       }));
-      const configuration = {
-        connections: payload,
-        managementApiToken: managementApiToken,
-        requireManagementApiToken: requireManagementApiToken
-      };
-      const res = await apiFetch(SAVE_URL, {
+      const res = await apiFetch(`${API_BASE}/plugin-config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(configuration)
+        body: JSON.stringify({
+          connections: payload,
+          managementApiToken: managementApiToken,
+          requireManagementApiToken: requireManagementApiToken
+        })
       });
       if (res.status === 401) {
         setAuthRequired(true);
@@ -1030,14 +1028,13 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
       const body = await res.json();
       if (!res.ok || !body.success) throw new Error(body.error || "Failed to save");
-      const message = await finishSave(body, configuration);
       const newToken = managementApiToken.trim();
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
       // The page of Signal K holds the settings from before the save, and its switch "Enabled"
       // would write them back.
       reloadWith({
-        message,
+        message: body.message || "Configuration saved. Plugin restarting...",
         tokenNote: isNewToken
           ? adoptSavedToken(newToken, body.managementTokenFromEnvironment === true)
           : null

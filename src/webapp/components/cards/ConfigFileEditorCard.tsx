@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { API_BASE } from "../../utils";
 import { useApi, ApiError } from "../../hooks/useApi";
-import { finishSave, SAVE_URL } from "../../utils/finishSave";
 import { Card, StatItem } from "./shared";
 
 interface Props {
@@ -60,7 +59,7 @@ export function ConfigFileEditorCard({
         }
       }
 
-      const res = await request(SAVE_URL, {
+      const res = await request(`${API_BASE}/plugin-config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsed)
@@ -75,9 +74,13 @@ export function ConfigFileEditorCard({
         );
       }
 
-      const message = await finishSave(result, parsed);
       onConfigSaved(parsed);
-      onNotify(message, "success");
+      onNotify(
+        result.message
+          ? String(result.message)
+          : "Plugin configuration saved. Refresh to apply changes.",
+        "success"
+      );
     } catch (err: unknown) {
       const e = err as ApiError;
       onNotify(

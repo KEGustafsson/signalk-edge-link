@@ -46,6 +46,13 @@ describe("connection manager", () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
+  test("after the install, the plugin is on and waits for a connection, without an error", async () => {
+    await plugin.start({}, jest.fn());
+    expect(app.setPluginStatus).toHaveBeenLastCalledWith("No connection is set up yet");
+    expect(app.setPluginError).not.toHaveBeenCalled();
+    expect(app.error).not.toHaveBeenCalled();
+  });
+
   test("legacy flat config with serverType: false starts a client", async () => {
     await plugin.start({
       serverType: false,
@@ -55,10 +62,7 @@ describe("connection manager", () => {
       protocolVersion: 3
     });
 
-    expect(app.setPluginError).not.toHaveBeenCalledWith("No connections configured");
-    expect(app.error).not.toHaveBeenCalledWith(
-      expect.stringContaining("No connections configured")
-    );
+    expect(app.setPluginStatus).not.toHaveBeenCalledWith("No connection is set up yet");
     expect(plugin._currentOptions.serverType).toBe("client");
   });
 

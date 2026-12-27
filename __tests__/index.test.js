@@ -1710,17 +1710,9 @@ describe("SignalK Data Connector Plugin", () => {
   });
 
   describe("Error Handling", () => {
-    test("should handle missing required options gracefully", async () => {
-      const options = {};
-
-      await plugin.start(options);
-
-      expect(mockApp.error).toHaveBeenCalled();
-    });
-
-    test("should handle undefined options gracefully", async () => {
+    test("should wait for a connection when there are no options", async () => {
       await expect(plugin.start()).resolves.toBeUndefined();
-      expect(mockApp.error).toHaveBeenCalled();
+      expect(mockApp.setPluginStatus).toHaveBeenLastCalledWith("No connection is set up yet");
     });
 
     test("should not throw on stop if never started", () => {
@@ -1926,10 +1918,10 @@ describe("SignalK Data Connector Plugin", () => {
       ).toHaveLength(0);
     });
 
-    test("should reject an empty connections array", async () => {
+    test("should wait for a connection with an empty connections array", async () => {
       await plugin.start({ connections: [] });
 
-      expect(mockApp.error).toHaveBeenCalled();
+      expect(mockApp.setPluginStatus).toHaveBeenLastCalledWith("No connection is set up yet");
     });
 
     test("clients on same port as server do not trigger duplicate port error", async () => {

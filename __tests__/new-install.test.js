@@ -1,0 +1,40 @@
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const createPlugin = require("../lib/index");
+
+let configPath;
+let file;
+
+beforeEach(() => {
+  configPath = fs.mkdtempSync(path.join(os.tmpdir(), "edge-link-options-"));
+  file = path.join(configPath, "plugin-config-data", "signalk-edge-link.json");
+  fs.mkdirSync(path.dirname(file));
+});
+afterEach(() => fs.rmSync(configPath, { recursive: true, force: true }));
+
+const load = () => createPlugin({ debug: jest.fn(), error: jest.fn(), config: { configPath } });
+
+test("after the install, the plugin is on, without a connection", () => {
+  load();
+  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ enabled: true, configuration: {} });
+});
+
+// Signal K's own setting for a plugin that is on after the install would empty the first two.
+test.each([
+  ["settings that were saved but never switched on", '{"configuration":{"connections":[]}}'],
+  ["options with a syntax error", '{"enabled":true,"configuration":{"connections":[}}'],
+  ["a plugin that is off", '{"enabled":false}']
+])("%s: nothing is changed", (_name, options) => {
+  fs.writeFileSync(file, options);
+  load();
+  expect(fs.readFileSync(file, "utf8")).toBe(options);
+});
+
+test("a folder that cannot be written does not stop the plugin", () => {
+  fs.rmSync(path.dirname(file), { recursive: true });
+  expect(load()).toHaveProperty("start");
+});
