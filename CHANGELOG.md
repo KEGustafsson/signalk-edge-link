@@ -93,8 +93,6 @@ All notable changes to signalk-edge-link are documented here.
   clients for up to 10 seconds after one took over from the other. A value that a client
   never reported is no longer given as `0` or `primary`, and without one of its four
   inputs there is no `linkQuality`.
-- With a `pathThrottle` for a value of the link telemetry, the server showed an old one.
-  A client now sends such a report complete or not at all.
 - The documentation gave a dashboard address that returns JSON. The dashboard is
   at `/signalk-edge-link/`.
 

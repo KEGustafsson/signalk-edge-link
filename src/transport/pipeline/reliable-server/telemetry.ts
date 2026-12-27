@@ -232,8 +232,9 @@ function consumeTelemetryUpdate(
   const own = (session.remoteTelemetry ??= {} as RemoteQuality);
   const report = {} as RemoteQuality;
   const changed = processTelemetryUpdateValues(ctx, report, update.values);
-  // With value dedup, a report lacks a value that has not changed while an earlier
-  // packet is missing. So the last one counts, also when this session takes the slot.
+  // The record keeps a value that a report leaves out: one that the client's
+  // `pathThrottle` holds back (with a `deadband`, for as long as it does not change) or,
+  // with value dedup, one that has not changed since a lost packet.
   Object.assign(own, report);
   noteReadings(session, report);
   // With nothing accepted in it (e.g. rtt -1), it neither takes nor refreshes the

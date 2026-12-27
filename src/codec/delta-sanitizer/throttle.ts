@@ -3,7 +3,7 @@
 /** L1 codec — per-path throttling / deadband. */
 
 import type { Delta, DeltaUpdate, DeltaValue } from "../../foundation/types";
-import { CLIENT_TELEMETRY_SOURCE, PATH_THROTTLE_STATE_MAX } from "../../foundation/constants";
+import { PATH_THROTTLE_STATE_MAX } from "../../foundation/constants";
 import type { DeltaPayload } from "./internal";
 import { mapDeltaPayload } from "./internal";
 
@@ -150,11 +150,6 @@ function throttleUpdate(
   }
   if (kept.length === 0) {
     return { kind: "dropped" };
-  }
-  // A link report goes out complete. The server shows the last value of each kind, so
-  // it would take an old one for current.
-  if (update.source?.label === CLIENT_TELEMETRY_SOURCE) {
-    return { kind: "unchanged", update };
   }
   return { kind: "replaced", update: { ...update, values: kept } };
 }

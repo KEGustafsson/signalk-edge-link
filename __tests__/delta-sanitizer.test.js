@@ -617,26 +617,6 @@ describe("throttleDelta — per-path rate limit + deadband", () => {
     expect(out.updates[0].values[0].value).toBe("moored");
   });
 
-  test("a link report goes out complete, or not at all", () => {
-    const { CLIENT_TELEMETRY_SOURCE } = require("../lib/constants");
-    const state = createPathThrottleState();
-    const report = (rtt, packetLoss) => {
-      const values = Object.entries({ rtt, packetLoss }).map(([path, value]) => ({ path, value }));
-      return { updates: [{ source: { label: CLIENT_TELEMETRY_SOURCE }, values }] };
-    };
-    const rules = { rtt: { minIntervalMs: 1000 }, packetLoss: { deadband: 0.1 } };
-    const sent = (delta, at) => throttleDelta(delta, rules, state, at);
-    for (const [at, rtt, packetLoss] of [
-      [0, 40, 0.5],
-      [500, 50, 0.7],
-      [1000, 60, 0.7]
-    ]) {
-      const delta = report(rtt, packetLoss);
-      expect(sent(delta, at)).toBe(delta);
-    }
-    expect(sent(report(70, 0.7), 1500)).toBeNull();
-  });
-
   test("throttleDeltaPayload handles array payloads", () => {
     const state = createPathThrottleState();
     const rules = { p: { minIntervalMs: 500 } };

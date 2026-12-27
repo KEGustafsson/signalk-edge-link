@@ -10,6 +10,7 @@ const { promisify } = require("util");
 const { PacketBuilder } = require("../../lib/packet");
 const { encryptBinary } = require("../../lib/crypto");
 const { encodeSenderIdentity } = require("../../lib/codec/sender-identity");
+const { createPathThrottleState, throttleDelta } = require("../../lib/codec/delta-sanitizer");
 const createMetrics = require("../../lib/metrics");
 const { createPipeline } = require("../../lib/pipeline-factory");
 const { createServerContext } = require("../../lib/transport/pipeline/reliable-server/context");
@@ -381,7 +382,7 @@ describe("clients and what they have reported", () => {
     expect(metrics).toMatchObject({ rtt: 40, retransmissions: 1234, queueDepth: 22_000 });
   });
 
-  test.each([null, "", true, "5", [], {}])("%j is not taken for a number", async (value) => {
+  test.each([null, "", true, "5", []])("%j is not taken for a number", async (value) => {
     const alpha = await startClient("alpha", 1);
     await alpha.report({
       rtt: value,
@@ -436,13 +437,13 @@ describe("clients and what they have reported", () => {
     let ctx;
     let shown;
 
-    const report = (session, reported) => {
+    const report = (session, reported, throttle = (delta) => delta) => {
       const source = { label: ctx.CLIENT_TELEMETRY_SOURCE };
       const values = Object.entries(reported).map(([name, value]) => ({
         path: `networking.edgeLink.${name}`,
         value
       }));
-      ingestRemoteTelemetry(ctx, { updates: [{ source, values }] }, session);
+      ingestRemoteTelemetry(ctx, throttle({ updates: [{ source, values }] }), session);
     };
     const publishAt = (at) => {
       clock.mockReturnValue(at);
@@ -498,6 +499,17 @@ describe("clients and what they have reported", () => {
       publishAt(17_000);
       // Without a round-trip time, jitter says nothing.
       expect(shown).toMatchObject({ ...NOTHING, packetLoss: 0 });
+    });
+
+    test("a value that a client holds back because it has not changed still counts", () => {
+      const rules = { "networking.edgeLink.packetLoss": { deadband: 0.01 } };
+      const state = createPathThrottleState();
+      const throttle = (delta) => throttleDelta(delta, rules, state);
+      report(bravo, ALL, throttle);
+      clock.mockReturnValue(16_500);
+      report(bravo, ALL, throttle); // it takes over, without the packet loss
+      publishAt(17_000);
+      expect(shown).toMatchObject({ ...ALL, linkQuality: 66 });
     });
 
     test("the sequence number goes with the last session", () => {

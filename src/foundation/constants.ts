@@ -89,8 +89,6 @@ export const BONDING_RTT_EMA_ALPHA = 0.2; // Exponential moving average alpha fo
 export const MAX_CLIENT_SESSIONS = 100; // Max concurrent client sessions per server instance
 /** A client's reported link quality counts as current for this long (ms). */
 export const REMOTE_TELEMETRY_TTL_MS = 15_000;
-/** The source label of the updates in which a client reports its link quality. */
-export const CLIENT_TELEMETRY_SOURCE = "signalk-edge-link-client-telemetry";
 export const UDP_RATE_LIMIT_WINDOW = 1000; // Per-client UDP rate limit window (ms)
 export const UDP_RATE_LIMIT_MAX_PACKETS = 200; // Max DATA packets per client per window
 
