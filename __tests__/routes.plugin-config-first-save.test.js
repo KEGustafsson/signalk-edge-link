@@ -19,7 +19,7 @@ const connection = {
 };
 
 /** Save while the plugin is not running. `options` is what Signal K has stored for it. */
-async function save(options, { query = { firstSave: "check" }, udpPort = 4446 } = {}) {
+async function save(options, { query = { firstSave: "check" }, udpPort = 4446, more = {} } = {}) {
   const app = {
     debug: jest.fn(),
     error: jest.fn(),
@@ -32,7 +32,7 @@ async function save(options, { query = { firstSave: "check" }, udpPort = 4446 } 
   const res = await invoke(
     router.routes.get("POST /plugin-config"),
     makeReq(
-      { connections: [{ ...connection, udpPort }] },
+      { connections: [{ ...connection, udpPort }], ...more },
       { query, headers: { "content-type": "application/json" } }
     )
   );
@@ -42,12 +42,23 @@ async function save(options, { query = { firstSave: "check" }, udpPort = 4446 } 
 test("on a new install, a page gets its first save checked and not stored", async () => {
   const { res, saves } = await save({});
   expect(res.statusCode).toBe(200);
+  // As it would be stored: with an id and a version, without the keys.
   expect(res.body).toEqual({
     success: true,
-    firstSave: true,
+    firstSave: {
+      connections: [
+        { ...connection, connectionId: expect.stringMatching(/^skel-/), secretKey: "[redacted]" }
+      ],
+      schemaVersion: 1
+    },
     managementTokenFromEnvironment: false
   });
   expect(saves).toBe(0);
+});
+
+test("a token that was copied from the settings of another server does not become the token", async () => {
+  const { res } = await save({}, { more: { managementApiToken: "[redacted]" } });
+  expect(res.body.firstSave).not.toHaveProperty("managementApiToken");
 });
 
 test("a mistake in the first save is refused", async () => {

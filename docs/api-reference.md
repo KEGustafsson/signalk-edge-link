@@ -180,7 +180,7 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-`?firstSave=check` is for the web pages. On a new install, with nothing stored and the switch **Enabled** never used, the request then only checks the configuration, and the response has `"firstSave": true` instead of `message` and `restarting`. The page stores the configuration through Signal K's own route, the only one that can turn a plugin on. In all other cases, the parameter changes nothing.
+With `?firstSave=check`, a request to a new install (nothing stored, and the switch **Enabled** never used) stores nothing. It checks the configuration, and `firstSave` in the response has it as it would be stored, with its keys redacted. `message` and `restarting` are missing then. The web pages use this, because only Signal K's own route can turn a plugin on. In all other cases, the parameter changes nothing.
 
 Without a restart handler the config is saved and the response is `"Configuration saved. Restart plugin to apply changes."` with `"restarting": false`. With neither handler: `503`. An error the route can see (a save-handler error, or a restart handler that throws or rejects) returns `500 Failed to save configuration`. Signal K's own restart handler reports save errors only to its log, so a `restarting: true` response does not prove the config was written.
 

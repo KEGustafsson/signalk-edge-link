@@ -70,16 +70,18 @@ function register(router: Router, ctx: RouteContext): void {
     return out;
   }
 
+  function readOptions(): Record<string, unknown> {
+    return (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
+  }
+
   function getPersistedConfiguration() {
-    const options =
-      (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
-    return options.configuration || {};
+    return readOptions().configuration || {};
   }
 
   /** Nothing was ever saved, and nobody has used the switch "Enabled" of Signal K. */
   function isNewInstall(): boolean {
-    const options = typeof app.readPluginOptions === "function" ? app.readPluginOptions() : null;
-    return !!options && options.enabled === undefined && options.configuration === undefined;
+    const { enabled, configuration } = readOptions();
+    return enabled === undefined && configuration === undefined;
   }
 
   function getPersistedConnections(config: Record<string, unknown>): Record<string, unknown>[] {
@@ -254,11 +256,9 @@ function register(router: Router, ctx: RouteContext): void {
     managementAuthMiddleware("config.read"),
     (req: RouteRequest, res: RouteResponse) => {
       try {
-        const pluginConfig =
-          (typeof app.readPluginOptions === "function" ? app.readPluginOptions() : {}) || {};
         res.json({
           success: true,
-          configuration: redactSecretKeys(pluginConfig.configuration || {})
+          configuration: redactSecretKeys(getPersistedConfiguration())
         });
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -429,7 +429,7 @@ function register(router: Router, ctx: RouteContext): void {
         if (req.query?.firstSave === "check" && isNewInstall()) {
           return res.json({
             success: true,
-            firstSave: true,
+            firstSave: redactSecretKeys(finalConfig),
             managementTokenFromEnvironment: managementTokenFromEnvironment()
           });
         }

@@ -19,6 +19,7 @@ import {
   storeToken
 } from "../utils/authToken";
 import { finishSave, SAVE_URL } from "../utils/finishSave";
+import { forgetNotice, readNotice, reloadWith } from "../utils/reload";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -102,36 +103,23 @@ function defaultServerConnection(name?: string): ConnectionData {
   };
 }
 
-// How long the message about a save can be read before the page loads again.
-const RELOAD_DELAY_MS = 1500;
-
 // The GET response carries the redacted form of a stored managementApiToken.
 const REDACTED_SECRET = "[redacted]";
 
 /**
  * After a save that changed managementApiToken, store it in this browser so
- * later requests authenticate. Not when the server reports
+ * later requests authenticate: the server checks it from now on, also while the
+ * plugin is not running. Returns what to tell. Not when the server reports
  * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
  * browser's working token with the saved one would lock the panel out.
  */
-function adoptSavedToken(token: string, envOverrides: boolean): { stored: boolean; note: string } {
+function adoptSavedToken(token: string, envOverrides: boolean): string {
   if (envOverrides) {
-    return {
-      stored: false,
-      note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token."
-    };
+    return "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token.";
   }
-  if (storeToken(token)) {
-    const key = readRuntimeAuthConfig().localStorageKey;
-    return {
-      stored: true,
-      note: `The new management token was stored in this browser (localStorage key "${key}") so later requests authenticate. Use "Forget stored token" to remove it.`
-    };
-  }
-  return {
-    stored: false,
-    note: "This browser refused to store the new management token; enter it when prompted."
-  };
+  return storeToken(token)
+    ? `The new management token was stored in this browser (localStorage key "${readRuntimeAuthConfig().localStorageKey}") so later requests authenticate. Use "Forget stored token" to remove it.`
+    : "This browser refused to store the new management token; enter it when prompted.";
 }
 
 /**
@@ -842,14 +830,19 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [requireManagementApiToken, setRequireManagementApiToken] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus | null>(null);
+  // What a save before the last load of the page has led to.
+  const [notice] = useState(readNotice);
+  useEffect(forgetNotice, []);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus | null>(
+    notice && { type: "success", message: notice.message }
+  );
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
   const [authRequired, setAuthRequired] = useState(false);
-  const [tokenNote, setTokenNote] = useState<string | null>(null);
+  const [tokenNote, setTokenNote] = useState(notice && notice.tokenNote);
   const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
   const [reloadKey, setReloadKey] = useState(0);
   const savingRef = useRef(false);
@@ -1034,34 +1027,19 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         throw new Error(message);
       }
       const body = await res.json();
-      if (res.ok && body.success) {
-        const message = await finishSave(body, configuration);
-        const isOff = body.restarting === false;
-        setSaveStatus({
-          type: "success",
-          message: isOff ? `${message} This page loads again now.` : message
-        });
-        // The page of Signal K holds the settings from before the save, and its switch
-        // "Enabled" would bring them back.
-        if (isOff) setTimeout(() => window.location.reload(), RELOAD_DELAY_MS);
-        setIsDirty(false);
-        setAuthRequired(false);
-        // The server checks the new token from now on, also while the plugin is not
-        // running. With the old one (or none), this browser would be locked out.
-        const newToken = managementApiToken.trim();
-        if (
-          newToken &&
-          newToken !== REDACTED_SECRET &&
-          managementApiToken !== loadedTokenRef.current
-        ) {
-          const outcome = adoptSavedToken(newToken, body.managementTokenFromEnvironment === true);
-          if (outcome.stored) setHasStoredToken(true);
-          setTokenNote(outcome.note);
-          loadedTokenRef.current = managementApiToken;
-        }
-      } else {
-        throw new Error(body.error || "Failed to save");
-      }
+      if (!res.ok || !body.success) throw new Error(body.error || "Failed to save");
+      const message = await finishSave(body, configuration);
+      const newToken = managementApiToken.trim();
+      const isNewToken =
+        newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
+      // The page of Signal K holds the settings from before the save, and its switch "Enabled"
+      // would write them back.
+      reloadWith({
+        message,
+        tokenNote: isNewToken
+          ? adoptSavedToken(newToken, body.managementTokenFromEnvironment === true)
+          : null
+      });
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -1138,8 +1116,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             Shared secret to protect the management API endpoints. Strongly recommended for
             production. Can also be set via the <code>SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN</code>{" "}
             environment variable (env var takes priority). Leave empty to allow open access. Saving
-            a new token also stores it in this browser so the panel keeps working after the plugin
-            restarts.
+            a new token also stores it in this browser, so the panel keeps working.
           </div>
           {tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>}
           {hasStoredToken && (

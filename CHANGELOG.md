@@ -98,10 +98,12 @@ time: boats, shore server and relays.
   clock was set back until it has caught up.
 - The first save after the install left the plugin off, and the page showed no switch to
   turn it on until it was loaded again. The first save starts it now.
-- With the plugin switched off, a change on the settings page was lost when it was switched
-  on right after the save. The page loads again after such a save now.
+- A change on the settings page was lost when the switch **Enabled** was used right after
+  the save, if the plugin was off or Signal K older than 2.28. The page loads again after a
+  save now.
 - A management API token that was set while the plugin was switched off counted at once, but
-  the browser kept the old one and was asked for the new one with its next request.
+  the browser kept the old one and was asked for the new one with its next request. It
+  stores the new one now.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

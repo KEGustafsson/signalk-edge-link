@@ -5,7 +5,7 @@
 /* eslint-disable no-undef */
 
 import React from "react";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react";
 import "@testing-library/jest-dom";
 // The real RJSF ordering helper. @rjsf/core is mocked below; @rjsf/utils is not,
 // so the ui:order contract can still be checked against RJSF's own rule.
@@ -16,6 +16,13 @@ import { orderProperties } from "@rjsf/utils";
 jest.mock("../src/webapp/utils/apiFetch", () => ({
   apiFetch: jest.fn(),
   MANAGEMENT_TOKEN_ERROR_MESSAGE: "Management token required/invalid."
+}));
+
+// jsdom cannot load a page again.
+jest.mock("../src/webapp/utils/reload", () => ({
+  reloadWith: jest.fn(),
+  readNotice: jest.fn(() => null),
+  forgetNotice: jest.fn()
 }));
 
 // Lightweight RJSF mock – keeps tests fast and focused on panel logic,
@@ -56,6 +63,7 @@ jest.mock("@rjsf/validator-ajv8", () => ({
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 import { apiFetch } from "../src/webapp/utils/apiFetch";
+import { forgetNotice, readNotice, reloadWith } from "../src/webapp/utils/reload";
 import PluginConfigurationPanel from "../src/webapp/components/PluginConfigurationPanel";
 
 function makeOk(data) {
@@ -140,6 +148,18 @@ const TWO_CONNECTIONS = {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe("PluginConfigurationPanel", () => {
+  /** The page after a save: it loads again, and tells then what the save has led to. */
+  async function loadsAgain() {
+    await waitFor(() => expect(reloadWith).toHaveBeenCalledTimes(1));
+    readNotice.mockReturnValueOnce(reloadWith.mock.calls[0][0]);
+    forgetNotice.mockClear();
+    apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
+    cleanup();
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText("shore-server"));
+    expect(forgetNotice).toHaveBeenCalledTimes(1);
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockRjsfForms.length = 0;
@@ -550,9 +570,8 @@ describe("PluginConfigurationPanel", () => {
       fireEvent.click(screen.getByText("Save Configuration"));
     });
 
-    await waitFor(() =>
-      expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument()
-    );
+    await loadsAgain();
+    expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument();
   });
 
   test("shows error message when save fails", async () => {
@@ -929,7 +948,8 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
 
-      await waitFor(() => expect(window.localStorage.getItem(TOKEN_KEY)).toBe("fresh-token"));
+      await loadsAgain();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("fresh-token");
       expect(screen.getByText(/new management token was stored in this browser/)).toBeVisible();
 
       fireEvent.click(screen.getByText("Forget stored token"));
@@ -953,60 +973,74 @@ describe("PluginConfigurationPanel", () => {
         fireEvent.click(screen.getByText("Save Changes"));
       });
 
-      await waitFor(() =>
-        expect(screen.getByText(/environment variable takes priority/)).toBeVisible()
-      );
+      await loadsAgain();
+      expect(screen.getByText(/environment variable takes priority/)).toBeVisible();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
-    // The server checks a stored token at once, also while the plugin is not running.
-    const saveNewToken = async (answer) => {
-      window.localStorage.setItem(TOKEN_KEY, "old-token");
-      apiFetch
-        .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(makeOk({ success: true, ...answer }));
-      global.fetch = jest.fn().mockResolvedValue(makeOk({}));
-      render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
-      fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "new-token" }
+    describe("while the plugin is not running", () => {
+      const saveNewToken = async (answer, reply = makeOk({})) => {
+        window.localStorage.setItem(TOKEN_KEY, "old-token");
+        apiFetch
+          .mockResolvedValueOnce(makeOk(ONE_SERVER))
+          .mockResolvedValueOnce(makeOk({ success: true, ...answer }));
+        global.fetch = jest.fn().mockResolvedValue(reply);
+        render(React.createElement(PluginConfigurationPanel));
+        await waitFor(() => screen.getByText("shore-server"));
+        fireEvent.change(screen.getByLabelText("Management API Token"), {
+          target: { value: "new-token" }
+        });
+        await act(async () => {
+          fireEvent.click(screen.getByText("Save Changes"));
+        });
+      };
+      // The server's form of what was sent, without the keys.
+      const firstSave = {
+        connections: [{ connectionId: "a", name: "shore-server", secretKey: "[redacted]" }],
+        managementApiToken: "[redacted]",
+        schemaVersion: 1
+      };
+      afterEach(() => {
+        delete global.fetch;
       });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
-    };
-    afterEach(() => {
-      delete global.fetch;
-    });
 
-    test("the first save turns the plugin on, with what was entered", async () => {
-      await saveNewToken({ firstSave: true });
-      expect(screen.getByText("Configuration saved. The plugin starts now.")).toBeVisible();
-      expect(global.fetch).toHaveBeenCalledTimes(1);
-      const { enabled, configuration } = JSON.parse(global.fetch.mock.calls[0][1].body);
-      expect(enabled).toBe(true);
-      expect(configuration).toMatchObject({
-        connections: [{ name: "shore-server" }],
-        managementApiToken: "new-token"
+      test("the first save turns the plugin on, with the checked settings and the own keys", async () => {
+        await saveNewToken({ firstSave });
+        expect(apiFetch.mock.calls[1][0]).toBe(
+          "/plugins/signalk-edge-link/plugin-config?firstSave=check"
+        );
+        const sent = JSON.parse(apiFetch.mock.calls[1][1].body);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
+          enabled: true,
+          configuration: {
+            ...firstSave,
+            connections: [
+              { ...firstSave.connections[0], secretKey: sent.connections[0].secretKey }
+            ],
+            managementApiToken: "new-token"
+          }
+        });
+        await loadsAgain();
+        expect(screen.getByText("Configuration saved. The plugin starts now.")).toBeVisible();
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
       });
-    });
 
-    test("with the plugin switched off, the page loads again, so that its switch has the new settings", async () => {
-      jest.useFakeTimers();
-      // jsdom cannot load a page, and says so there.
-      const reported = jest.spyOn(console, "error").mockImplementation(() => {});
-      try {
+      test("a first save that Signal K refuses keeps the entries and the token of the browser", async () => {
+        await saveNewToken({ firstSave }, makeErr(401, "Unauthorized"));
+        expect(screen.getByText(/Signal K did not save the configuration/)).toBeVisible();
+        expect(screen.getByLabelText("Management API Token")).toHaveValue("new-token");
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe("old-token");
+        expect(reloadWith).not.toHaveBeenCalled();
+      });
+
+      test("the server checks the new token at once, so the browser stores it", async () => {
         await saveNewToken({ restarting: false });
-        expect(screen.getByText(/switched off.*This page loads again now/)).toBeVisible();
         expect(global.fetch).not.toHaveBeenCalled();
-        expect(reported).not.toHaveBeenCalled();
-        jest.advanceTimersByTime(1500);
-        expect(String(reported.mock.calls[0][0])).toMatch(/navigation/);
-      } finally {
-        reported.mockRestore();
-        jest.useRealTimers();
-      }
+        await loadsAgain();
+        expect(screen.getByText(/switched off: turn on “Enabled”/)).toBeVisible();
+        expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
+      });
     });
 
     test("a token saved with a restart is stored in the browser", async () => {
@@ -1046,7 +1080,8 @@ describe("PluginConfigurationPanel", () => {
       await act(async () => {
         fireEvent.click(screen.getByText("Save Configuration"));
       });
-      await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
+      await loadsAgain();
+      expect(screen.getByText("Saved.")).toBeInTheDocument();
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
     });
 
@@ -1071,8 +1106,11 @@ describe("PluginConfigurationPanel", () => {
       await act(async () => {
         fireEvent.click(screen.getByText("Save token and retry"));
       });
-      await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
+      await waitFor(() => expect(reloadWith).toHaveBeenCalled());
       expect(apiFetch).toHaveBeenCalledTimes(3);
+      await loadsAgain();
+      expect(screen.getByText("Saved.")).toBeInTheDocument();
+
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("op-token");
     });
   });

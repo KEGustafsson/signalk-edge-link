@@ -4,7 +4,7 @@ Signal K Edge Link has two browser pages:
 
 | Page                    | Where                                                                                                                                            | Purpose                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts the plugin when the server supports it.             |
+| **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts the plugin, unless it is switched off.              |
 | **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/`                                                    | The state of each connection, what to do about a problem, what a client sends, and the counters. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).
@@ -49,7 +49,8 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 
 - **You have unsaved changes.** shows while the form has edits.
 - Two server connections on the same UDP port are flagged under the card and block the save.
-- A successful save restarts the plugin with the new configuration. The first save after the install turns the plugin on. A plugin that is switched off stays off, and the page loads again after the save, so that its switch **Enabled** has the new settings.
+- A successful save restarts the plugin with the new configuration. The first save after the install turns the plugin on. A plugin that is switched off stays off.
+- After a successful save, the page loads again, so that the switch **Enabled** of Signal K has the new settings, too. The message about the save appears after that.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser
