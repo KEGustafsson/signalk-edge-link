@@ -418,13 +418,26 @@ function register(router: Router, ctx: RouteContext): void {
           finalConfig.requireManagementApiToken = persistedConfig.requireManagementApiToken;
         }
 
-        if (typeof pluginRef._restartPlugin === "function") {
+        const restartPlugin = pluginRef._restartPlugin;
+        if (typeof app.savePluginOptions === "function") {
+          // Also before a restart: signalk-server's own restart callback stores the
+          // configuration too, but reports an error of that only to its console.
+          await new Promise<void>((resolve, reject) => {
+            app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
+          });
+        } else if (typeof restartPlugin !== "function") {
+          // Neither a restart handler nor a save handler is available — fail
+          // deterministically instead of leaving the request hanging.
+          return res.status(503).json({
+            success: false,
+            error: "No restart or save handler available to persist configuration"
+          });
+        }
+
+        if (typeof restartPlugin === "function") {
           // Await so a promise-returning restart handler (tests, future server
-          // versions) surfaces failures as a 500. Note signalk-server's own
-          // restart callback returns undefined and reports save errors only to
-          // its console, so on a real server the "restarting" response is
-          // best-effort — a failed persist there cannot be detected here.
-          await pluginRef._restartPlugin(finalConfig);
+          // versions) surfaces failures as a 500.
+          await restartPlugin(finalConfig);
           return res.json({
             success: true,
             message: "Configuration saved. Plugin restarting...",
@@ -433,28 +446,16 @@ function register(router: Router, ctx: RouteContext): void {
           });
         }
 
-        if (typeof app.savePluginOptions === "function") {
-          await new Promise<void>((resolve, reject) => {
-            app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
-          });
-          // As in resolveAuthOptions: without live options, the API reads the stored ones.
-          const switchedOff = !pluginRef._currentOptions;
-          return res.json({
-            success: true,
-            message: switchedOff
-              ? 'Configuration saved. To use it, turn on "Enabled" on the settings page of the plugin.'
-              : "Configuration saved. Restart plugin to apply changes.",
-            restarting: false,
-            switchedOff,
-            managementTokenFromEnvironment: managementTokenFromEnvironment()
-          });
-        }
-
-        // Neither a restart handler nor a save handler is available — fail
-        // deterministically instead of leaving the request hanging.
-        return res.status(503).json({
-          success: false,
-          error: "No restart or save handler available to persist configuration"
+        // As in resolveAuthOptions: without live options, the API reads the stored ones.
+        const switchedOff = !pluginRef._currentOptions;
+        return res.json({
+          success: true,
+          message: switchedOff
+            ? 'Configuration saved. To use it, turn on "Enabled" on the settings page of the plugin.'
+            : "Configuration saved. Restart plugin to apply changes.",
+          restarting: false,
+          switchedOff,
+          managementTokenFromEnvironment: managementTokenFromEnvironment()
         });
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);

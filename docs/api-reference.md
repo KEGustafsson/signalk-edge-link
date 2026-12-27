@@ -180,7 +180,7 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-Without a restart handler, the config is saved, `restarting` is `false`, and `message` says what to do. Only then, the response also has `switchedOff`: with `true`, the plugin is switched off, and a new `managementApiToken` counts at once. With neither handler: `503`. An error the route can see (a save-handler error, or a restart handler that throws or rejects) returns `500 Failed to save configuration`. Signal K's own restart handler reports save errors only to its log, so a `restarting: true` response does not prove the config was written.
+The config is saved first; after that, a running plugin restarts with it. An error of either step returns `500 Failed to save configuration`. When it was the save, nothing is stored, and the plugin goes on as before. `restarting: true` does not say that the connections have started; [their status](#connection-health) does. Without a restart handler, `restarting` is `false`, and `message` says what to do. Only then, the response also has `switchedOff`: with `true`, the plugin is switched off, and a new `managementApiToken` counts at once. With neither handler: `503`.
 
 ---
 

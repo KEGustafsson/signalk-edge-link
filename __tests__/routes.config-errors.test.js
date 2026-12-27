@@ -111,12 +111,14 @@ describe("config route error contract", () => {
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("registry corrupted"));
   });
 
-  test("POST /plugin-config returns a generic 500 when the save rejects", async () => {
+  test("POST /plugin-config returns a generic 500 when the save rejects, and does not restart", async () => {
     const SAVE_ERROR = "EACCES: permission denied, open '/srv/signalk/plugin-config.json'";
+    const _restartPlugin = jest.fn();
     const { router, app } = registerRoutes({
       app: {
         savePluginOptions: (config, cb) => cb(new Error(SAVE_ERROR))
-      }
+      },
+      pluginRef: { _restartPlugin }
     });
     const res = makeResponse();
     await lastHandler(
@@ -143,6 +145,7 @@ describe("config route error contract", () => {
     expect(res.statusCode).toBe(500);
     expect(res.body).toEqual({ success: false, error: "Failed to save configuration" });
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("EACCES"));
+    expect(_restartPlugin).not.toHaveBeenCalled();
   });
 
   test("POST /plugin-config returns a generic 500 when the restart handler rejects", async () => {

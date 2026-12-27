@@ -165,7 +165,8 @@ export function ConfigFileEditorCard({
           onChange={(e) => setJsonText(e.target.value)}
         />
         <small className="help-text">
-          This editor exposes all available plugin fields. A save restarts a running plugin.
+          This editor exposes all available plugin fields. Save triggers plugin restart when
+          supported.
         </small>
         <small className="help-text">{tokenHelpText}</small>
       </div>

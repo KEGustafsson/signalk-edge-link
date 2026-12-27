@@ -4,7 +4,7 @@ Signal K Edge Link has two browser pages:
 
 | Page                    | Where                                                                                                                                            | Purpose                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts a running plugin.                                   |
+| **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts the plugin when the server supports it.             |
 | **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/`                                                    | The state of each connection, what to do about a problem, what a client sends, and the counters. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).

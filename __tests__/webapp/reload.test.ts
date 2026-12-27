@@ -24,6 +24,18 @@ test("the page loads again, and has the notice until it is forgotten", () => {
   expect(readNotice()).toBeNull();
 });
 
+test.each([
+  "",
+  "null",
+  "{}",
+  '{"message":{},"tokenNote":null}',
+  '{"message":"Saved.","tokenNote":{}}'
+])("takes nothing else for a notice: %j", (stored) => {
+  sessionStorage.setItem("signalkEdgeLinkNotice", stored);
+  expect(readNotice()).toBeNull();
+  forgetNotice();
+});
+
 test("a browser that blocks the storage loads the page all the same", () => {
   for (const method of ["setItem", "getItem", "removeItem"] as const) {
     jest.spyOn(Storage.prototype, method).mockImplementation(() => {

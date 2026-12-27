@@ -22,8 +22,11 @@ export function reloadWith(notice: Notice): void {
  */
 export function readNotice(): Notice | null {
   try {
-    const notice = sessionStorage.getItem(KEY);
-    return notice === null ? null : (JSON.parse(notice) as Notice);
+    const { message, tokenNote } = JSON.parse(sessionStorage.getItem(KEY) ?? "{}");
+    // Every script of this server can write there, and React cannot show an object.
+    const isNotice =
+      typeof message === "string" && (tokenNote === null || typeof tokenNote === "string");
+    return isNotice ? { message, tokenNote } : null;
   } catch {
     return null;
   }
