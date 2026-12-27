@@ -268,6 +268,7 @@ function register(router: Router, ctx: RouteContext): void {
     managementAuthMiddleware("config.update"),
     requireJson,
     async (req: RouteRequest, res: RouteResponse) => {
+      let isSaved = false;
       try {
         if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
           return res
@@ -418,26 +419,24 @@ function register(router: Router, ctx: RouteContext): void {
           finalConfig.requireManagementApiToken = persistedConfig.requireManagementApiToken;
         }
 
-        const restartPlugin = pluginRef._restartPlugin;
-        if (typeof app.savePluginOptions === "function") {
-          // Also before a restart: signalk-server's own restart callback stores the
-          // configuration too, but reports an error of that only to its console.
-          await new Promise<void>((resolve, reject) => {
-            app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
-          });
-        } else if (typeof restartPlugin !== "function") {
-          // Neither a restart handler nor a save handler is available — fail
-          // deterministically instead of leaving the request hanging.
+        if (typeof app.savePluginOptions !== "function") {
+          // Fail deterministically instead of leaving the request hanging.
           return res.status(503).json({
             success: false,
-            error: "No restart or save handler available to persist configuration"
+            error: "No save handler available to persist configuration"
           });
         }
+        // Also before a restart: signalk-server's own restart handler stores the
+        // configuration again, but reports an error of that only to its console.
+        await new Promise<void>((resolve, reject) => {
+          app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
+        });
+        isSaved = true;
 
-        if (typeof restartPlugin === "function") {
+        if (typeof pluginRef._restartPlugin === "function") {
           // Await so a promise-returning restart handler (tests, future server
           // versions) surfaces failures as a 500.
-          await restartPlugin(finalConfig);
+          await pluginRef._restartPlugin(finalConfig);
           return res.json({
             success: true,
             message: "Configuration saved. Plugin restarting...",
@@ -462,7 +461,12 @@ function register(router: Router, ctx: RouteContext): void {
         // Log the detail, return a generic message: save errors carry
         // filesystem paths that must not reach API clients.
         app.error(`Error saving plugin config: ${msg}`);
-        res.status(500).json({ success: false, error: "Failed to save configuration" });
+        res.status(500).json({
+          success: false,
+          error: isSaved
+            ? "Configuration saved, but the plugin could not be restarted"
+            : "Failed to save configuration"
+        });
       }
     }
   );

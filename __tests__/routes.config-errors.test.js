@@ -148,8 +148,10 @@ describe("config route error contract", () => {
     expect(_restartPlugin).not.toHaveBeenCalled();
   });
 
-  test("POST /plugin-config returns a generic 500 when the restart handler rejects", async () => {
+  test("POST /plugin-config says that it has saved when only the restart fails", async () => {
+    const savePluginOptions = jest.fn((config, cb) => cb(null));
     const { router, app } = registerRoutes({
+      app: { savePluginOptions },
       pluginRef: {
         _restartPlugin: () => Promise.reject(new Error("ENOSPC: no space left on device"))
       }
@@ -177,7 +179,29 @@ describe("config route error contract", () => {
       res
     );
     expect(res.statusCode).toBe(500);
-    expect(res.body).toEqual({ success: false, error: "Failed to save configuration" });
+    expect(savePluginOptions).toHaveBeenCalledTimes(1);
+    expect(res.body).toEqual({
+      success: false,
+      error: "Configuration saved, but the plugin could not be restarted"
+    });
     expect(app.error).toHaveBeenCalledWith(expect.stringContaining("ENOSPC"));
+  });
+
+  test("POST /plugin-config needs a function to save with", async () => {
+    const _restartPlugin = jest.fn();
+    const { router } = registerRoutes({ pluginRef: { _restartPlugin } });
+    const res = makeResponse();
+    const connection = {
+      serverType: "server",
+      udpPort: 4567,
+      secretKey: "12345678901234567890123456789012"
+    };
+    await lastHandler(
+      router,
+      "post",
+      "/plugin-config"
+    )({ body: { connections: [connection] } }, res);
+    expect(res.statusCode).toBe(503);
+    expect(_restartPlugin).not.toHaveBeenCalled();
   });
 });

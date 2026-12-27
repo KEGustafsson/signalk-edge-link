@@ -23,7 +23,8 @@ function setup(persisted, currentOptions = null) {
   const app = {
     debug: jest.fn(),
     error: jest.fn(),
-    readPluginOptions: () => ({ configuration: persisted })
+    readPluginOptions: () => ({ configuration: persisted }),
+    savePluginOptions: (config, done) => done(null)
   };
   const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
   const router = makeRouter();

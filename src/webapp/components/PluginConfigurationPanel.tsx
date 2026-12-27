@@ -1041,7 +1041,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       const isNewToken =
         newToken && newToken !== REDACTED_SECRET && managementApiToken !== loadedTokenRef.current;
       // The page of Signal K holds the settings from before the save, and its switch "Enabled"
-      // would write them back.
+      // would write them back. So this is needed also when another plugin is on the screen now.
       reloadWith({
         message: body.message || "Configuration saved. Plugin restarting...",
         tokenNote: isNewToken

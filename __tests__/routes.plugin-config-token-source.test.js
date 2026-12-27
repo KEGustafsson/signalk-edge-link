@@ -27,7 +27,8 @@ function setup(pluginRefExtras) {
   const app = {
     debug: jest.fn(),
     error: jest.fn(),
-    readPluginOptions: () => ({ configuration: { connections: [connection] } })
+    readPluginOptions: () => ({ configuration: { connections: [connection] } }),
+    savePluginOptions: (config, done) => done(null)
   };
   const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
   const router = makeRouter();
