@@ -839,7 +839,10 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [loadError, setLoadError] = useState<string | null>(null);
   // What a save before the last load of the page has led to.
   const [notice] = useState(readNotice);
-  useEffect(forgetNotice, []);
+  useEffect(() => {
+    // Not before it is on the screen: an error on the way there does not show it.
+    if (!loading && !loadError) forgetNotice();
+  }, [loading, loadError]);
   const [saveStatus, setSaveStatus] = useState<SaveStatus | null>(
     notice && { type: "success", message: notice.message }
   );
@@ -1081,7 +1084,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
   return (
     // The page loads again after a save, so nothing can be entered while one is under way.
-    <fieldset className="skel-config" disabled={saveStatus?.type === "saving"}>
+    <fieldset
+      className="skel-config"
+      aria-label="Settings of Signal K Edge Link"
+      disabled={saveStatus?.type === "saving"}
+    >
       <style>{css}</style>
 
       <p className="skel-intro">
@@ -1126,7 +1133,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             Shared secret to protect the management API endpoints. Strongly recommended for
             production. Can also be set via the <code>SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN</code>{" "}
             environment variable (env var takes priority). Leave empty to allow open access. Saving
-            a new token also stores it in this browser, so the panel keeps working.
+            a new token also stores it in this browser so the panel keeps working after the plugin
+            restarts.
           </div>
           {tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>}
           {hasStoredToken && (

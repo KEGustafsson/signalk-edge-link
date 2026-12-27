@@ -437,11 +437,12 @@ function register(router: Router, ctx: RouteContext): void {
           await new Promise<void>((resolve, reject) => {
             app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
           });
+          // As in resolveAuthOptions: without live options, the API reads the stored ones.
           const switchedOff = !pluginRef._currentOptions;
           return res.json({
             success: true,
             message: switchedOff
-              ? "Configuration saved. To use it, turn on “Enabled” on the settings page of the plugin."
+              ? 'Configuration saved. To use it, turn on "Enabled" on the settings page of the plugin.'
               : "Configuration saved. Restart plugin to apply changes.",
             restarting: false,
             switchedOff,

@@ -152,12 +152,10 @@ describe("PluginConfigurationPanel", () => {
   async function loadsAgain() {
     await waitFor(() => expect(reloadWith).toHaveBeenCalledTimes(1));
     readNotice.mockReturnValueOnce(reloadWith.mock.calls[0][0]);
-    forgetNotice.mockClear();
     apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
     cleanup();
     render(React.createElement(PluginConfigurationPanel));
     await waitFor(() => screen.getByText("shore-server"));
-    expect(forgetNotice).toHaveBeenCalledTimes(1);
   }
 
   beforeEach(() => {
@@ -574,6 +572,22 @@ describe("PluginConfigurationPanel", () => {
     expect(screen.getByText("Configuration saved. Plugin restarting...")).toBeInTheDocument();
   });
 
+  test("what a save has led to waits until the page has loaded without an error", async () => {
+    const notice = { message: "Turn it on.", tokenNote: null };
+    readNotice.mockReturnValueOnce(notice);
+    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => screen.getByText(/Starting/));
+    expect(forgetNotice).not.toHaveBeenCalled();
+    cleanup();
+
+    readNotice.mockReturnValueOnce(notice);
+    apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER));
+    render(React.createElement(PluginConfigurationPanel));
+    await waitFor(() => expect(screen.getByText("Turn it on.")).toBeVisible());
+    expect(forgetNotice).toHaveBeenCalled();
+  });
+
   test("shows error message when save fails", async () => {
     apiFetch
       .mockResolvedValueOnce(makeOk(ONE_SERVER))
@@ -587,6 +601,8 @@ describe("PluginConfigurationPanel", () => {
     });
 
     await waitFor(() => expect(screen.getByText("Database write failed")).toBeInTheDocument());
+    // The entries stay.
+    expect(reloadWith).not.toHaveBeenCalled();
   });
 
   test("shows 401 error message when save is unauthorised", async () => {
@@ -937,7 +953,7 @@ describe("PluginConfigurationPanel", () => {
     test("saving a new token stores it in the browser and says so", async () => {
       apiFetch
         .mockResolvedValueOnce(makeOk(ONE_SERVER))
-        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved." }));
+        .mockResolvedValueOnce(makeOk({ success: true, message: "Saved.", restarting: true }));
       render(React.createElement(PluginConfigurationPanel));
       await waitFor(() => screen.getByText("shore-server"));
 

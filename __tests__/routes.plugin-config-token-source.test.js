@@ -50,7 +50,7 @@ function save(router, headers = {}) {
   );
 }
 
-describe("POST /plugin-config managementTokenFromEnvironment", () => {
+describe("POST /plugin-config says which management token counts:", () => {
   // Both auth variables are cleared, so a developer's environment (for
   // example SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN=true) cannot turn the
   // open-access saves below into a 403.
@@ -99,7 +99,7 @@ describe("POST /plugin-config managementTokenFromEnvironment", () => {
   });
 
   test.each([
-    ["switched off", null, true, /turn on “Enabled”/, 401],
+    ["switched off", null, true, /turn on "Enabled"/, 401],
     ["running", { connections: [connection] }, false, /Restart plugin/, 200]
   ])(
     "without a restart, a plugin that is %s says so, and which token counts",

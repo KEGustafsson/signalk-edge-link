@@ -4,8 +4,10 @@
 import { forgetNotice, readNotice, reloadWith } from "../../src/webapp/utils/reload";
 
 const notice = { message: "Configuration saved.", tokenNote: null };
-// jsdom cannot load a page, and reports that.
+// jsdom cannot load a page, and reports each try.
 let reported: jest.SpyInstance;
+const loads = () =>
+  reported.mock.calls.filter(([error]) => /navigation/.test(String(error?.message))).length;
 
 beforeEach(() => {
   reported = jest.spyOn(console, "error").mockImplementation(() => undefined);
@@ -14,7 +16,7 @@ afterEach(() => jest.restoreAllMocks());
 
 test("the page loads again, and has the notice until it is forgotten", () => {
   reloadWith(notice);
-  expect(reported).toHaveBeenCalledTimes(1);
+  expect(loads()).toBe(1);
   expect(readNotice()).toEqual(notice);
   // React can render twice before the page is on screen.
   expect(readNotice()).toEqual(notice);
@@ -29,7 +31,7 @@ test("a browser that blocks the storage loads the page all the same", () => {
     });
   }
   reloadWith(notice);
-  expect(reported).toHaveBeenCalledTimes(1);
+  expect(loads()).toBe(1);
   expect(readNotice()).toBeNull();
   expect(forgetNotice).not.toThrow();
 });

@@ -6,6 +6,7 @@ export interface Notice {
 
 const KEY = "signalkEdgeLinkNotice";
 
+/** Loads the page again. It tells the notice after that. */
 export function reloadWith(notice: Notice): void {
   try {
     sessionStorage.setItem(KEY, JSON.stringify(notice));
@@ -28,6 +29,7 @@ export function readNotice(): Notice | null {
   }
 }
 
+/** The notice was shown. */
 export function forgetNotice(): void {
   try {
     sessionStorage.removeItem(KEY);
