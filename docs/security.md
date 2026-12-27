@@ -72,9 +72,9 @@ The derived key is cached, so PBKDF2 runs once per key, not per packet:
 
 ### Packet authentication
 
-Every v3 packet ends with a 16-byte HMAC-SHA256 tag over its header, its payload and the epoch that names one run of one client; HELLO has the epoch in its payload ([protocol-v3-spec.md §5](protocol-v3-spec.md#5-crc16-checksum-and-packet-authentication)). So without the key, nobody can forge a packet or change one, its sequence number and flags included. Nor can they pass it off as one of another client, or of another run of the same client.
+Every v3 packet except a bonding probe ([below](#advanced-v3-control-plane-authentication)) ends with a 16-byte HMAC-SHA256 tag over its header, its payload and the epoch that names one run of one client; HELLO has the epoch in its payload ([protocol-v3-spec.md §5](protocol-v3-spec.md#5-crc16-checksum-and-packet-authentication)). So without the key, nobody can forge a packet or change one, its sequence number and flags included. Nor can they pass it off as one of another client, or of another run of the same client.
 
-There is no setting for this, and both ends need 5.0.0 or later: each end refuses what an earlier version sends. The settings `authenticatedHeaders` and `epochBoundAuth` of earlier versions are ignored if a configuration still has them.
+There is no setting for this, and both ends need 5.0.0 or later: each end refuses what an earlier version sends, apart from bonding probes. The settings `authenticatedHeaders` and `epochBoundAuth` of earlier versions are ignored if a configuration still has them.
 
 In a relay chain (boat client → proxy server → proxy client → cloud server), each hop has its own `secretKey` and authenticates its own packets.
 
@@ -111,16 +111,16 @@ Fleet sharing ([protocol-v3-spec.md §15](protocol-v3-spec.md)) sends each clien
 
 ## Advanced (v3) control-plane authentication
 
-The control packets (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_REQUEST, and the fleet packets HELLO_ACK, FLEET_ACK and FLEET_NAK) are not encrypted, but they carry the same tag as all packets. Without it, any host that can reach the UDP port could forge:
+The control packets (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_REQUEST, and the fleet packets HELLO_ACK, FLEET_ACK and FLEET_NAK) are not encrypted, but they carry the same tag as DATA. Without it, any host that can reach the UDP port could forge:
 
-- `FULL_STATUS_REQUEST`, triggering a full snapshot replay toward a spoofed address (a reflection amplifier);
-- `META_REQUEST`, triggering a metadata snapshot replay;
+- `FULL_STATUS_REQUEST`, making the client send all its values again;
+- `META_REQUEST`, making it send all its metadata again;
 - `NAK`, causing spurious retransmissions;
 - `HELLO`, creating a spurious server session.
 
 What a recorded control packet can still do at the server is described [above](#replayed-packets). The client accepts control packets only for its current run, and only from its configured peer addresses, except that while a configured hostname awaits its first DNS resolution it accepts them from any source for up to 30 s. A replayed NAK cannot redirect retransmissions, which always go to the configured peer. But what is replayed from an accepted source, or from anywhere during that grace period, still works: a NAK triggers retransmissions and uses up retransmit attempts, and a META_REQUEST or FULL_STATUS_REQUEST makes the client send its metadata or values again, at most every 5 s or 10 s. After each FULL_STATUS_REQUEST, it also sends once in full what it else leaves out because it has not changed. A copy of a HELLO_ACK can hide that no fleet data arrives any more, for as long as it answers one of the client's last four HELLOs with a `fleet` field: up to about 20 minutes.
 
-Bonding heartbeat probes carry an 8-byte truncated HMAC-SHA256 tag; the server drops unverified probes and the client drops unverified responses. They are not bound to a client, and nothing recognises a copy: the server answers each one to where it comes from, and copies of its answers can make a dead link look alive to the client. Basic (v1) has no control packets and no reliability layer; use it only on trusted or private links.
+Bonding heartbeat probes carry an 8-byte truncated HMAC-SHA256 tag; the server drops unverified probes and the client drops unverified responses. They are not bound to a client: the server also answers a copy, to where it comes from, and the client takes a recorded answer if it waits for one with that number. So copies can make a dead link look alive. Basic (v1) has no control packets and no reliability layer; use it only on trusted or private links.
 
 ---
 

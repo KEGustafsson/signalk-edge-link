@@ -1,6 +1,6 @@
 # Signal K Edge Link — Setup and Operations Guide
 
-How to install the plugin, set up each topology, and run it day to day. This guide matches release 4.5.0 (current: 4.5.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
+How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.0.0 (current: 5.0.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
 
 ![Data Connector Concept](assets/dataconnectorconcept.jpg)
 
@@ -10,7 +10,7 @@ How to install the plugin, set up each topology, and run it day to day. This gui
 2. [How Data Flows](#2-how-data-flows)
 3. [Requirements](#3-requirements)
 4. [Installation](#4-installation)
-5. [Quick Start — Minimal Setup](#5-quick-start--minimal-setup)
+5. [First Connection](#5-first-connection)
 6. [Basic or Advanced](#6-basic-or-advanced)
 7. [Connections](#7-connections)
 8. [Runtime Configuration Files](#8-runtime-configuration-files)
@@ -58,85 +58,15 @@ Diagrams and module responsibilities: [architecture-overview.md](architecture-ov
 
 ## 3. Requirements
 
-- Two Signal K servers with Node.js 24 or later (`node --version`).
-- The client can reach the server's UDP port (default `4446`).
-- The same encryption key on both ends of each connection: 32 ASCII characters, 64 hex characters or 44 base64 characters.
+See the [README](../README.md#requirements).
 
 ## 4. Installation
 
-From the Signal K Admin UI: **Server → Plugin Config** (App Store), search for **Signal K Edge Link**, click **Install**, restart Signal K.
+See the [README](../README.md#install).
 
-From source:
+## 5. First Connection
 
-```bash
-cd ~/.signalk/node_modules
-git clone https://github.com/KEGustafsson/signalk-edge-link.git
-cd signalk-edge-link
-npm install
-npm run build        # compiles TypeScript and builds the web UI into public/
-sudo systemctl restart signalk   # or however your Signal K server is run
-```
-
-## 5. Quick Start — Minimal Setup
-
-Generate one key and use it on both servers:
-
-```bash
-openssl rand -hex 32
-```
-
-In the Signal K Admin UI, open **Server → Plugin Config → Signal K Edge Link** on each server and enable the plugin; it is disabled after install. A fresh install shows one empty client card: configure that card rather than adding a second one (the last card cannot be removed, and an empty card fails validation).
-
-1. **Receiving server (shore):** switch the initial card's type to server. Set **Connection Name** (for example `shore-server`), **UDP Port** `4446`, **Encryption Key**, and **Protocol Version** Advanced. Click **Save**.
-2. **Sending server (vessel):** use the initial client card. Set **Connection Name** (for example `vessel-client`), **Server Address** (hostname or IP of the shore server), the same **UDP Port**, the same key and Advanced. Click **Save**.
-
-Saving restarts an enabled plugin; no separate restart is needed. Each server stores its own connection list, and starts every connection in it.
-
-Receiving server (shore):
-
-```json
-{
-  "connections": [
-    {
-      "name": "shore-server",
-      "serverType": "server",
-      "udpPort": 4446,
-      "secretKey": "<64-hex-key>",
-      "protocolVersion": 3
-    }
-  ]
-}
-```
-
-Sending server (vessel):
-
-```json
-{
-  "connections": [
-    {
-      "name": "vessel-client",
-      "serverType": "client",
-      "udpAddress": "shore.example.com",
-      "udpPort": 4446,
-      "secretKey": "<64-hex-key>",
-      "protocolVersion": 3
-    }
-  ]
-}
-```
-
-The default `protocolVersion` is `1` (Basic). Set `3` (Advanced) explicitly.
-
-3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**, or **Waiting** while the boat has no data to send. Otherwise the page says why and what to do. From the command line:
-
-```bash
-curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://vessel:3000/plugins/signalk-edge-link/metrics \
-  | jq '{sent:.stats.deltasSent, encErr:.stats.encryptionErrors, ready:.status.readyToSend}'
-curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://shore:3000/plugins/signalk-edge-link/metrics \
-  | jq '{rcvd:.stats.deltasReceived, encErr:.stats.encryptionErrors}'
-```
-
-The token header is needed only when a management token is configured ([section 14](#14-keys-and-access-control)).
+The steps and the configuration of both servers are in the [README](../README.md#quick-start). The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
 
 ## 6. Basic or Advanced
 
@@ -176,7 +106,7 @@ Edit them in the dashboard, or with `GET`/`POST /plugins/signalk-edge-link/conne
 
 ## 9. Topology: Point to Point
 
-One client sends to one server. The [Quick Start](#5-quick-start--minimal-setup) configuration is the minimal form. For a WAN link, add to the client:
+One client sends to one server. The [quick start](../README.md#quick-start) configuration is the minimal form. For a WAN link, add to the client:
 
 ```json
 {
@@ -335,7 +265,7 @@ Security model, limits and hardening: [security.md](security.md).
 
 ## 15. Dashboard and Status
 
-- **Dashboard:** `http://<signalk-host>:3000/signalk-edge-link/` says for each connection whether it works and what to do if it does not, and holds what a client sends, manual failover and every counter. Description: [web-ui.md](web-ui.md).
+- **Dashboard:** `http://<signalk-host>:3000/signalk-edge-link/` shows the state of each connection and what to do about a problem, and holds what a client sends, manual failover and the counters. Description: [web-ui.md](web-ui.md).
 - **`N/A`** on RTT, jitter or link quality means the link has not been measured yet, not a zero. A client measures from its first timed ACK; a server shows what its clients report.
 - **`GET /status`** summarizes all instances: `healthy`, `status`, `lastError`, `errorCounts`, `recentErrors`.
 - **`GET /connections`** lists connections with their `id` and diagnosis; `GET /connections/:id/metrics` returns one connection's metrics.
@@ -363,7 +293,7 @@ Every metric, its meaning and the Prometheus names and scrape config: [metrics.m
 
 | Method                                                             | Applies                                  |
 | ------------------------------------------------------------------ | ---------------------------------------- |
-| Admin UI configuration panel, **Save**                             | Plugin restarts                          |
+| Admin UI configuration panel, **Save Changes**                     | Plugin restarts                          |
 | `POST /plugin-config`, `POST/PUT/DELETE /instances`                | Plugin restarts                          |
 | Runtime config files ([section 8](#8-runtime-configuration-files)) | Without restart, 300 ms after the change |
 | `POST /delta-timer`, `POST /bonding`, `POST /monitoring/alerts`    | Immediately                              |
@@ -379,7 +309,7 @@ CLI commands: [management-tools.md](management-tools.md). Request and response s
 
 Upgrade the plugin from the App Store, or with `git pull && npm install && npm run build` in a source install, then restart Signal K. Upgrade both ends of a link together.
 
-**5.0.0 needs 5.0.0 at the other end.** From this version on, an Advanced (v3) client and server refuse the packets of earlier versions ([why](security.md#packet-authentication)). So upgrade the vessels, the shore server and every relay between them at the same time: with an earlier version at one end, the server takes no data, or the client no answers. The [dashboard](web-ui.md#2-dashboard) names that end. (It cannot if `authenticatedHeaders` was switched off at a server with the earlier version: then it says that nothing answers.) Nothing has to be changed in the configuration. The settings `authenticatedHeaders` and `epochBoundAuth` no longer exist, and are ignored if they are still there. Basic (v1) links are not affected.
+**5.0.0 needs 5.0.0 at the other end.** From this version on, an Advanced (v3) client and server refuse the packets of earlier versions, apart from bonding probes ([why](security.md#packet-authentication)). So upgrade the vessels, the shore server and every relay between them at the same time: with an earlier version at one end, the server takes no data, or the client no answers. The [dashboard](web-ui.md#2-dashboard) names that end. (It cannot if `authenticatedHeaders` was switched off at a server with the earlier version: then it says that nothing answers.) Nothing has to be changed in the configuration. The settings `authenticatedHeaders` and `epochBoundAuth` no longer exist, and are ignored if they are still there. Basic (v1) links are not affected.
 
 If one end cannot be upgraded yet, go back to the earlier version at the other end, too. With fleet sharing, also restart Signal K at the end that was not upgraded, or it refuses the vessel for 5 minutes. The configuration works with both. When 5.0.0 saves it, the two settings that no longer exist are left out: if you had changed them, set them again.
 

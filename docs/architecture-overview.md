@@ -1,6 +1,6 @@
 # Signal K Edge Link — Architecture Overview
 
-Source modules and the client and server data flow. Installation and configuration are in [GUIDE.md](GUIDE.md); topologies (point to point, hub, bonding, relay chain, fleet sharing) are in the project [README](../README.md#topologies); wire format is in [protocol-v3-spec.md](protocol-v3-spec.md).
+Source modules and the client and server data flow. Installation and the first connection are in the project [README](../README.md#install), the settings in [configuration-reference.md](configuration-reference.md); topologies (point to point, hub, bonding, relay chain, fleet sharing) are in the [README](../README.md#topologies); wire format is in [protocol-v3-spec.md](protocol-v3-spec.md).
 
 One Signal K server runs any number of connections. Each connection is either a **client** (subscribes to local data and sends it) or a **server** (receives and writes it into the local Signal K tree), with its own key, port and protocol mode (Basic v1 or Advanced v3, see [protocol-v3.md](protocol-v3.md)). A relay is one Signal K server with a server connection and a client connection; each hop is an independent link.
 

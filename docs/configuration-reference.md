@@ -1,6 +1,6 @@
 # Signal K Edge Link — Configuration Reference
 
-Every setting with its default, valid range and validation rule. Setup steps: [GUIDE.md quick start](GUIDE.md#5-quick-start--minimal-setup). Example files: [`samples/`](../samples/).
+Every setting with its default, valid range and validation rule. Setup steps: [README quick start](../README.md#quick-start). Example files: [`samples/`](../samples/).
 
 All tables use the same columns. "Both ends" means the client and the server of one connection must use the same value. A key or `protocolVersion` mismatch drops every packet; the encoding settings below say what the receiver needs.
 

@@ -57,7 +57,7 @@ RTT comes from an external ping monitor. v1 clients require `testAddress` and `t
 
 ## v3 — Reliable, authenticated transport
 
-Every v3 packet starts with a 15-byte header: magic `SK`, version `0x03`, packet type, flags, uint32 sequence, uint32 payload length and a CRC16 of the first 13 bytes ([spec §2](protocol-v3-spec.md#2-packet-format)). It ends with a 16-byte HMAC tag. Between them, DATA and METADATA carry an encrypted payload, `[12B IV][ciphertext][16B GCM tag]`, and control packets a plaintext one; FLEET_DATA puts a stream ID before its encrypted data. Per-type layouts are in [spec §3](protocol-v3-spec.md#3-packet-types).
+Every v3 packet except a [bonding probe](bonding.md) starts with a 15-byte header: magic `SK`, version `0x03`, packet type, flags, uint32 sequence, uint32 payload length and a CRC16 of the first 13 bytes ([spec §2](protocol-v3-spec.md#2-packet-format)). It ends with a 16-byte HMAC tag. Between them, DATA and METADATA carry an encrypted payload, `[12B IV][ciphertext][16B GCM tag]`, and control packets a plaintext one; FLEET_DATA puts a stream ID before its encrypted data. Per-type layouts are in [spec §3](protocol-v3-spec.md#3-packet-types).
 
 ### Packet types
 

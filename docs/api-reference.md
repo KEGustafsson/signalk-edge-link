@@ -2,7 +2,7 @@
 
 > **Base path:** `/plugins/signalk-edge-link`  
 > **Rate limit:** 120 requests/minute/IP → HTTP 429  
-> **API version tracked (current: 4.5.0)** — see CHANGELOG.md for endpoint changes between releases
+> **API version tracked (current: 5.0.0)** — see CHANGELOG.md for endpoint changes between releases
 
 ---
 
@@ -325,7 +325,7 @@ All instances: `[{ id, name, type, port, address, protocolVersion, status, healt
 | Field      | Content                                                                                                                                               |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `level`    | `ok`, `idle` (nothing wrong, nothing moving), `attention` or `down`                                                                                   |
-| `headline` | The level in words                                                                                                                                    |
+| `headline` | What the dashboard shows: for example `Sending data`, or the title of the first finding when `level` is not `ok`                                      |
 | `checks`   | `running`, `contact` and `data`, in that order, each with a `label` and a `state`: `pass`, `waiting`, `fail`, or `unknown` when this side cannot tell |
 | `findings` | Most severe first, each with `code`, `severity`, `title`, `detail` and `steps`. A finding with severity `info` does not affect `level`                |
 

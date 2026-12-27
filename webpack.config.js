@@ -80,8 +80,7 @@ module.exports = (env, argv) => {
 
       new HtmlWebpackPlugin({
         template: "./src/webapp/index.html",
-        filename: "index.html",
-        title: "SignalK Edge Link Configuration"
+        filename: "index.html"
       }),
 
       new CopyWebpackPlugin({

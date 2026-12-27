@@ -4,7 +4,7 @@
 
 Protocol v3 replaced v2 in signalk-edge-link 3.0.0. It is not the default: a connection without `protocolVersion` is Basic (v1), so select Advanced (v3) for every new connection. The encrypted data payload is **identical to v2**. v3 adds two HMAC-SHA256 layers keyed by the shared `secretKey`:
 
-1. **Control packets** (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_REQUEST) carry a 16-byte tag. This closes the v2 forgery surface: forged FULL_STATUS_REQUEST replay amplification, forged NAK retransmit storms, forged HELLO sessions.
+1. **Control packets** (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_REQUEST) carry a 16-byte tag. This closes the v2 forgery surface: forged FULL_STATUS_REQUESTs that make the client send all its values again, forged NAK retransmit storms, forged HELLO sessions.
 2. **DATA and METADATA** carry the same tag, which binds the header (type, flags, sequence, length) to the encrypted payload, so an on-path attacker cannot alter it. This adds 16 bytes per packet.
 
 The upgrade needs no new key material. Both peers must agree on `protocolVersion: 3`.
@@ -34,7 +34,7 @@ The v2 wire protocol was removed in 3.0.0; a 3.0.0+ build cannot select it. See 
 
 ### Step 1: Upgrade the plugin on both peers
 
-Update from the Signal K App Store, or for a source install pull and rebuild as in [GUIDE.md](../GUIDE.md#4-installation).
+Update from the Signal K App Store, or for a source install pull and rebuild as in [GUIDE.md](../GUIDE.md#18-upgrades-and-migration).
 
 **Both sides must run Advanced (v3) with the same key and the same plugin version** ([GUIDE.md](../GUIDE.md#18-upgrades-and-migration)). A peer left on Basic, or with another key, breaks the link and no data flows: a different `secretKey` or `stretchAsciiKey` shows in the server's `encryptionErrors`, a protocol mismatch in `malformedPackets` ([troubleshooting.md](../troubleshooting.md)). Change both ends in the same maintenance window.
 
