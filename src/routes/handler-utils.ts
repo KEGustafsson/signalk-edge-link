@@ -46,10 +46,10 @@ export async function storeAndRestart(
   { pluginRef }: RouteContext,
   configuration: Record<string, unknown>
 ): Promise<void> {
-  const before = pluginRef._currentOptions;
+  const live = pluginRef._currentOptions;
   // Await so a promise-returning restart handler (tests, future server versions) surfaces failures.
   await pluginRef._restartPlugin!(configuration);
-  if (before && pluginRef._currentOptions === before) {
+  if (pluginRef._currentOptions === live) {
     throw new Error("signalk-server did not store the configuration; its own error is above");
   }
 }

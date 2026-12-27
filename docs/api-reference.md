@@ -185,7 +185,7 @@ When the config cannot be stored, the response is `500 Failed to save configurat
 
 - `"restarting": true`: the plugin restarts with it. The [status of the connections](#connection-health) shows whether they start.
 - `"switchedOff": true`: the plugin is switched off and stays off. A new `managementApiToken` counts at once.
-- Both `false`: the server gave the plugin no way to restart. It runs on with its previous config until somebody restarts it.
+- Both `false`: the server gave the plugin no way to restart. The plugin runs on with its previous config until somebody restarts it.
 
 ---
 

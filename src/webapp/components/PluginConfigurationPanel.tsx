@@ -18,7 +18,7 @@ import {
   readStoredToken,
   storeToken
 } from "../utils/authToken";
-import { forgetNotice, readNotice, reloadWith } from "../utils/reload";
+import { forgetNotice, readNotice, reloadPage, reloadWith } from "../utils/reload";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -873,8 +873,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [inlineValidationMessage, setInlineValidationMessage] = useState<string | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
   const [isDirty, setIsDirty] = useState(false);
-  // Set by a save after which the page could not load again by itself.
+  // Set by a save after which this page sends another token than the server asks for. Loaded again,
+  // it could not read its settings, so that waits until the user leaves the panel.
   const [mustReload, setMustReload] = useState(false);
+  useEffect(() => (mustReload ? reloadPage : undefined), [mustReload]);
+  const formRef = useRef<HTMLFieldSetElement>(null);
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
   const [authRequired, setAuthRequired] = useState(false);
@@ -1082,16 +1085,17 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       // The page of Signal K holds the settings from before the save, and its switch "Enabled"
       // would write them back. So this is needed also when another plugin is on the screen by now.
       // The notice is lost then, and so are entries there.
-      if (hasAccess) {
+      if (hasAccess || !formRef.current) {
         reloadWith({ message, tokenNote: note });
         return;
       }
-      // Loaded again, the page could not read its settings.
       setMustReload(true);
       setSaveStatus({ type: "success", message });
       setIsDirty(false);
+      setAuthRequired(false);
       setTokenNote(note);
       setHasStoredToken(readStoredToken() !== "");
+      loadedTokenRef.current = managementApiToken;
     } catch (err: unknown) {
       setSaveStatus({ type: "error", message: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -1119,7 +1123,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           />
         )}
         <button type="button" className="skel-btn skel-btn-secondary" onClick={loadAgain}>
-          Load again
+          Try again
         </button>
       </div>
     );
@@ -1128,6 +1132,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   return (
     // The page loads again after a save, so nothing can be entered while one is under way.
     <fieldset
+      ref={formRef}
       className="skel-config"
       aria-label="Settings of Signal K Edge Link"
       disabled={saveStatus?.type === "saving"}
@@ -1150,8 +1155,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
       {mustReload && (
         <div className="skel-alert skel-alert-error">
-          Load this page again before you use the switch &quot;Enabled&quot;. It would store the
-          settings from before the last save.
+          Load this page again before you use the switch &quot;Enabled&quot;. It may still have the
+          settings from before the save.
         </div>
       )}
 

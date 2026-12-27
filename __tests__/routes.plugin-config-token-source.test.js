@@ -8,7 +8,7 @@
  */
 
 const createRoutes = require("../lib/routes");
-const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
+const { makeRouter, invoke, makeReq, makeRestart } = require("./helpers/route-harness");
 
 const ENV = "SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN";
 const KEY = "0123456789abcdef0123456789abcdef";
@@ -33,7 +33,7 @@ function setup(pluginRefExtras) {
   const router = makeRouter();
   const pluginRef = { _currentOptions: null, ...pluginRefExtras };
   createRoutes(app, registry, pluginRef).registerWithRouter(router);
-  return { router, app, pluginRef };
+  return { router, app };
 }
 
 function save(router, headers = {}) {
@@ -72,7 +72,7 @@ describe("POST /plugin-config says which management token counts:", () => {
   });
 
   test("is false without the environment variable", async () => {
-    const { router } = setup({ _restartPlugin: jest.fn(() => Promise.resolve()) });
+    const { router } = setup({ _currentOptions: {}, _restartPlugin: makeRestart() });
     const res = await save(router);
     expect(res.statusCode).toBe(200);
     expect(res.body.managementTokenFromEnvironment).toBe(false);
@@ -80,7 +80,7 @@ describe("POST /plugin-config says which management token counts:", () => {
 
   test("is true when the environment variable is set, without revealing it", async () => {
     process.env[ENV] = "env-secret";
-    const { router } = setup({ _restartPlugin: jest.fn(() => Promise.resolve()) });
+    const { router } = setup({ _currentOptions: {}, _restartPlugin: makeRestart() });
     const res = await save(router, { "x-edge-link-token": "env-secret" });
     expect(res.statusCode).toBe(200);
     expect(res.body.managementTokenFromEnvironment).toBe(true);
@@ -101,6 +101,13 @@ describe("POST /plugin-config says which management token counts:", () => {
   const OLD_COUNTS = [401, 200, 401];
   const NEW_COUNTS = [401, 401, 200];
   const live = { managementApiToken: "old-token" };
+  let configuration;
+  // Signal K's own handler. When it returns, the plugin has stopped; it starts again later.
+  function storesAndStops(saved) {
+    configuration = saved;
+    this._currentOptions = null;
+  }
+  const onlyLogs = () => undefined;
   test.each([
     [
       "is switched off",
@@ -111,14 +118,14 @@ describe("POST /plugin-config says which management token counts:", () => {
     ],
     [
       "restarts",
-      { _currentOptions: live, _restartPlugin: "stores and stops" },
+      { _currentOptions: live, _restartPlugin: storesAndStops },
       { success: true, restarting: true, switchedOff: false },
       /Plugin restarting/,
       NEW_COUNTS
     ],
     [
       "goes on because the disk is full",
-      { _currentOptions: live, _restartPlugin: "only logs" },
+      { _currentOptions: live, _restartPlugin: onlyLogs },
       { success: false, error: "Failed to save configuration" },
       undefined,
       OLD_COUNTS
@@ -133,22 +140,13 @@ describe("POST /plugin-config says which management token counts:", () => {
   ])(
     "a plugin that %s after the save says so, and which token counts",
     async (_name, state, expected, message, statuses) => {
-      const { router, app, pluginRef } = setup(state);
-      let configuration = { connections: [connection], managementApiToken: "old-token" };
+      const { router, app } = setup(state);
+      configuration = { connections: [connection], managementApiToken: "old-token" };
       app.readPluginOptions = () => ({ configuration });
       app.savePluginOptions = (saved, done) => {
         configuration = saved;
         done(null);
       };
-      // Signal K's own handler. When it returns, the plugin has stopped; it starts again later.
-      if (state._restartPlugin === "stores and stops") {
-        pluginRef._restartPlugin = (saved) => {
-          configuration = saved;
-          pluginRef._currentOptions = null;
-        };
-      } else if (state._restartPlugin) {
-        pluginRef._restartPlugin = () => undefined;
-      }
       const { statusCode, body } = await save(router, { authorization: "Bearer old-token" });
       expect(statusCode).toBe(expected.success ? 200 : 500);
       expect(body).toMatchObject(expected);

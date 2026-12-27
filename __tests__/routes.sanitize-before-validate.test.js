@@ -14,6 +14,7 @@
  */
 
 const connectionsRoutes = require("../lib/routes/connections");
+const { makeRestart } = require("./helpers/route-harness");
 
 function makeRouterCollector() {
   const routes = [];
@@ -58,7 +59,7 @@ function findHandler(router, method, path) {
   return route.handlers.at(-1);
 }
 
-function registerRoutes({ getCurrentConnectionsConfig, restartCapture, getBundleById }) {
+function registerRoutes({ getCurrentConnectionsConfig, restart, getBundleById }) {
   const router = makeRouterCollector();
   connectionsRoutes.register(router, {
     rateLimitMiddleware: (req, res, next) => next(),
@@ -72,11 +73,7 @@ function registerRoutes({ getCurrentConnectionsConfig, restartCapture, getBundle
     buildFullMetricsResponse: () => ({}),
     pluginRef: {
       _currentOptions: { connections: getCurrentConnectionsConfig() },
-      async _restartPlugin(config) {
-        restartCapture.lastConfig = config;
-        // As signalk-server does: when it returns, the plugin has stopped.
-        this._currentOptions = null;
-      }
+      _restartPlugin: restart
     },
     authorizeManagement: () => true,
     managementAuthMiddleware: () => (req, res, next) => next(),
@@ -90,10 +87,10 @@ function registerRoutes({ getCurrentConnectionsConfig, restartCapture, getBundle
 
 describe("POST /instances — sanitize before validate ordering (regression for 98db6d8)", () => {
   test("accepts a v3 config that carries stray v1-only fields", async () => {
-    const restartCapture = {};
+    const restart = makeRestart();
     const router = registerRoutes({
       getCurrentConnectionsConfig: () => [],
-      restartCapture
+      restart
     });
     const handler = findHandler(router, "post", "/instances");
     const res = makeResponse();
@@ -122,8 +119,7 @@ describe("POST /instances — sanitize before validate ordering (regression for 
     // in the error message would indicate the order was flipped.
     expect(res.statusCode).toBe(201);
     // The persisted config must have v1-only fields stripped.
-    const persisted = restartCapture.lastConfig;
-    expect(persisted).toBeDefined();
+    const [persisted] = restart.mock.calls[0];
     const persistedConn = Array.isArray(persisted.connections)
       ? persisted.connections[0]
       : persisted;
@@ -145,7 +141,7 @@ describe("PUT /instances/:id — sanitize before validate ordering (regression f
       testAddress: "remains.from.v1",
       testPort: 80
     };
-    const restartCapture = {};
+    const restart = makeRestart();
     const router = registerRoutes({
       getCurrentConnectionsConfig: () => [existingConfig],
       getBundleById: () => ({
@@ -153,7 +149,7 @@ describe("PUT /instances/:id — sanitize before validate ordering (regression f
         name: "Existing",
         state: { instanceId: "existing", options: existingConfig }
       }),
-      restartCapture
+      restart
     });
     const handler = findHandler(router, "put", "/instances/:id");
     const res = makeResponse();
@@ -170,8 +166,7 @@ describe("PUT /instances/:id — sanitize before validate ordering (regression f
     );
 
     expect(res.statusCode).toBe(200);
-    const persisted = restartCapture.lastConfig;
-    expect(persisted).toBeDefined();
+    const [persisted] = restart.mock.calls[0];
     const persistedConn = Array.isArray(persisted.connections)
       ? persisted.connections[0]
       : persisted;

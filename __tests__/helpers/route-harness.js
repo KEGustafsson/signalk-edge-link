@@ -78,9 +78,9 @@ function makeReq(body = {}, overrides = {}) {
   };
 }
 
-/** Like signalk-server's restart handler: when it returns, the plugin has stopped. */
+/** A method for `pluginRef`, like signalk-server's: when it returns, the plugin has stopped. */
 function makeRestart() {
-  return jest.fn(async function restart() {
+  return jest.fn(function restart() {
     this._currentOptions = null;
   });
 }

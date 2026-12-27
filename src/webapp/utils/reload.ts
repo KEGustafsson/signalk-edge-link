@@ -14,13 +14,17 @@ function replaceState(state: object): void {
   }
 }
 
+export function reloadPage(): void {
+  window.location.reload();
+}
+
 /**
  * Loads the page again. The notice waits in the history entry of the page: that stays through a
  * reload, also in a browser that blocks its storage.
  */
 export function reloadWith(notice: Notice): void {
   replaceState({ ...window.history.state, [KEY]: notice });
-  window.location.reload();
+  reloadPage();
 }
 
 /**
