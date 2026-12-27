@@ -123,6 +123,8 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 ## Monitoring and management
 
+![The dashboard of a server that receives data from three boats](docs/assets/edge-dashboard.png)
+
 - **Dashboard:** `/signalk-edge-link/`, also under **Webapps**, says whether each connection works and what to do if it does not. See [`docs/web-ui.md`](docs/web-ui.md).
 - **REST API and Prometheus:** under `/plugins/signalk-edge-link`, for example `GET /metrics` and `GET /prometheus`. See [`docs/api-reference.md`](docs/api-reference.md) and [`docs/metrics.md`](docs/metrics.md).
 - **CLI:** `edge-link-cli help` manages instances and bonding. Run it from the plugin directory (`~/.signalk/node_modules/signalk-edge-link`) as `npm run cli -- help` or `node lib/bin/edge-link-cli.js help`. An App Store install also links `~/.signalk/node_modules/.bin/edge-link-cli`; a source install does not. See [`docs/management-tools.md`](docs/management-tools.md).

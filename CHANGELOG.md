@@ -45,7 +45,7 @@ that, boats, shore server and relays need this version at the same time.
   A connection opens on an overview with its status, data rate and estimated
   data use per day, in Advanced mode also delay and loss; what a client sends
   and the full counters have their own pages. It works on a phone, and each page
-  has its own address.
+  has its own address. The Webapps list now calls it "Edge Link".
 
 ### Fixed
 

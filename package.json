@@ -7,6 +7,7 @@
     "lib/",
     "public/",
     "CHANGELOG.md",
+    "docs/assets/edge-dashboard.png",
     "docs/assets/edge-plugin-config.jpg"
   ],
   "keywords": [
@@ -18,8 +19,9 @@
   ],
   "signalk": {
     "appIcon": "./icons/icon-72x72.png",
-    "displayName": "Edge Link Configuration",
+    "displayName": "Edge Link",
     "screenshots": [
+      "./docs/assets/edge-dashboard.png",
       "./docs/assets/edge-plugin-config.jpg"
     ]
   },
