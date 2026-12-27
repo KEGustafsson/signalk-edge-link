@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { API_BASE } from "../../utils";
 import { useApi, ApiError } from "../../hooks/useApi";
+import { startAfterFirstSave } from "../../utils/startPlugin";
 import { Card, StatItem } from "./shared";
 
 interface Props {
@@ -75,10 +76,9 @@ export function ConfigFileEditorCard({
       }
 
       onConfigSaved(parsed);
+      const { message } = result.restarting === false ? await startAfterFirstSave() : result;
       onNotify(
-        result.message
-          ? String(result.message)
-          : "Plugin configuration saved. Refresh to apply changes.",
+        message ? String(message) : "Plugin configuration saved. Refresh to apply changes.",
         "success"
       );
     } catch (err: unknown) {

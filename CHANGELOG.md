@@ -96,6 +96,11 @@ time: boats, shore server and relays.
   `pathThrottle`, raised and cleared no link alarms, and did not answer when a server
   asked for all values or metadata. Other boats still refuse the data of a boat whose
   clock was set back until it has caught up.
+- The first save after the install left the plugin off, and the page showed no switch to
+  turn it on until it was loaded again. The first save starts it now.
+- With the plugin switched off, a change on the settings page was lost when it was switched
+  on right after the save. Before Signal K 2.28, load the page again first, as the message
+  after the save says.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

@@ -18,6 +18,7 @@ import {
   readStoredToken,
   storeToken
 } from "../utils/authToken";
+import { startAfterFirstSave } from "../utils/startPlugin";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -1041,10 +1042,15 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
       const body = await res.json();
       if (res.ok && body.success) {
-        setSaveStatus({
-          type: "success",
-          message: body.message || "Configuration saved. Plugin restarting..."
-        });
+        // Only an explicit `restarting: false` means that the plugin is not running.
+        const { started, message } =
+          body.restarting === false
+            ? await startAfterFirstSave()
+            : {
+                started: true,
+                message: body.message || "Configuration saved. Plugin restarting..."
+              };
+        setSaveStatus({ type: "success", message });
         setIsDirty(false);
         setAuthRequired(false);
         // The restarted plugin enforces the new token, and this browser would
@@ -1057,8 +1063,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         ) {
           const outcome = adoptSavedToken(newToken, {
             envOverrides: body.managementTokenFromEnvironment === true,
-            // Only an explicit `restarting: false` (save-only) keeps the old token.
-            restarting: body.restarting !== false
+            restarting: started
           });
           if (outcome.stored) setHasStoredToken(true);
           setTokenNote(outcome.note);
