@@ -33,6 +33,14 @@ Signal K Edge Link is a Signal K plugin that transfers vessel deltas between Sig
 9. **Validate before finalizing.** Run the narrowest relevant checks first, then broader checks when scope warrants it.
 10. **Finish with evidence.** Report exact commands run, observed outcomes, known limitations, residual risks, and any deferred follow-up.
 
+## Lean code
+
+- Fix what is reported or asked for. Leave everything else as it is in the last release.
+- Look for a simpler idea before you add a rule for a special case.
+- When a review finds a problem in code that the task does not need, take that code out instead of repairing it.
+- Document a rare limit instead of adding code for it, unless somebody could lose data or get access that they should not have.
+- Before each push, look at the size of the change: `git diff --shortstat origin/main -- src`. If a review comment makes it grow, look for a simpler fix first.
+
 ## Required startup workflow for every task
 
 1. Read the user request and identify whether it is planning-only, docs-only, code, test, review, or release work.
