@@ -4,7 +4,7 @@
 
 Protocol v3 replaced v2 in signalk-edge-link 3.0.0. It is not the default: a connection without `protocolVersion` is Basic (v1), so select Advanced (v3) for every new connection. The encrypted data payload is **identical to v2**. v3 adds two HMAC-SHA256 layers keyed by the shared `secretKey`:
 
-1. **Control packets** (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_REQUEST) carry a 16-byte tag. This closes the v2 forgery surface: forged FULL_STATUS_REQUEST replay amplification, forged NAK retransmit storms, forged HELLO sessions.
+1. **Control packets** (ACK, NAK, HEARTBEAT, HELLO, META_REQUEST, FULL_STATUS_REQUEST) carry a 16-byte tag. This closes the v2 forgery surface: forged FULL_STATUS_REQUESTs that make the client send all its values again, forged NAK retransmit storms, forged HELLO sessions.
 2. **DATA and METADATA** carry the same tag, which binds the header (type, flags, sequence, length) to the encrypted payload, so an on-path attacker cannot alter it. This adds 16 bytes per packet.
 
 The upgrade needs no new key material. Both peers must agree on `protocolVersion: 3`.

@@ -87,8 +87,8 @@ openssl rand -hex 32
 
 In the Signal K Admin UI, open **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) on each server and enable the plugin; it is disabled after install. A fresh install shows one empty client card: configure that card rather than adding a second one (the last card cannot be removed, and an empty card fails validation).
 
-1. **Receiving server (shore):** switch the initial card's type to server. Set **Connection Name** (for example `shore-server`), **UDP Port** `4446`, **Encryption Key**, and **Protocol Version** Advanced. Click **Save**.
-2. **Sending server (vessel):** use the initial client card. Set **Connection Name** (for example `vessel-client`), **Server Address** (hostname or IP of the shore server), the same **UDP Port**, the same key and Advanced. Click **Save**.
+1. **Receiving server (shore):** switch the initial card's type to server. Set **Connection Name** (for example `shore-server`), **UDP Port** `4446`, **Encryption Key**, and **Protocol Version** Advanced. Click **Save Changes**.
+2. **Sending server (vessel):** use the initial client card. Set **Connection Name** (for example `vessel-client`), **Server Address** (hostname or IP of the shore server), the same **UDP Port**, the same key and Advanced. Click **Save Changes**.
 
 Saving restarts an enabled plugin; no separate restart is needed. Each server stores its own connection list, and starts every connection in it.
 
@@ -127,7 +127,7 @@ Sending server (vessel):
 
 The default `protocolVersion` is `1` (Basic). Set `3` (Advanced) explicitly.
 
-3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. Both connections should read **Working**, or **Waiting** while the boat has no data to send. Otherwise the page says why and what to do. From the command line:
+3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. The sending server should say **Sending data**, the receiving server **Receiving data**. Otherwise the page says why and what to do. From the command line:
 
 ```bash
 curl -s -H "X-Edge-Link-Token: $SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN" http://vessel:3000/plugins/signalk-edge-link/metrics \
@@ -335,7 +335,7 @@ Security model, limits and hardening: [security.md](security.md).
 
 ## 15. Dashboard and Status
 
-- **Dashboard:** `http://<signalk-host>:3000/signalk-edge-link/` says for each connection whether it works and what to do if it does not, and holds what a client sends, manual failover and every counter. Description: [web-ui.md](web-ui.md).
+- **Dashboard:** `http://<signalk-host>:3000/signalk-edge-link/` shows the state of each connection and what to do about a problem, and holds what a client sends, manual failover and the counters. Description: [web-ui.md](web-ui.md).
 - **`N/A`** on RTT, jitter or link quality means the link has not been measured yet, not a zero. A client measures from its first timed ACK; a server shows what its clients report.
 - **`GET /status`** summarizes all instances: `healthy`, `status`, `lastError`, `errorCounts`, `recentErrors`.
 - **`GET /connections`** lists connections with their `id` and diagnosis; `GET /connections/:id/metrics` returns one connection's metrics.
@@ -363,7 +363,7 @@ Every metric, its meaning and the Prometheus names and scrape config: [metrics.m
 
 | Method                                                             | Applies                                  |
 | ------------------------------------------------------------------ | ---------------------------------------- |
-| Admin UI configuration panel, **Save**                             | Plugin restarts                          |
+| Admin UI configuration panel, **Save Changes**                     | Plugin restarts                          |
 | `POST /plugin-config`, `POST/PUT/DELETE /instances`                | Plugin restarts                          |
 | Runtime config files ([section 8](#8-runtime-configuration-files)) | Without restart, 300 ms after the change |
 | `POST /delta-timer`, `POST /bonding`, `POST /monitoring/alerts`    | Immediately                              |
