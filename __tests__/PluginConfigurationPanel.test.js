@@ -1158,7 +1158,15 @@ describe("PluginConfigurationPanel", () => {
         /gets another one/,
         "new-token"
       ],
-      ["a failed save", "", makeErr(500, "Disk full"), "error", "Disk full", null, null]
+      [
+        "a failed save",
+        "",
+        makeErr(500, "Disk full"),
+        "error",
+        "The last save ended with an error: Disk full",
+        null,
+        null
+      ]
     ])(
       "a panel that is closed leaves it to the next one to tell what %s has led to",
       async (_name, injected, response, type, message, note, token) => {

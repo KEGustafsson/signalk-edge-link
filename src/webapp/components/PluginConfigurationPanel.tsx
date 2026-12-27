@@ -1118,7 +1118,10 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setSaveStatus({ type: "error", message });
-      if (!formRef.current) tellLater({ type: "error", message, tokenNote: null });
+      if (!formRef.current) {
+        const later = `The last save ended with an error: ${message}`;
+        tellLater({ type: "error", message: later, tokenNote: null });
+      }
     } finally {
       savingRef.current = false;
     }
