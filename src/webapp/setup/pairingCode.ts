@@ -3,7 +3,6 @@ import type { Connection } from "./connections";
 /**
  * A pairing code is the settings for the other end of a connection in one line of text: `EL1`,
  * their JSON in base64, and `=`. The digit changes when an older version would misread a newer code.
- *
  * It contains the encryption key: whoever has it can join the connection.
  */
 export function encodePairingCode(connection: Connection): string {
@@ -21,7 +20,8 @@ export function decodePairingCode(text: string): Connection | null {
     const { serverType, name, udpAddress, udpPort, secretKey, stretchAsciiKey } = JSON.parse(
       new TextDecoder().decode(bytes)
     );
-    if (serverType !== "server" && serverType !== "client") return null;
+    // No key is shorter. The server would replace `[redacted]` by a key that it has stored.
+    if (!["server", "client"].includes(serverType) || !/^\S{32}/.test(secretKey)) return null;
     return { serverType, name, udpAddress, udpPort, secretKey, stretchAsciiKey };
   } catch {
     return null;

@@ -47,7 +47,9 @@ test.each([
   ["nothing", ""],
   ["another text", "hello"],
   ["no settings", `EL1${btoa("null")}`],
-  ["settings of no end", `EL1${btoa('{"udpPort":4446}')}`]
+  ["settings of no end", encodePairingCode({ ...CONNECTION, serverType: undefined })],
+  ["settings without a key", encodePairingCode({ ...CONNECTION, secretKey: undefined })],
+  ["the mark for a stored key", encodePairingCode({ ...CONNECTION, secretKey: "[redacted]" })]
 ])("%s is no code", (_name, text) => {
   expect(decodePairingCode(text)).toBeNull();
 });
