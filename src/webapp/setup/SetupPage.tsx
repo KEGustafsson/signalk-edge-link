@@ -2,14 +2,14 @@ import React, { useEffect, useId, useState } from "react";
 import { useApi } from "../hooks/useApi";
 import { copyText } from "../utils/clipboard";
 import {
+  addConnection,
   Connection,
   DEFAULT_PORT,
   freePort,
   hasCode,
   isServer,
   newKey,
-  readConnections,
-  saveConnection
+  readConnections
 } from "./connections";
 import { decodePairingCode, encodePairingCode } from "./pairingCode";
 
@@ -147,22 +147,25 @@ function ConnectionForm({ start, isFirst, onSave }: FormProps) {
   );
 }
 
-function CodeForm({ onSave }: Pick<FormProps, "onSave">) {
+function CodeForm({ stored, onSave }: { stored: Connection[] } & Pick<FormProps, "onSave">) {
   const [text, setText] = useState("");
   const start = decodePairingCode(text);
+  const isHere = stored.some((c) => c.secretKey === start?.secretKey);
   return (
     <>
       <div className="panel">
         <CodeArea value={text} onChange={(event) => setText(event.target.value)} />
         <span role="status">
-          {start
-            ? isServer(start)
-              ? "This server will receive."
-              : "This server will send."
-            : text && "The code is not complete. Copy all of it, from EL1 to the = at the end."}
+          {!start
+            ? text && "The code is not complete. Copy all of it, from EL1 to the = at the end."
+            : isHere
+              ? "This server has this connection already. Use the code on the other server, or change the connection on the settings page."
+              : isServer(start)
+                ? "This server will receive."
+                : "This server will send."}
         </span>
       </div>
-      {start && <ConnectionForm key={text} start={start} onSave={onSave} />}
+      {start && !isHere && <ConnectionForm key={text} start={start} onSave={onSave} />}
     </>
   );
 }
@@ -194,8 +197,7 @@ export function SetupPage({ step }: { step: string }) {
     setIsSaving(true);
     setError("");
     try {
-      await saveConnection(request, connection);
-      setChosen(connection);
+      setChosen(await addConnection(request, connection));
     } catch (err: unknown) {
       setError((err as Error).message);
     }
@@ -233,7 +235,7 @@ export function SetupPage({ step }: { step: string }) {
       ) : (
         <fieldset className="setup" disabled={isSaving}>
           {step === "code" ? (
-            <CodeForm onSave={save} />
+            <CodeForm stored={stored} onSave={save} />
           ) : step in STEPS ? (
             <ConnectionForm
               start={

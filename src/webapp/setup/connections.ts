@@ -57,21 +57,16 @@ export async function readConnections(request: Request): Promise<Connection[]> {
   throw new Error("The settings are from an old version. Save them once on the settings page.");
 }
 
-/** Stores one end of a connection, or changes the one with its key, and turns the plugin on. */
-export async function saveConnection(request: Request, connection: Connection): Promise<void> {
+/** Adds one end of a connection, unless an earlier try has stored it, and turns the plugin on. */
+export async function addConnection(request: Request, connection: Connection): Promise<Connection> {
   // First: this has the revision, so the server refuses the save when somebody else saves after it.
   const { configuration } = await ask(request, "/plugin-config");
-  const { connections = [] } = configuration;
-  const stored = await readConnections(request);
-  const at = stored.findIndex((c) => c.secretKey === connection.secretKey);
-  if (at >= 0 && isServer(stored[at]) !== isServer(connection)) {
-    throw new Error("This code is from this server. Use it on the other one.");
+  const stored = (await readConnections(request)).find((c) => c.secretKey === connection.secretKey);
+  if (!stored) {
+    const connections = [...(configuration.connections ?? []), connection];
+    await ask(request, "/plugin-config", { ...configuration, connections });
   }
-  // One that is there keeps its other settings and its key, which somebody may change just now.
-  const { udpAddress, udpPort, stretchAsciiKey, protocolVersion } = connection;
-  if (!connections[at]) connections.push(connection);
-  else Object.assign(connections[at], { udpAddress, udpPort, stretchAsciiKey, protocolVersion });
-  await ask(request, "/plugin-config", { ...configuration, connections });
   const options = await readOptions();
   if (!options.enabled) await ask(fetch, "/config", { ...options, enabled: true });
+  return stored ?? connection;
 }

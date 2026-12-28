@@ -147,49 +147,23 @@ test("a second try after a lost answer finishes the same connection", async () =
   expect(options.enabled).not.toBe(true);
   await enter("UDP port", "5000");
   await press(/^Save and show/);
-  const { secretKey } = (await shownCode())!;
-  expect(connections()).toEqual([expect.objectContaining({ udpPort: 5000, secretKey })]);
+  // The code is for what the first try has stored.
+  const { udpPort, secretKey } = (await shownCode())!;
+  expect(udpPort).toBe(4446);
+  expect(connections()).toEqual([expect.objectContaining({ udpPort, secretKey })]);
   expect(options.enabled).toBe(true);
 });
 
-test("a code that is used again changes only what both ends must agree on", async () => {
-  const other = { ...SHORE, connectionId: "a", secretKey: KEY.toUpperCase() };
-  const own = { name: "My own name", connectionId: "b", bonding: {} };
-  const old = { ...own, serverType: "client", udpAddress: "old.example.com", secretKey: KEY };
-  options = { enabled: true, configuration: { connections: [other, old] } };
-  const shared = { udpAddress: "new.example.com", udpPort: 5000, stretchAsciiKey: true };
-  const code = { ...SHORE, serverType: "client", ...shared };
-  const { unmount } = open("code");
-  await enter("Pairing code", encodePairingCode(code as never));
-  await press("Connect");
-  await screen.findByText(/^Saved/);
-  expect(connections()).toEqual([other, { ...code, protocolVersion: 3, ...own }]);
-  unmount();
-
-  // It is of no use at its own end.
-  open("code");
-  await enter("Pairing code", encodePairingCode(SHORE as never));
-  await press("Connect");
-  expect(await screen.findByRole("alert")).toHaveTextContent("This code is from this server.");
-  expect(connections()).toHaveLength(2);
-});
-
-test("a key that somebody changes at the same moment stays", async () => {
-  const old = { ...SHORE, serverType: "client", connectionId: "a" };
-  options = { enabled: true, configuration: { connections: [old] } };
-  let looks = 0;
-  global.fetch = jest.fn((url: string, init?: RequestInit) => {
-    const res = server(url, init);
-    if (/\/config$/.test(url) && ++looks === 2) connections()[0].secretKey = "new";
-    return Promise.resolve(res);
-  }) as never;
-  open("code");
-  await enter("Pairing code", CODE);
-  await enter("Address of the server that receives", "shore.example.com");
-  await press("Connect");
-  await screen.findByText(/^Saved/);
-  expect(connections()).toEqual([expect.objectContaining({ secretKey: "new" })]);
-});
+test.each(["server", "client"])(
+  "a code for a %s adds nothing when its connection is here already",
+  async (serverType) => {
+    options = { configuration: { connections: [{ ...SHORE, connectionId: "a" }] } };
+    open("code");
+    await enter("Pairing code", encodePairingCode({ ...SHORE, serverType } as never));
+    expect(screen.getByText(/^This server has this connection already/)).toBeVisible();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  }
+);
 
 test.each([
   ["no answer to everybody", 429, /^HTTP 429/],
@@ -204,11 +178,11 @@ test.each([
 });
 
 test.each([
-  ["before", /\/plugin-config$/],
-  ["after", /\/config$/]
+  ["before", /\/plugin-config$/, /^Saved/],
+  ["after", /\/config$/, "Somebody has changed them."]
 ])(
   "another page saves the same connection just %s this one looks what is stored",
-  async (_, path) => {
+  async (_, path, result) => {
     const theirs = { connections: [{ ...SHORE, serverType: "client" }] };
     let reads = 0;
     global.fetch = jest.fn((url: string, init?: RequestInit) => {
@@ -221,8 +195,8 @@ test.each([
     await enter("Pairing code", CODE);
     await enter("Address of the server that receives", "shore.example.com");
     await press("Connect");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Somebody has changed them.");
-    expect(options.configuration).toBe(theirs);
+    expect(await screen.findByText(result)).toBeVisible();
+    expect(options.configuration).toEqual(theirs);
   }
 );
 
