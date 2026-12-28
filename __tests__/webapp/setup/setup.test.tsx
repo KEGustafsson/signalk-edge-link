@@ -103,6 +103,9 @@ test("a new server receives, and the code sets up the boat", async () => {
   expect(screen.getByText("This server will send.")).toBeVisible();
   await press("Connect");
   expect(await screen.findByRole("link", { name: "Show the connections" })).toBeVisible();
+  const text =
+    "Saved. The plugin starts with it now. This server sends to shore.example.com, UDP port 4446.";
+  expect(screen.getByText(text)).toBeVisible();
   expect(connections()).toEqual([{ ...code, protocolVersion: 3, skipOwnData: true }]);
 });
 
@@ -150,6 +153,7 @@ test("a second try after a lost answer finishes the same connection", async () =
   // The code is for what the first try has stored.
   const { udpPort, secretKey } = (await shownCode())!;
   expect(udpPort).toBe(4446);
+  expect(screen.getByText("This server receives on UDP port 4446.")).toBeVisible();
   expect(connections()).toEqual([expect.objectContaining({ udpPort, secretKey })]);
   expect(options.enabled).toBe(true);
 });
