@@ -960,34 +960,6 @@ describe("PluginConfigurationPanel", () => {
       expect(window.localStorage.getItem(TOKEN_KEY)).toBe("env-token");
     });
 
-    test("a token saved without a restart keeps the browser's working token", async () => {
-      // Save-only: the running plugin keeps enforcing its current token until
-      // it restarts, so the browser must keep sending that one.
-      window.localStorage.setItem(TOKEN_KEY, "running-token");
-      apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
-        makeOk({
-          success: true,
-          message: "Configuration saved. Restart plugin to apply changes.",
-          restarting: false,
-          managementTokenFromEnvironment: false
-        })
-      );
-      render(React.createElement(PluginConfigurationPanel));
-      await waitFor(() => screen.getByText("shore-server"));
-
-      fireEvent.change(screen.getByLabelText("Management API Token"), {
-        target: { value: "next-token" }
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByText("Save Changes"));
-      });
-
-      await waitFor(() =>
-        expect(screen.getByText(/takes effect when the plugin restarts/)).toBeVisible()
-      );
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("running-token");
-    });
-
     test("a token saved with a restart is stored in the browser", async () => {
       window.localStorage.setItem(TOKEN_KEY, "running-token");
       apiFetch.mockResolvedValueOnce(makeOk(ONE_SERVER)).mockResolvedValueOnce(
@@ -1282,18 +1254,19 @@ describe("after a save, on the page of Signal K", () => {
     expect(apiFetch).toHaveBeenCalledTimes(4);
   });
 
+  // The server checks a new token at once while the plugin is switched off, too.
   test.each([
-    ["is switched off", OFF, "old-token", /at once while the plugin is switched off/],
-    ["restarts", SAVED, "new-token", /^The new management token was stored/]
+    ["is switched off", OFF],
+    ["restarts", SAVED]
   ])(
-    "no request follows, whatever token counts when the plugin %s",
-    async (_name, body, token, note) => {
+    "the browser stores a new token, and no request follows, when the plugin %s",
+    async (_name, body) => {
       window.localStorage.setItem(TOKEN_KEY, "old-token");
       const answer = await startSave();
       await answer(makeOk(body));
       await waitFor(() => expect(openings).toBe(2));
-      expect(await screen.findByText(note, { selector: ".skel-token-note" })).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe(token);
+      expect(await screen.findByText(/^The new management token was stored/)).toBeVisible();
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
       expect(apiFetch).toHaveBeenCalledTimes(2);
     }
   );

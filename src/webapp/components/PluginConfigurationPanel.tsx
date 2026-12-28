@@ -107,26 +107,20 @@ const REDACTED_SECRET = "[redacted]";
 
 /**
  * After a save that changed managementApiToken, store it in this browser so
- * the restarted plugin's requests authenticate. Not when the server reports
- * SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so replacing the
- * browser's working token with the saved one would lock the panel out.
+ * later requests authenticate. Signal K restarts a running plugin with it, and
+ * the server checks it at once while the plugin is switched off. Not when the
+ * server reports SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN: that token still wins, so
+ * replacing the browser's working token with the saved one would lock the
+ * panel out.
  */
 function adoptSavedToken(
   token: string,
-  { envOverrides, restarting }: { envOverrides: boolean; restarting: boolean }
+  { envOverrides }: { envOverrides: boolean }
 ): { stored: boolean; note: string } {
   if (envOverrides) {
     return {
       stored: false,
       note: "The token was saved, but the server's SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN environment variable takes priority, so the server keeps enforcing that one. This browser keeps its current token."
-    };
-  }
-  if (!restarting) {
-    // Saved without a restart: a running plugin keeps enforcing its current
-    // token, so storing the new one now would lock this browser out.
-    return {
-      stored: false,
-      note: "The token was saved. It takes effect when the plugin restarts, or at once while the plugin is switched off. This browser keeps its current token and asks for the new one once the server requires it."
     };
   }
   if (storeToken(token)) {
@@ -1069,9 +1063,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           managementApiToken !== loadedTokenRef.current
         ) {
           const outcome = adoptSavedToken(newToken, {
-            envOverrides: body.managementTokenFromEnvironment === true,
-            // Only an explicit `restarting: false` (save-only) keeps the old token.
-            restarting: body.restarting !== false
+            envOverrides: body.managementTokenFromEnvironment === true
           });
           if (outcome.stored) setHasStoredToken(true);
           setTokenNote(outcome.note);
@@ -1158,8 +1150,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           <div className="skel-field-desc">
             Shared secret to protect the management API endpoints. Strongly recommended for
             production. Can also be set via the <code>SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN</code>{" "}
-            environment variable (env var takes priority). Leave empty to allow open access. This
-            browser stores a new token when the plugin restarts with it.
+            environment variable (env var takes priority). Leave empty to allow open access. Saving
+            a new token also stores it in this browser so the panel keeps working after the plugin
+            restarts.
           </div>
           {tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>}
           {hasStoredToken && (

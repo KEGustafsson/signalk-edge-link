@@ -103,9 +103,9 @@ time: boats, shore server and relays.
   the switch has to be turned on.
 - A change on the settings page was lost when the switch **Enabled** was used right after
   the save, if the plugin was off or Signal K older than 2.28.
-- After a new management API token was saved while the plugin was switched off, the settings
-  page said that it takes effect when the plugin restarts. It counts at once, and the page
-  says so now.
+- After a new management API token was saved while the plugin was switched off, as with the
+  first save, the settings page kept the old one in the browser and said that the new one
+  takes effect when the plugin restarts. It counts at once, so the page stores it now.
 - When Signal K could not write its files while the plugin was running, `POST /plugin-config`
   and the changes under `/instances`, which the command-line tool uses, still answered that
   they were saved. They answer with an error now, the plugin goes on as before, and the
