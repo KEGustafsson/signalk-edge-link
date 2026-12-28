@@ -221,7 +221,11 @@ describe("App", () => {
       expect(screen.getByRole("heading", { name: "Set up a connection" })).toHaveFocus();
       // Without a "#", the browser loads the page again.
       expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "./");
-      fireEvent.click(screen.getByRole("button", { name: "Pairing code of “c1”" }));
+      const button = screen.getByRole("button", { name: "Pairing code of “c1”" });
+      button.focus();
+      fireEvent.click(button);
+      // The button is gone.
+      expect(screen.getByRole("heading", { name: "Pairing code" })).toHaveFocus();
       expect(document.title).toBe("Set up – Edge Link");
       const before = calls(/\/connections$/);
       const link = screen.getByRole("link", { name: "Show the connections" });

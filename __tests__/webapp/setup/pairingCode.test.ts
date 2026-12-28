@@ -16,12 +16,19 @@ test("a code brings the settings to the other end, also through a mail or chat p
   const quoted = `Hello!\n> ${CODE.slice(0, 70)}\n> \u200b${CODE.slice(70)}\n`;
   expect(decodePairingCode(quoted)).toEqual(CONNECTION);
   expect(decodePairingCode(`EL1 = here is the EL1 code: ${CODE}`)).toEqual(CONNECTION);
-  // It is complete without its last character, too.
-  expect(decodePairingCode(CODE.slice(0, -1))).toEqual(CONNECTION);
   // Its end is clear at every length.
   for (const name of ["A", "AB", "ABC"]) {
     const text = `${encodePairingCode({ ...CONNECTION, name })}\nRegards, Karl`;
     expect(decodePairingCode(text)).toEqual({ ...CONNECTION, name });
+  }
+});
+
+test("a part of a code is no code", () => {
+  // The end only separates it from text that follows.
+  const needed = CODE.replace(/=+$/, "");
+  expect(decodePairingCode(needed)).toEqual(CONNECTION);
+  for (let end = 0; end < needed.length; end++) {
+    expect(decodePairingCode(CODE.slice(0, end))).toBeNull();
   }
 });
 
@@ -39,7 +46,6 @@ test("a long text without a code takes no time", () => {
 test.each([
   ["nothing", ""],
   ["another text", "hello"],
-  ["a part of a code", CODE.slice(0, 90)],
   ["no settings", `EL1${btoa("null")}`],
   ["settings of no end", `EL1${btoa('{"udpPort":4446}')}`]
 ])("%s is no code", (_name, text) => {

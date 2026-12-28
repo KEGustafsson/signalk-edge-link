@@ -1,6 +1,6 @@
 # Signal K Edge Link — Setup and Operations Guide
 
-How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.0.0 (current: 5.1.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
+How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.1.0 (current: 5.1.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
 
 ![Data Connector Concept](assets/dataconnectorconcept.jpg)
 

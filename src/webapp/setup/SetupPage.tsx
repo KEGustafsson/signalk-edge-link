@@ -185,10 +185,10 @@ export function SetupPage({ step }: { step: string }) {
 
   useEffect(() => {
     document.title = "Set up – Edge Link";
-    // Keyboard and screen reader users continue here after a link.
-    document.querySelector<HTMLElement>("main h2")?.focus();
     readConnections(request).then(setStored, (err: Error) => setError(err.message));
   }, [request]);
+  // Keyboard and screen reader users continue here, also when a code takes the place of the form.
+  useEffect(() => document.querySelector<HTMLElement>("main h2")?.focus(), [chosen]);
 
   const save = async (connection: Connection) => {
     setIsSaving(true);
