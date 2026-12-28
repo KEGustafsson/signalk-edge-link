@@ -246,6 +246,12 @@ test.each([
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
+// Every object has a "constructor".
+test.each(["constructor", "xyz"])("the address #/setup/%s shows the choices", async (step) => {
+  open(step);
+  expect(await screen.findAllByRole("link", { name: /data/ })).toHaveLength(2);
+});
+
 test.each([
   ["choose", "A connection has two ends"],
   ["send", "It gets all data of this server"],

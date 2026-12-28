@@ -168,12 +168,12 @@ function CodeForm({ onSave }: Pick<FormProps, "onSave">) {
   );
 }
 
-const STEPS: Record<string, [title: string, text: string]> = {
-  send: ["Send data from here", "This server is on the boat. The other one is not set up yet."],
-  receive: ["Receive data here", "This server is ashore or in the cloud. Boats send to it."],
-  code: ["I have a pairing code", "The other end is set up already."],
-  again: ["Show a pairing code again", "For connections that exist, except Basic mode and bonding."]
-};
+const STEPS = new Map<string, [title: string, text: string]>([
+  ["send", ["Send data from here", "This server is on the boat. The other one is not set up yet."]],
+  ["receive", ["Receive data here", "This server is ashore or in the cloud. Boats send to it."]],
+  ["code", ["I have a pairing code", "The other end is set up already."]],
+  ["again", ["Show a pairing code again", "For your connections, except Basic mode and bonding."]]
+]);
 
 export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: number }) {
   const [stored, setStored] = useState<Settings | null>(null);
@@ -184,7 +184,7 @@ export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: numbe
   // Once, so that a second try after a lost answer is for the same connection.
   const [secretKey] = useState(newKey);
   const { request } = useApi();
-  const [title, text] = STEPS[step] ?? [
+  const [title, text] = STEPS.get(step) ?? [
     "Set up a connection",
     "A connection has two ends: one Signal K server sends, another one receives. Set up one end here. It gives you a pairing code for the other one."
   ];
@@ -211,7 +211,7 @@ export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: numbe
 
   return (
     <>
-      <a className="back-link" href={step in STEPS ? "#/setup" : "./"}>
+      <a className="back-link" href={STEPS.has(step) ? "#/setup" : "./"}>
         Back
       </a>
       <h2 className="page-title" tabIndex={-1}>
@@ -250,7 +250,7 @@ export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: numbe
                 </button>
               </p>
             ))
-          ) : step in STEPS ? (
+          ) : STEPS.has(step) ? (
             <ConnectionForm
               start={
                 step === "send"
@@ -262,7 +262,7 @@ export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: numbe
             />
           ) : (
             <ul className="connection-list">
-              {Object.entries(STEPS).map(([id, [name, role]]) => (
+              {[...STEPS].map(([id, [name, role]]) => (
                 <li key={id}>
                   <a href={`#/setup/${id}`}>
                     <span className="connection-list-name">{name}</span>
