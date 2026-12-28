@@ -21,13 +21,15 @@ let isAdministrator: boolean;
 /** Called before the plugin answers to a save. */
 let onSave: () => void;
 
-const answer = (status: number, body: unknown) =>
-  ({
+const answer = (status: number, body: unknown): any => {
+  const text = JSON.stringify(body);
+  return {
     ok: status < 300,
     status,
-    json: () => Promise.resolve(JSON.parse(JSON.stringify(body))),
+    json: () => Promise.resolve(JSON.parse(text)),
     clone: () => answer(status, body)
-  }) as any;
+  };
+};
 
 /** The routes of a Signal K server with the plugin. */
 function server(url: string, init?: RequestInit) {
@@ -38,9 +40,15 @@ function server(url: string, init?: RequestInit) {
     if (body) options = body;
     return answer(200, options);
   }
-  const revision = JSON.stringify(options.configuration ?? {});
-  if (!body) return answer(200, { configuration: { ...options.configuration, revision } });
+  const stored = options.configuration?.connections ?? [];
+  const connections = stored.map((c: object) => ({ ...c, secretKey: "[redacted]" }));
+  const revision = JSON.stringify(connections);
+  if (!body) return answer(200, { configuration: { connections, revision } });
   if (body.revision !== revision) return answer(409, { error: "Somebody has changed them." });
+  // It puts the stored keys back.
+  body.connections.forEach((c: any, at: number) => {
+    if (c.secretKey === "[redacted]") c.secretKey = stored[at].secretKey;
+  });
   options = { ...options, configuration: { connections: body.connections } };
   onSave();
   return answer(200, { success: true });
@@ -128,33 +136,61 @@ test("a second try after a lost answer finishes the same connection", async () =
   await press(/^Save and show/);
   expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
   expect(options.enabled).not.toBe(true);
-  await enter("Name of this connection", "Boats");
+  await enter("UDP port", "5000");
   await press(/^Save and show/);
-  expect(await shownCode()).toMatchObject({ name: "Boats" });
-  expect(connections()).toEqual([expect.objectContaining({ name: "Boats" })]);
+  const { secretKey } = (await shownCode())!;
+  expect(connections()).toEqual([expect.objectContaining({ udpPort: 5000, secretKey })]);
   expect(options.enabled).toBe(true);
 });
 
-test("a code that is used again changes only its connection, and is refused at its own end", async () => {
+test("a code that is used again changes only what both ends must agree on", async () => {
   const other = { ...SHORE, connectionId: "a", secretKey: KEY.toUpperCase() };
-  const old = { ...SHORE, serverType: "client", connectionId: "b", pathFilter: { mode: "deny" } };
+  const own = { name: "My own name", connectionId: "b", skipOwnData: false, bonding: {} };
+  const old = { ...own, serverType: "client", udpAddress: "old.example.com", secretKey: KEY };
   options = { enabled: true, configuration: { connections: [other, old] } };
   const code = { ...SHORE, serverType: "client", udpAddress: "new.example.com" };
   const { unmount } = open("code");
   await enter("Pairing code", encodePairingCode(code as never));
   await press("Connect");
   await screen.findByText(/^Saved/);
-  expect(connections()).toEqual([
-    other,
-    { ...old, ...code, protocolVersion: 3, skipOwnData: true }
-  ]);
+  expect(connections()).toEqual([other, { ...code, protocolVersion: 3, ...own }]);
   unmount();
 
+  // It is of no use at its own end.
   open("code");
   await enter("Pairing code", encodePairingCode(SHORE as never));
   await press("Connect");
   expect(await screen.findByRole("alert")).toHaveTextContent("This code is from this server.");
   expect(connections()).toHaveLength(2);
+});
+
+test("a key that somebody changes at the same moment stays", async () => {
+  const old = { ...SHORE, serverType: "client", connectionId: "a" };
+  options = { enabled: true, configuration: { connections: [old] } };
+  let looks = 0;
+  global.fetch = jest.fn((url: string, init?: RequestInit) => {
+    const res = server(url, init);
+    if (/\/config$/.test(url) && ++looks === 2) connections()[0].secretKey = "new";
+    return Promise.resolve(res);
+  }) as never;
+  open("code");
+  await enter("Pairing code", CODE);
+  await enter("Address of the server that receives", "shore.example.com");
+  await press("Connect");
+  await screen.findByText(/^Saved/);
+  expect(connections()).toEqual([expect.objectContaining({ secretKey: "new" })]);
+});
+
+test.each([
+  ["no answer to everybody", 429, /^HTTP 429/],
+  ["no token", 401, /^Management token required/]
+])("nothing can be entered when the server has %s", async (_name, status, message) => {
+  global.fetch = jest.fn((url: string) =>
+    Promise.resolve(/\/config$/.test(url) ? server(url) : answer(status, {}))
+  ) as never;
+  open("receive");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
 test.each([

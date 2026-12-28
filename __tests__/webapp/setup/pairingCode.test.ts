@@ -27,6 +27,12 @@ test("a code brings nothing but the settings that both ends must agree on", () =
   expect(decodePairingCode(encodePairingCode(other))).toEqual(CONNECTION);
 });
 
+test("a long text without a code takes no time", () => {
+  const start = performance.now();
+  expect(decodePairingCode("EL1".repeat(100_000))).toBeNull();
+  expect(performance.now() - start).toBeLessThan(1000);
+});
+
 test.each([
   ["nothing", ""],
   ["another text", "hello"],

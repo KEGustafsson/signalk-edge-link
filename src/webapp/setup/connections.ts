@@ -47,25 +47,30 @@ async function readOptions(): Promise<PluginOptions> {
   throw new Error("Log in to Signal K as an administrator, then load this page again.");
 }
 
-export async function readConnections(): Promise<Connection[]> {
+/** With their keys, for somebody who may save: this needs the login first, and then the token. */
+export async function readConnections(request: Request): Promise<Connection[]> {
   const { configuration = {} } = await readOptions();
+  await ask(request, "/plugin-config");
   if (configuration.connections || configuration.serverType === undefined) {
     return configuration.connections ?? [];
   }
   throw new Error("The settings are from an old version. Save them once on the settings page.");
 }
 
-/** Stores one end of a connection, or changes it when its key is there, and turns the plugin on. */
+/** Stores one end of a connection, or changes the one with its key, and turns the plugin on. */
 export async function saveConnection(request: Request, connection: Connection): Promise<void> {
   // First: this has the revision, so the server refuses the save when somebody else saves after it.
   const { configuration } = await ask(request, "/plugin-config");
   const { connections = [] } = configuration;
-  const stored = await readConnections();
-  const index = stored.findIndex((c) => c.secretKey === connection.secretKey);
-  if (index >= 0 && isServer(stored[index]) !== isServer(connection)) {
+  const stored = await readConnections(request);
+  const at = stored.findIndex((c) => c.secretKey === connection.secretKey);
+  if (at >= 0 && isServer(stored[at]) !== isServer(connection)) {
     throw new Error("This code is from this server. Use it on the other one.");
   }
-  connections[index < 0 ? connections.length : index] = { ...connections[index], ...connection };
+  // One that is there keeps its name, its settings, and its key, which somebody may change just now.
+  const { name, secretKey, skipOwnData, ...shared } = connection;
+  const own = { name, secretKey, skipOwnData };
+  connections[at < 0 ? connections.length : at] = { ...own, ...connections[at], ...shared };
   await ask(request, "/plugin-config", { ...configuration, connections });
   const options = await readOptions();
   if (!options.enabled) await ask(fetch, "/config", { ...options, enabled: true });

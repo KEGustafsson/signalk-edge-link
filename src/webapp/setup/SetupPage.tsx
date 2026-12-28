@@ -1,6 +1,5 @@
 import React, { useEffect, useId, useState } from "react";
 import { useApi } from "../hooks/useApi";
-import { API_BASE } from "../utils";
 import { copyText } from "../utils/clipboard";
 import {
   Connection,
@@ -188,12 +187,7 @@ export function SetupPage({ step }: { step: string }) {
     document.title = "Set up – Edge Link";
     // Keyboard and screen reader users continue here after a link.
     document.querySelector<HTMLElement>("main h2")?.focus();
-    readConnections()
-      // The save needs the management token, so this asks for it before anything is entered.
-      .then((connections) =>
-        request(`${API_BASE}/plugin-config`).then(() => setStored(connections))
-      )
-      .catch((err: Error) => setError(err.message));
+    readConnections(request).then(setStored, (err: Error) => setError(err.message));
   }, [request]);
 
   const save = async (connection: Connection) => {
@@ -210,7 +204,7 @@ export function SetupPage({ step }: { step: string }) {
 
   return (
     <>
-      <a className="back-link" href={step === "choose" ? "#/" : "#/setup"}>
+      <a className="back-link" href={step === "choose" ? "./" : "#/setup"}>
         Back
       </a>
       <h2 className="page-title" tabIndex={-1}>
@@ -229,7 +223,7 @@ export function SetupPage({ step }: { step: string }) {
             <PairingCode connection={chosen} />
           )}
           <p className="panel-note">
-            <a className="btn" href="#/">
+            <a className="btn" href="./">
               Show the connections
             </a>
           </p>
