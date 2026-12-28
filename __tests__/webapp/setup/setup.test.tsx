@@ -70,6 +70,7 @@ const shownCode = async () =>
 test("a new server receives, and the code sets up the boat", async () => {
   const { unmount } = open("receive");
   await enter("Name of this connection", "Boats");
+  expect(screen.getByText(/^This also turns the plugin on/)).toBeVisible();
   await press(/^Save and show/);
   // Once is enough.
   expect(screen.getByRole("button", { name: /^Save and show/ })).toBeDisabled();

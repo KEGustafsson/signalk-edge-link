@@ -89,7 +89,6 @@ function PairingCode({ connection }: { connection: Connection }) {
 }
 
 interface FormProps {
-  /** What is known already. */
   start: Connection;
   /** The other end is not set up yet, and gets its port from here. */
   isFirst?: boolean;
@@ -143,6 +142,7 @@ function ConnectionForm({ start, isFirst, onSave }: FormProps) {
       <button type="submit" className="btn btn-primary">
         {isFirst ? "Save and show the pairing code" : "Connect"}
       </button>
+      <p className="panel-note">This also turns the plugin on, with all its connections.</p>
     </form>
   );
 }
