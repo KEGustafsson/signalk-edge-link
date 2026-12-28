@@ -105,7 +105,8 @@ time: boats, shore server and relays.
   the save, if the plugin was off or Signal K older than 2.28.
 - After a new management API token was saved while the plugin was switched off, as with the
   first save, the settings page kept the old one in the browser and said that the new one
-  takes effect when the plugin restarts. It counts at once, so the page stores it now.
+  takes effect when the plugin restarts. The server checks it at once, so the page stores it
+  now. While `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, only that token counts, as before.
 - When Signal K could not write its files while the plugin was running, `POST /plugin-config`
   and the changes under `/instances`, which the command-line tool uses, still answered that
   they were saved. They answer with an error now, the plugin goes on as before, and the

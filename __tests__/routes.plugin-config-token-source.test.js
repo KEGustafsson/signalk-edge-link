@@ -3,8 +3,7 @@
 /**
  * POST /plugin-config reports whether SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN is
  * set, and whether the plugin restarts. The web panel stores a newly saved
- * managementApiToken in the browser only when the server will enforce it; the
- * environment variable wins.
+ * managementApiToken in the browser unless that variable is set.
  */
 
 const createRoutes = require("../lib/routes");
