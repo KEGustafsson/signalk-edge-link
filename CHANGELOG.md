@@ -40,6 +40,7 @@ time: boats, shore server and relays.
 - `GET` and `POST` of the runtime files give an `ETag`, and `POST` accepts
   `If-Match`. The dashboard uses it, so a save cannot undo a change that was made
   after the page was opened.
+- `message` in the response of `POST /plugin-config` says when the plugin has to be turned on.
 - **Copy report for support** collects a connection's state and counters.
 
 ### Changed
@@ -96,6 +97,19 @@ time: boats, shore server and relays.
   `pathThrottle`, raised and cleared no link alarms, and did not answer when a server
   asked for all values or metadata. Other boats still refuse the data of a boat whose
   clock was set back until it has caught up.
+- After the first save on the settings page, the switch to turn the plugin on was missing
+  until the page was loaded again. The page is opened again after a save now, and says that
+  the switch has to be turned on.
+- A change on the settings page was lost when the switch **Enabled** was used right after
+  the save, if the plugin was off or Signal K older than 2.28.
+- After a new management API token was saved while the plugin was switched off, as with the
+  first save, the settings page kept the old one in the browser and said that the new one
+  takes effect when the plugin restarts. The server checks it at once, so the page stores it
+  now, unless `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` overrides it.
+- When Signal K could not write its files while the plugin was running, `POST /plugin-config`
+  and the changes under `/instances`, which the command-line tool uses, still answered that
+  they were saved. They answer with an error now, the plugin goes on as before, and the
+  settings page keeps the entries.
 - The updates per minute of a path were wrong on the dashboard after the clock was set
   back or forward, for example at the start of a computer without a battery-backed
   clock.

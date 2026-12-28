@@ -42,7 +42,7 @@ Fleet sharing is off by default: set `fleetSharing.enabled` on the server and on
 
 ## Requirements
 
-- Two Signal K servers, with Node.js 24 or later.
+- Two Signal K servers, with Node.js 24 or later. The settings page of the plugin needs Signal K 2.24 or later.
 - For an Advanced connection, Signal K Edge Link 5.0.0 or later on both ends. In a relay chain, that is every server. An Advanced connection to an earlier version does not work.
 - The client can reach the server's UDP port (default `4446`).
 - The same encryption key on both ends: 32 printable ASCII characters without spaces, 64 hex characters, or base64 of exactly 32 bytes. Weak, low-variety keys are rejected whatever their length. Generate one with `openssl rand -hex 32`.
@@ -67,12 +67,12 @@ Then restart Signal K.
 
 In the Signal K Admin UI, open **Apps & Plugins → Configuration → Signal K Edge Link** on each server (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**).
 
-The plugin is disabled after install (`signalk-plugin-enabled-by-default: false`). Enable it on this page on both servers; saving the connection configuration alone does not start it.
+The plugin is off after the install, and saving alone does not start it. The switch **Enabled** appears at the top of this page after the first save.
 
 A fresh install shows one empty client card. Configure that card in the steps below rather than adding a second one. The last card cannot be removed, and an empty card fails validation when you save.
 
-1. **Receiving server:** switch the initial card's type to server (or click **Add Server**, then remove the initial card). Set a name, the UDP port, the encryption key and protocol **Advanced**. Save.
-2. **Sending server:** use the initial client card. Set a name, the receiving server's address, the same UDP port, the same key and protocol **Advanced**. Save.
+1. **Receiving server:** switch the initial card's type to server (or click **Add Server**, then remove the initial card). Set a name, the UDP port, the encryption key and protocol **Advanced**. Save, then turn on **Enabled**.
+2. **Sending server:** use the initial client card. Set a name, the receiving server's address, the same UDP port, the same key and protocol **Advanced**. Save, then turn on **Enabled**.
 3. **Check:** open `http://<signalk-host>:3000/signalk-edge-link/` on both servers. The sending server should say **Sending data**, the receiving server **Receiving data**. While the instruments are off, both say that there is no new data; that is normal. Otherwise the page says why and what to do.
 
 Each Signal K server stores its own list of connections and starts every connection in it. The two lists for the steps above:

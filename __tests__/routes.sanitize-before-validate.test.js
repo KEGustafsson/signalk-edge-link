@@ -14,6 +14,7 @@
  */
 
 const connectionsRoutes = require("../lib/routes/connections");
+const { makeRestart } = require("./helpers/route-harness");
 
 function makeRouterCollector() {
   const routes = [];
@@ -72,9 +73,9 @@ function registerRoutes({ getCurrentConnectionsConfig, restartCapture, getBundle
     buildFullMetricsResponse: () => ({}),
     pluginRef: {
       _currentOptions: { connections: getCurrentConnectionsConfig() },
-      _restartPlugin: async (config) => {
+      _restartPlugin: makeRestart((config) => {
         restartCapture.lastConfig = config;
-      }
+      })
     },
     authorizeManagement: () => true,
     managementAuthMiddleware: () => (req, res, next) => next(),

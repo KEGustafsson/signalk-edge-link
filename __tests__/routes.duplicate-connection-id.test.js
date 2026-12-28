@@ -1,7 +1,7 @@
 "use strict";
 
 const createRoutes = require("../lib/routes");
-const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
+const { makeRouter, invoke, makeReq, makeRestart } = require("./helpers/route-harness");
 
 const KEY_A = "0123456789abcdef0123456789abcdef";
 const KEY_B = "fedcba9876543210fedcba9876543210";
@@ -18,8 +18,8 @@ function client(id, name, port, secretKey) {
   };
 }
 
-function setup(persisted, currentOptions = null) {
-  const restart = jest.fn(() => Promise.resolve());
+function setup(persisted, currentOptions = persisted) {
+  const restart = makeRestart();
   const app = {
     debug: jest.fn(),
     error: jest.fn(),

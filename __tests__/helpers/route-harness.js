@@ -78,4 +78,13 @@ function makeReq(body = {}, overrides = {}) {
   };
 }
 
-module.exports = { makeRouter, makeRes, invoke, makeReq };
+/** A method for `pluginRef`, like signalk-server's: it stores the configuration and stops the plugin. */
+function makeRestart(store = () => undefined) {
+  return jest.fn(function restart(configuration) {
+    store(configuration);
+    this._currentOptions = null;
+    this._restartPlugin = null;
+  });
+}
+
+module.exports = { makeRouter, makeRes, invoke, makeReq, makeRestart };

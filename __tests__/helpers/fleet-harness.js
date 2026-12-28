@@ -16,7 +16,11 @@ const HUB_PORT = 9300;
 const HUB_ADDR = "127.0.0.1";
 
 const urn = (mmsi) => `vessels.urn:mrn:imo:mmsi:${mmsi}`;
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits, and then for packets that are still being compressed, as after a stall of the machine. */
+const wait = async (ms) => {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  await settleBrotli();
+};
 
 /** A minimal Signal K bus: handleMessage feeds every subscriber synchronously. */
 function makeBusApp(mmsi) {

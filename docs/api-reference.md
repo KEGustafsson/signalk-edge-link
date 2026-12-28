@@ -180,7 +180,7 @@ Body: `{ "connections": [...] }` (at least one entry) or a single legacy connect
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-Without a restart handler the config is saved and the response is `"Configuration saved. Restart plugin to apply changes."` with `"restarting": false`. With neither handler: `503`. An error the route can see (a save-handler error, or a restart handler that throws or rejects) returns `500 Failed to save configuration`. Signal K's own restart handler reports save errors only to its log, so a `restarting: true` response does not prove the config was written.
+While the plugin is switched off, the config is saved, `restarting` is `false`, and `message` says that the plugin has to be turned on. A new `managementApiToken` counts at once then. When Signal K gives the plugin no function to restart it or to store the config, the response is `503`. When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason.
 
 ---
 
@@ -369,7 +369,7 @@ Each change rewrites `connections[]` and restarts the plugin. Success: `{ "succe
 | `PUT /instances/:id`    | Patch with at least one of `name`, `protocolVersion`, `useMsgpack`, `usePathDictionary`, `enableNotifications`, `udpAddress`, `helloMessageSender`, `reliability`, `congestionControl`, `bonding`, `alertThresholds`. `serverType`, `udpPort`, `secretKey` and any other field (including `testAddress`, `testPort`, `pingIntervalTime`) → `400`; change those through `POST /plugin-config`. The patch merges only top-level fields: a nested object such as `congestionControl` replaces the stored one, so send it complete (for example `enabled` along with `targetRTT`). |
 | `DELETE /instances/:id` | `400 At least one instance must remain configured` when deleting the last instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
-Errors: `400` validation, `404` unknown id, `503 Runtime restart handler unavailable`, `500 Internal server error` (detail is logged, not returned).
+Errors: `400` validation, `404` unknown id, `503 Runtime restart handler unavailable`, `500 Internal server error` (detail is logged, not returned), also when Signal K could not store the change; the plugin then goes on as before.
 
 ---
 

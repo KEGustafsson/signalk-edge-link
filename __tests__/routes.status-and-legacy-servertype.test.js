@@ -2,7 +2,7 @@
 
 const createMetrics = require("../lib/metrics");
 const createRoutes = require("../lib/routes");
-const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
+const { makeRouter, invoke, makeReq, makeRestart } = require("./helpers/route-harness");
 
 function makeBundle(id, statePatch) {
   return {
@@ -55,7 +55,7 @@ describe("legacy serverType: false (client)", () => {
   };
 
   test("POST /instances keeps a legacy single-object client config", async () => {
-    const restart = jest.fn(() => Promise.resolve());
+    const restart = makeRestart();
     const pluginRef = { _currentOptions: { ...legacyClient }, _restartPlugin: restart };
     const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
     const router = makeRouter();
@@ -80,7 +80,7 @@ describe("legacy serverType: false (client)", () => {
   });
 
   test("POST /plugin-config accepts a legacy body and restores its redacted key", async () => {
-    const restart = jest.fn(() => Promise.resolve());
+    const restart = makeRestart();
     const app = {
       debug: jest.fn(),
       error: jest.fn(),
@@ -88,7 +88,8 @@ describe("legacy serverType: false (client)", () => {
     };
     const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
     const router = makeRouter();
-    createRoutes(app, registry, { _restartPlugin: restart }).registerWithRouter(router);
+    const pluginRef = { _currentOptions: { ...legacyClient }, _restartPlugin: restart };
+    createRoutes(app, registry, pluginRef).registerWithRouter(router);
 
     const res = await invoke(
       router.routes.get("POST /plugin-config"),

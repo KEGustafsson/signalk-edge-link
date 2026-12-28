@@ -16,6 +16,7 @@ import {
   fileTag,
   readRuntimeConfigFile,
   sendWriteProblem,
+  storeAndRestart,
   wrap,
   writeRuntimeConfigFile
 } from "./handler-utils";
@@ -419,12 +420,7 @@ function register(router: Router, ctx: RouteContext): void {
         }
 
         if (typeof pluginRef._restartPlugin === "function") {
-          // Await so a promise-returning restart handler (tests, future server
-          // versions) surfaces failures as a 500. Note signalk-server's own
-          // restart callback returns undefined and reports save errors only to
-          // its console, so on a real server the "restarting" response is
-          // best-effort — a failed persist there cannot be detected here.
-          await pluginRef._restartPlugin(finalConfig);
+          await storeAndRestart(ctx, finalConfig);
           return res.json({
             success: true,
             message: "Configuration saved. Plugin restarting...",
@@ -439,7 +435,7 @@ function register(router: Router, ctx: RouteContext): void {
           });
           return res.json({
             success: true,
-            message: "Configuration saved. Restart plugin to apply changes.",
+            message: 'Configuration saved. To use it, turn on "Enabled".',
             restarting: false,
             managementTokenFromEnvironment: managementTokenFromEnvironment()
           });

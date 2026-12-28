@@ -244,6 +244,19 @@ describe("/instances mutation routes — restart rejection", () => {
     expectGenericFailure(res, ctx);
   });
 
+  test("a change that signalk-server could not store is no success", async () => {
+    const { router, ctx } = setup([conn("primary")]);
+    // Its own restart handler only logs that, and the plugin goes on.
+    const live = ctx.pluginRef._currentOptions;
+    ctx.pluginRef._restartPlugin = () => undefined;
+    const res = makeResponse();
+    await lastHandler(router, "post", "/instances")({ body: conn("tertiary") }, res);
+    expect(res.statusCode).toBe(500);
+    expect(ctx.app.error).toHaveBeenCalledWith(expect.stringContaining("did not store"));
+    // So the next change does not start from this one.
+    expect(ctx.pluginRef._currentOptions).toBe(live);
+  });
+
   test("DELETE /instances/:id returns a generic 500 and logs the detail", async () => {
     const { router, ctx } = setup([conn("primary"), conn("secondary")]);
     const res = makeResponse();

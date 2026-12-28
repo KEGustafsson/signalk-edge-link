@@ -2,12 +2,12 @@
 
 /**
  * POST /plugin-config reports whether SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN is
- * set. The web panel stores a newly saved managementApiToken in the browser
- * only when the server will enforce it; the environment variable wins.
+ * set, and whether the plugin restarts. The web panel stores a newly saved
+ * managementApiToken in the browser unless that variable is set.
  */
 
 const createRoutes = require("../lib/routes");
-const { makeRouter, invoke, makeReq } = require("./helpers/route-harness");
+const { makeRouter, invoke, makeReq, makeRestart } = require("./helpers/route-harness");
 
 const ENV = "SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN";
 const KEY = "0123456789abcdef0123456789abcdef";
@@ -30,9 +30,8 @@ function setup(pluginRefExtras) {
   };
   const registry = { get: () => null, getFirst: () => null, getAll: () => [] };
   const router = makeRouter();
-  createRoutes(app, registry, { _currentOptions: null, ...pluginRefExtras }).registerWithRouter(
-    router
-  );
+  const pluginRef = { _currentOptions: null, ...pluginRefExtras };
+  createRoutes(app, registry, pluginRef).registerWithRouter(router);
   return { router, app };
 }
 
@@ -49,7 +48,7 @@ function save(router, headers = {}) {
   );
 }
 
-describe("POST /plugin-config managementTokenFromEnvironment", () => {
+describe("POST /plugin-config says which management token counts:", () => {
   // Both auth variables are cleared, so a developer's environment (for
   // example SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN=true) cannot turn the
   // open-access saves below into a 403.
@@ -72,7 +71,7 @@ describe("POST /plugin-config managementTokenFromEnvironment", () => {
   });
 
   test("is false without the environment variable", async () => {
-    const { router } = setup({ _restartPlugin: jest.fn(() => Promise.resolve()) });
+    const { router } = setup({ _currentOptions: {}, _restartPlugin: makeRestart() });
     const res = await save(router);
     expect(res.statusCode).toBe(200);
     expect(res.body.managementTokenFromEnvironment).toBe(false);
@@ -80,7 +79,7 @@ describe("POST /plugin-config managementTokenFromEnvironment", () => {
 
   test("is true when the environment variable is set, without revealing it", async () => {
     process.env[ENV] = "env-secret";
-    const { router } = setup({ _restartPlugin: jest.fn(() => Promise.resolve()) });
+    const { router } = setup({ _currentOptions: {}, _restartPlugin: makeRestart() });
     const res = await save(router, { "x-edge-link-token": "env-secret" });
     expect(res.statusCode).toBe(200);
     expect(res.body.managementTokenFromEnvironment).toBe(true);
@@ -96,4 +95,60 @@ describe("POST /plugin-config managementTokenFromEnvironment", () => {
     expect(res.body.restarting).toBe(false);
     expect(res.body.managementTokenFromEnvironment).toBe(true);
   });
+
+  // The answers to requests without a token, with the old and with the new one.
+  const OLD_COUNTS = [401, 200, 401];
+  const NEW_COUNTS = [401, 401, 200];
+  const live = { managementApiToken: "old-token" };
+  let configuration;
+  test.each([
+    [
+      "is switched off",
+      { _currentOptions: null },
+      200,
+      { success: true, restarting: false },
+      /turn on "Enabled"/,
+      NEW_COUNTS
+    ],
+    [
+      "restarts",
+      { _currentOptions: live, _restartPlugin: makeRestart((saved) => (configuration = saved)) },
+      200,
+      { success: true, restarting: true },
+      /Plugin restarting/,
+      NEW_COUNTS
+    ],
+    [
+      "goes on because the disk is full",
+      { _currentOptions: live, _restartPlugin: () => undefined },
+      500,
+      { success: false, error: "Failed to save configuration" },
+      undefined,
+      OLD_COUNTS
+    ]
+  ])(
+    "a plugin that %s after the save says so, and which token counts",
+    async (_name, state, status, expected, message, statuses) => {
+      const { router, app } = setup(state);
+      configuration = { connections: [connection], managementApiToken: "old-token" };
+      app.readPluginOptions = () => ({ configuration });
+      app.savePluginOptions = (saved, done) => {
+        configuration = saved;
+        done(null);
+      };
+      const { statusCode, body } = await save(router, { authorization: "Bearer old-token" });
+      expect(statusCode).toBe(status);
+      expect(body).toMatchObject(expected);
+      expect(body.message ?? "").toMatch(message ?? "");
+      const requests = ["", "Bearer old-token", "Bearer new-token"].map((authorization) =>
+        invoke(
+          router.routes.get("GET /plugin-config"),
+          makeReq(undefined, { headers: { authorization } })
+        )
+      );
+      const answers = await Promise.all(requests);
+      expect(answers.map((res) => res.statusCode)).toEqual(statuses);
+      expect(JSON.stringify(body)).not.toMatch(/(old|new)-token/);
+    }
+  );
 });
