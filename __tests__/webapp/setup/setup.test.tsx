@@ -101,9 +101,7 @@ test("a new server receives, and the code sets up the boat", async () => {
   expect(screen.getByText("This server will send.")).toBeVisible();
   await press("Connect");
   expect(await screen.findByRole("link", { name: "Show the connections" })).toBeVisible();
-  const text =
-    "Saved. The plugin starts with it now. This server sends to shore.example.com, UDP port 4446.";
-  expect(screen.getByText(text)).toBeVisible();
+  expect(screen.getByText("Saved. The plugin starts with it now.")).toBeVisible();
   expect(connections()).toEqual([{ ...code, protocolVersion: 3, skipOwnData: true }]);
 });
 

@@ -220,12 +220,11 @@ export function SetupPage({ step }: { step: string }) {
       )}
       {chosen ? (
         <>
-          <p className="page-intro">
-            {step === "code" && "Saved. The plugin starts with it now. "}This server{" "}
-            {isServer(chosen) ? "receives on" : `sends to ${chosen.udpAddress},`} UDP port{" "}
-            {chosen.udpPort}.
-          </p>
-          {step !== "code" && <PairingCode connection={chosen} />}
+          {step === "code" ? (
+            <p className="page-intro">Saved. The plugin starts with it now.</p>
+          ) : (
+            <PairingCode connection={chosen} />
+          )}
           <p className="panel-note">
             <a className="btn" href="./">
               Show the connections
