@@ -44,7 +44,11 @@ export function App() {
             }}
           />
         )}
-        {setup ? <SetupPage key={setup + authEpoch} step={setup} /> : <Dashboard key={authEpoch} />}
+        {setup ? (
+          <SetupPage key={setup} step={setup} authEpoch={authEpoch} />
+        ) : (
+          <Dashboard key={authEpoch} />
+        )}
       </main>
     </>
   );
@@ -227,8 +231,7 @@ function Dashboard() {
 
       {connections.length > 0 && (
         <p className="panel-note">
-          <a href="#/setup">Set up another connection</a> or{" "}
-          <a href="#/setup/again">show a pairing code</a>
+          <a href="#/setup">Set up another connection, or show a pairing code</a>
         </p>
       )}
     </>

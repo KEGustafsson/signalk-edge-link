@@ -20,8 +20,8 @@ export function decodePairingCode(text: string): Connection | null {
     const { serverType, name, udpAddress, udpPort, secretKey, stretchAsciiKey } = JSON.parse(
       new TextDecoder().decode(bytes)
     );
-    // No key is shorter. The server would replace `[redacted]` by a key that it has stored.
-    if (!["server", "client"].includes(serverType) || !/^\S{32}/.test(secretKey)) return null;
+    // The server would replace `[redacted]` by a key that it has stored.
+    if (!["server", "client"].includes(serverType) || secretKey === "[redacted]") return null;
     return { serverType, name, udpAddress, udpPort, secretKey, stretchAsciiKey };
   } catch {
     return null;

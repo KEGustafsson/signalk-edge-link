@@ -222,9 +222,7 @@ describe("App", () => {
       expect(screen.getByRole("heading", { name: "Set up a connection" })).toHaveFocus();
       // Without a "#", the browser loads the page again.
       expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "./");
-      openHash("#/");
-      await advance(100);
-      const codes = screen.getByRole("link", { name: "show a pairing code" });
+      const codes = screen.getByRole("link", { name: /^Show a pairing code again/ });
       expect(codes).toHaveAttribute("href", "#/setup/again");
       openHash("#/setup/again");
       await advance(100);
@@ -255,7 +253,19 @@ describe("App", () => {
       fireEvent.change(screen.getByLabelText("Management API token"), { target: { value: "t" } });
       fireEvent.click(screen.getByRole("button", { name: "Save token and retry" }));
       await advance(100);
-      expect(screen.getByLabelText("Name of this connection")).toBeInTheDocument();
+      const name = screen.getByLabelText("Name of this connection");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      // Somebody changes the token. What has been entered stays.
+      fireEvent.change(name, { target: { value: "Boats" } });
+      (apiFetch as jest.Mock).mockResolvedValue({ status: 401, ok: false });
+      fireEvent.click(screen.getByRole("button", { name: /^Save and show/ }));
+      await advance(100);
+      (apiFetch as jest.Mock).mockResolvedValue(mockOkJson({ configuration: {} }));
+      fireEvent.change(screen.getByLabelText("Management API token"), { target: { value: "u" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save token and retry" }));
+      await advance(100);
+      expect(name).toBeInTheDocument();
+      expect(name).toHaveValue("Boats");
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 

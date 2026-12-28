@@ -171,10 +171,11 @@ function CodeForm({ onSave }: Pick<FormProps, "onSave">) {
 const STEPS: Record<string, [title: string, text: string]> = {
   send: ["Send data from here", "This server is on the boat. The other one is not set up yet."],
   receive: ["Receive data here", "This server is ashore or in the cloud. Boats send to it."],
-  code: ["I have a pairing code", "The other end is set up already."]
+  code: ["I have a pairing code", "The other end is set up already."],
+  again: ["Show a pairing code again", "For connections that exist, except Basic mode and bonding."]
 };
 
-export function SetupPage({ step }: { step: string }) {
+export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: number }) {
   const [stored, setStored] = useState<Settings | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
@@ -183,11 +184,16 @@ export function SetupPage({ step }: { step: string }) {
   // Once, so that a second try after a lost answer is for the same connection.
   const [secretKey] = useState(newKey);
   const { request } = useApi();
+  const [title, text] = STEPS[step] ?? [
+    "Set up a connection",
+    "A connection has two ends: one Signal K server sends, another one receives. Set up one end here. It gives you a pairing code for the other one."
+  ];
 
   useEffect(() => {
     document.title = "Set up – Edge Link";
+    setError("");
     readSettings(request, step === "again").then(setStored, (err) => setError(err.message));
-  }, [request, step]);
+  }, [request, step, authEpoch]);
   // Keyboard and screen reader users continue here, also when a code takes the place of the form.
   useEffect(() => document.querySelector<HTMLElement>("main h2")?.focus(), [chosen]);
 
@@ -209,10 +215,9 @@ export function SetupPage({ step }: { step: string }) {
         Back
       </a>
       <h2 className="page-title" tabIndex={-1}>
-        {step === "again" || (chosen && step !== "code")
-          ? "Pairing code"
-          : (STEPS[step]?.[0] ?? "Set up a connection")}
+        {chosen && step !== "code" ? "Pairing code" : title}
       </h2>
+      {!chosen && <p className="page-intro">{text}</p>}
       {error && (
         <p className="notice" data-level="attention" role="alert">
           {error}
@@ -238,16 +243,13 @@ export function SetupPage({ step }: { step: string }) {
           {step === "code" ? (
             <CodeForm onSave={save} />
           ) : step === "again" ? (
-            <>
-              <p className="page-intro">Choose a connection. Basic mode and bonding have none.</p>
-              {stored.connections?.filter(hasCode).map((connection, index) => (
-                <p key={index} className="panel-note">
-                  <button type="button" className="btn" onClick={() => setChosen(connection)}>
-                    “{connection.name}”, UDP port {connection.udpPort}
-                  </button>
-                </p>
-              ))}
-            </>
+            stored.connections?.filter(hasCode).map((connection, index) => (
+              <p key={index} className="panel-note">
+                <button type="button" className="btn" onClick={() => setChosen(connection)}>
+                  “{connection.name}”, UDP port {connection.udpPort}
+                </button>
+              </p>
+            ))
           ) : step in STEPS ? (
             <ConnectionForm
               start={
@@ -259,22 +261,16 @@ export function SetupPage({ step }: { step: string }) {
               onSave={save}
             />
           ) : (
-            <>
-              <p className="page-intro">
-                A connection has two ends: one Signal K server sends, another one receives. Set up
-                one end here. It gives you a pairing code for the other one.
-              </p>
-              <ul className="connection-list">
-                {Object.entries(STEPS).map(([id, [title, text]]) => (
-                  <li key={id}>
-                    <a href={`#/setup/${id}`}>
-                      <span className="connection-list-name">{title}</span>
-                      <span className="connection-list-role">{text}</span>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </>
+            <ul className="connection-list">
+              {Object.entries(STEPS).map(([id, [name, role]]) => (
+                <li key={id}>
+                  <a href={`#/setup/${id}`}>
+                    <span className="connection-list-name">{name}</span>
+                    <span className="connection-list-role">{role}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
           )}
         </fieldset>
       )}

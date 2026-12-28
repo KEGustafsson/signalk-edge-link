@@ -72,7 +72,7 @@ The dashboard opens on the answer to one question: does each connection work? Wi
 
 - **Send data from here** or **Receive data here** is for the end that comes first. It makes the encryption key, stores the connection in Advanced mode, turns the plugin on, with all its connections, and shows the pairing code for the other end.
 - **I have a pairing code** is for the other end, which needs 5.1.0 or later, too. The code has the port and the key, and the address if somebody entered it at the receiving server. It only adds a connection. To change one, use the configuration panel.
-- The link **show a pairing code** below the connections is for a connection that exists. For another boat, use the code of the receiving server again. There is none for Basic mode and for bonding.
+- **Show a pairing code again** is for a connection that exists. For another boat, use the code of the receiving server again. There is none for Basic mode and for bonding.
 
 The other settings have their defaults, except that a sending end leaves out what the plugin measures about itself (`skipOwnData`). Change or remove a connection on the configuration panel. A tab that has the panel open since before the setup must be loaded again first.
 

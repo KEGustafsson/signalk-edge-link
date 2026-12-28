@@ -16,6 +16,8 @@ test("a code brings the settings to the other end, also through a mail or chat p
   const quoted = `Hello!\n> ${CODE.slice(0, 70)}\n> \u200b${CODE.slice(70)}\n`;
   expect(decodePairingCode(quoted)).toEqual(CONNECTION);
   expect(decodePairingCode(`EL1 = here is the EL1 code: ${CODE}`)).toEqual(CONNECTION);
+  const spaces = { ...CONNECTION, secretKey: "7 small boats sail at 06:30, OK?" };
+  expect(decodePairingCode(encodePairingCode(spaces))).toEqual(spaces);
   // Its end is clear at every length.
   for (const name of ["A", "AB", "ABC"]) {
     const text = `${encodePairingCode({ ...CONNECTION, name })}\nRegards, Karl`;
@@ -48,7 +50,6 @@ test.each([
   ["another text", "hello"],
   ["no settings", `EL1${btoa("null")}`],
   ["settings of no end", encodePairingCode({ ...CONNECTION, serverType: undefined })],
-  ["settings without a key", encodePairingCode({ ...CONNECTION, secretKey: undefined })],
   ["the mark for a stored key", encodePairingCode({ ...CONNECTION, secretKey: "[redacted]" })]
 ])("%s is no code", (_name, text) => {
   expect(decodePairingCode(text)).toBeNull();
