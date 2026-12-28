@@ -1249,6 +1249,19 @@ describe("after a save, on the page of Signal K", () => {
     expect(apiFetch).toHaveBeenCalledTimes(4);
   });
 
+  test("a panel that is still loading does not clear the message of a save that ends then", async () => {
+    const answer = await startSave();
+    choose("other-plugin");
+    let load;
+    apiFetch.mockReturnValueOnce(new Promise((resolve) => (load = resolve)));
+    choose(OURS);
+    await answer(makeOk(SAVED));
+    await act(async () => load(makeOk(ONE_SERVER)));
+    expect(await screen.findByText("shore-server")).toBeVisible();
+    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(openings).toBe(2);
+  });
+
   test("the message stays until the settings are on the screen", async () => {
     const answer = await startSave();
     apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));

@@ -1,7 +1,5 @@
 /** The result of the last save, until a panel has shown it with the settings. */
-export const lastSave: { result: { message: string; tokenNote: string | null } | null } = {
-  result: null
-};
+export const lastSave = { result: null as { message: string; tokenNote: string | null } | null };
 
 /** The start page of Signal K. */
 const ANOTHER_PAGE = "#/dashboard";
@@ -16,7 +14,7 @@ let wayBack: string | null = null;
  * leaves the page, and the panel comes back when it is closed with it.
  */
 export function reopenSettings(): void {
-  // Without a panel, the next one does it.
+  // Without a panel, the next one does it. Until then the switches are not on the screen.
   mustReopen = !isPanelOpen;
   if (mustReopen) return;
   // The address stays when the user chooses another plugin in the list there.

@@ -861,9 +861,10 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   // ── Load config ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (openPanel()) return closePanel;
-    if (lastSave.result) {
-      setSaveStatus({ type: "success", message: lastSave.result.message });
-      setTokenNote(lastSave.result.tokenNote);
+    const { result } = lastSave;
+    if (result) {
+      setSaveStatus({ type: "success", message: result.message });
+      setTokenNote(result.tokenNote);
     }
     async function load() {
       try {
@@ -919,7 +920,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         setIsDirty(false);
         setLoadError(null);
         setAuthRequired(false);
-        lastSave.result = null;
+        // Not the one of a save that has ended since.
+        if (lastSave.result === result) lastSave.result = null;
       } catch (err: unknown) {
         setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
