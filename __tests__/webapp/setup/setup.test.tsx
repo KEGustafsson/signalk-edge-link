@@ -196,17 +196,17 @@ test.each([
 });
 
 test.each([
-  ["before", /\/plugin-config$/, /^This server has this connection already/],
-  ["after", /\/config$/, "Somebody has changed them."]
+  ["before", 2, /\/plugin-config$/, /^This server has this connection already/],
+  ["after", 3, /\/config$/, "Somebody has changed them."]
 ])(
   "another page saves the same connection just %s this one looks what is stored",
-  async (_, path, result) => {
+  async (_, read, path, result) => {
     const theirs = { connections: [{ ...SHORE, serverType: "client" }] };
     let reads = 0;
     global.fetch = jest.fn((url: string, init?: RequestInit) => {
       const res = server(url, init);
       // The first one is when the page opens.
-      if (path.test(url) && ++reads === 2) options.configuration = theirs;
+      if (path.test(url) && ++reads === read) options.configuration = theirs;
       return Promise.resolve(res);
     }) as never;
     open("code");
@@ -234,6 +234,15 @@ test.each([
   open("receive");
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+test("settings of an old version that come back while the form is open are not replaced", async () => {
+  open("receive");
+  await screen.findByLabelText("UDP port");
+  options = { configuration: SHORE };
+  await press(/^Save and show/);
+  expect(await screen.findByText(/^The settings are from an old version/)).toBeVisible();
+  expect(options).toEqual({ configuration: SHORE });
 });
 
 test("a code that is not complete says so", async () => {

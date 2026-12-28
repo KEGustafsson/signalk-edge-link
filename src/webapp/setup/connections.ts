@@ -61,8 +61,8 @@ export async function readConnections(request: Request): Promise<Connection[]> {
 export async function addConnection(request: Request, connection: Connection): Promise<void> {
   // First: this has the revision, so the server refuses the save when somebody else saves after it.
   const { configuration } = await ask(request, "/plugin-config");
-  const { enabled, configuration: stored } = await readOptions();
-  if (stored?.connections?.some((c) => c.secretKey === connection.secretKey)) {
+  const { enabled } = await readOptions();
+  if ((await readConnections(request)).some((c) => c.secretKey === connection.secretKey)) {
     throw new Error("This server has this connection already. Go back to see its pairing code.");
   }
   const connections = [...(configuration.connections ?? []), connection];
