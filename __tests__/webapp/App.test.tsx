@@ -272,6 +272,10 @@ describe("App", () => {
       fireEvent.click(document.querySelector("#savePluginConfig")!);
       await advance(100);
       expect(JSON.parse(editor.value).revision).toBe("2");
+      fireEvent.click(document.querySelector("#savePluginConfig")!);
+      await advance(100);
+      const saves = (apiFetch as jest.Mock).mock.calls.filter(([, init]) => init?.method);
+      expect(saves.map(([, init]) => JSON.parse(init.body).revision)).toEqual(["1", "2"]);
     });
 
     test("a list that stops refreshing says so and keeps the last known state", async () => {
