@@ -77,9 +77,9 @@ function PairingCode({ connection }: { connection: Connection }) {
       </button>{" "}
       <span role="status">{copied === code && result}</span>
       <p className="panel-note">
-        On the other Signal K server, open <strong>Webapps → Signal K Edge Link</strong>, then{" "}
-        <strong>Set up a connection</strong> and <strong>I have a pairing code</strong>, and paste
-        it. {receives && "Several boats can use the same code."}
+        On the other Signal K server, open the settings page of this plugin and follow the link{" "}
+        <strong>guided setup</strong>. Choose <strong>I have a pairing code</strong> and paste it.{" "}
+        {receives && "Several boats can use the same code."}
       </p>
       <p className="panel-note">
         <strong>Treat the code like a password.</strong> It contains the encryption key: whoever has
@@ -99,7 +99,8 @@ interface FormProps {
 function ConnectionForm({ start, isFirst, onSave }: FormProps) {
   const save = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const entries = { ...start, ...Object.fromEntries(new FormData(event.currentTarget)) };
+    const fields = [...new FormData(event.currentTarget)];
+    const entries = { ...start, ...Object.fromEntries(fields.map(([k, v]) => [k, `${v}`.trim()])) };
     onSave({
       ...entries,
       udpPort: Number(entries.udpPort),
@@ -124,7 +125,7 @@ function ConnectionForm({ start, isFirst, onSave }: FormProps) {
           label="Address of the server that receives"
           hint="Its host name or IPv4 address, such as shore.example.com, without http:// and port. It gets all data of this server. You can limit that afterwards under “What to send”."
           required
-          pattern="[^\s:\/]+"
+          pattern="\s*[^\s:\/]+\s*"
           defaultValue={start.udpAddress}
         />
       )}
@@ -215,7 +216,7 @@ export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: numbe
         Back
       </a>
       <h2 className="page-title" tabIndex={-1}>
-        {chosen && step !== "code" ? "Pairing code" : title}
+        {!chosen ? title : step === "code" ? "Saved. The plugin starts now." : "Pairing code"}
       </h2>
       {!chosen && <p className="page-intro">{text}</p>}
       {error && (
@@ -225,11 +226,7 @@ export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: numbe
       )}
       {chosen ? (
         <>
-          {step === "code" ? (
-            <p className="page-intro">Saved. The plugin starts with it now.</p>
-          ) : (
-            <PairingCode connection={chosen} />
-          )}
+          {step !== "code" && <PairingCode connection={chosen} />}
           <p className="panel-note">
             <a className="btn" href="./">
               Show the connections
@@ -246,7 +243,7 @@ export function SetupPage({ step, authEpoch }: { step: string; authEpoch?: numbe
             stored.connections?.filter(hasCode).map((connection, index) => (
               <p key={index} className="panel-note">
                 <button type="button" className="btn" onClick={() => setChosen(connection)}>
-                  “{connection.name}”, UDP port {connection.udpPort}
+                  “{connection.name}”, {connection.udpAddress} UDP port {connection.udpPort}
                 </button>
               </p>
             ))

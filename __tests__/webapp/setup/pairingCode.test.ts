@@ -18,14 +18,16 @@ test("a code brings the settings to the other end, also through a mail or chat p
   expect(decodePairingCode(`EL1 = here is the EL1 code: ${CODE}`)).toEqual(CONNECTION);
   const spaces = { ...CONNECTION, secretKey: "7 small boats sail at 06:30, OK?" };
   expect(decodePairingCode(encodePairingCode(spaces))).toEqual(spaces);
-  // Its end is clear at every length.
-  for (const name of ["A", "AB", "ABC"]) {
+  // Its end is clear at every length, and an "EL1" in the middle is no start.
+  for (const name of ["D/PC", "AD/PC", "ABD/PC"]) {
     const text = `${encodePairingCode({ ...CONNECTION, name })}\nRegards, Karl`;
     expect(decodePairingCode(text)).toEqual({ ...CONNECTION, name });
   }
 });
 
 test("a part of a code is no code", () => {
+  // Whoever pastes the whole code behind a part has it all.
+  expect(decodePairingCode(CODE.slice(0, 60) + CODE)).toEqual(CONNECTION);
   // The end only separates it from text that follows.
   const needed = CODE.replace(/=+$/, "");
   expect(decodePairingCode(needed)).toEqual(CONNECTION);

@@ -65,7 +65,7 @@ Then restart Signal K.
 
 ## Quick start
 
-On both servers, open **Webapps → Signal K Edge Link** and choose **Set up a connection**.
+On both servers, open **Apps & Plugins → Configuration → Signal K Edge Link** in the Signal K Admin UI (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) and follow the link **guided setup**.
 
 1. **Receiving server:** choose **Receive data here** and save. Then enter the address at which the boat reaches this server. The page shows a pairing code.
 2. **Sending server:** choose **I have a pairing code**, paste the code and press **Connect**.
@@ -75,7 +75,7 @@ The setup makes the encryption key, uses Advanced mode and turns the plugin on. 
 
 ### By hand
 
-In the Signal K Admin UI, open **Apps & Plugins → Configuration → Signal K Edge Link** on each server (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**).
+On each server, open the same page as for the guided setup.
 
 The plugin is off after the install, and saving alone does not start it. The switch **Enabled** appears at the top of this page after the first save.
 
@@ -134,7 +134,7 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 ![The dashboard of a server that receives data from three boats](docs/assets/edge-dashboard.png)
 
-- **Dashboard:** `/signalk-edge-link/`, also under **Webapps → Signal K Edge Link**, sets up connections and shows the state of each connection and what to do about a problem. See [`docs/web-ui.md`](docs/web-ui.md).
+- **Dashboard:** `/signalk-edge-link/`, also under **Webapps → Signal K Edge Link** while the plugin is on, sets up connections and shows the state of each connection and what to do about a problem. See [`docs/web-ui.md`](docs/web-ui.md).
 - **REST API and Prometheus:** under `/plugins/signalk-edge-link`, for example `GET /metrics` and `GET /prometheus`. See [`docs/api-reference.md`](docs/api-reference.md) and [`docs/metrics.md`](docs/metrics.md).
 - **CLI:** `edge-link-cli help` manages instances and bonding. Run it from the plugin directory (`~/.signalk/node_modules/signalk-edge-link`) as `npm run cli -- help` or `node lib/bin/edge-link-cli.js help`. An App Store install also links `~/.signalk/node_modules/.bin/edge-link-cli`; a source install does not. See [`docs/management-tools.md`](docs/management-tools.md).
 - **Access control:** set `managementApiToken` (or `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`) to require a token on every route of this API. Signal K's own route `/plugins/signalk-edge-link/config`, which gives the keys, needs the security of Signal K instead. Send the token as `X-Edge-Link-Token: <token>` or `Authorization: Bearer <token>`.

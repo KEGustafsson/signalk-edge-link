@@ -13,7 +13,7 @@ export function encodePairingCode(connection: Connection): string {
 /** The settings in a pasted text, or null when it has no complete code. */
 export function decodePairingCode(text: string): Connection | null {
   // Mail and chat programs break the line, quote it, and add invisible characters. `eyJ` is `{"`.
-  const [, code] = /EL1(eyJ[^=]*)/.exec(text.replace(/[^A-Za-z0-9+/=]/g, "")) ?? [];
+  const [, code] = /^.*EL1(eyJ[^=]*)/.exec(text.replace(/[^A-Za-z0-9+/=]/g, "")) ?? [];
   try {
     const bytes = Uint8Array.from(atob(code), (char) => char.charCodeAt(0));
     // Only these: anybody can write a code. The server checks the values when it stores them.

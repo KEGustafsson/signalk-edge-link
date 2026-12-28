@@ -54,7 +54,7 @@ export async function readSettings(request: Request, withKeys = false): Promise<
   const { configuration } = await ask(request, "/plugin-config");
   const settings = withKeys ? ((await askSignalK("/config")).configuration ?? {}) : configuration;
   if (settings.connections || settings.serverType === undefined) return settings;
-  throw new Error("The settings are from an old version. Save them once on the settings page.");
+  throw new Error("The settings are too old. Enter the key again on the settings page and save.");
 }
 
 /** Adds one end of a connection, and turns the plugin on if it was off before. */

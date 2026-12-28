@@ -22,11 +22,11 @@ export function ConfigFileEditorCard({
   onNotify,
   onConfigSaved
 }: Props) {
-  const [jsonText, setJsonText] = useState(JSON.stringify(pluginConfig ?? {}, null, 2));
+  const [jsonText, setJsonText] = useState("");
   const { request, authMessage } = useApi();
 
   useEffect(() => {
-    setJsonText(JSON.stringify(pluginConfig ?? {}, null, 2));
+    setJsonText(JSON.stringify({ ...pluginConfig, revision: undefined }, null, 2));
   }, [pluginConfig]);
 
   const handleSave = async () => {
@@ -62,7 +62,7 @@ export function ConfigFileEditorCard({
       const res = await request(`${API_BASE}/plugin-config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed)
+        body: JSON.stringify({ ...parsed, revision: pluginConfig?.revision })
       });
 
       const result = await res.json().catch(() => ({}) as Record<string, unknown>);

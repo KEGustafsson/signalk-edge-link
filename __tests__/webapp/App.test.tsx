@@ -226,7 +226,7 @@ describe("App", () => {
       expect(codes).toHaveAttribute("href", "#/setup/again");
       openHash("#/setup/again");
       await advance(100);
-      const button = screen.getByRole("button", { name: "“c1”, UDP port 4446" });
+      const button = screen.getByRole("button", { name: /^“c1”, .*UDP port 4446$/ });
       button.focus();
       fireEvent.click(button);
       // The button is gone.
@@ -285,10 +285,11 @@ describe("App", () => {
       render(<App />);
       await advance(100);
       const editor = document.querySelector<HTMLTextAreaElement>("#pluginConfigJson")!;
-      expect(JSON.parse(editor.value).revision).toBe("1");
+      // It is not in the text, so an earlier text can be saved again.
+      expect(JSON.parse(editor.value)).toEqual({ connections: [{ name: "x" }] });
       fireEvent.click(document.querySelector("#savePluginConfig")!);
       await advance(100);
-      expect(JSON.parse(editor.value).revision).toBe("2");
+      expect(JSON.parse(editor.value)).toEqual({ connections: [{ name: "x" }] });
       fireEvent.click(document.querySelector("#savePluginConfig")!);
       await advance(100);
       const saves = (apiFetch as jest.Mock).mock.calls.filter(([, init]) => init?.method);

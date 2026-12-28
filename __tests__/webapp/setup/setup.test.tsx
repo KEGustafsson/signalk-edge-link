@@ -104,13 +104,14 @@ test("a new server receives, and the code sets up the boat", async () => {
   expect(screen.getByText("This server will send.")).toBeVisible();
   await press("Connect");
   expect(await screen.findByRole("link", { name: "Show the connections" })).toBeVisible();
-  expect(screen.getByText("Saved. The plugin starts with it now.")).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Saved. The plugin starts now." })).toBeVisible();
   expect(connections()).toEqual([{ ...code, protocolVersion: 3, skipOwnData: true }]);
 });
 
 test("a new boat sends, and the code sets up the server", async () => {
   open("send");
-  await enter("Address of the server that receives", "shore.example.com");
+  // With what a copy often brings along.
+  await enter("Address of the server that receives", " shore.example.com ");
   expect(screen.getByText(/It gets all data of this server/)).toBeVisible();
   await press(/^Save and show/);
   const code = await shownCode();
@@ -123,9 +124,14 @@ test("the connections that exist stay, and give their port and their code", asyn
   const old = { ...SHORE, serverType: true, connectionId: "a", protocolVersion: 3 };
   const basic = { ...old, connectionId: "b", name: "Basic", udpPort: 4447, protocolVersion: 1 };
   const twoLinks = { ...old, connectionId: "c", name: "Two", bonding: { enabled: true } };
-  options = { enabled: true, configuration: { connections: [old, basic, twoLinks] } };
+  const sends = { ...old, connectionId: "d", serverType: "client", udpAddress: "b.example.com" };
+  const stored = [old, basic, twoLinks, sends];
+  options = { enabled: true, configuration: { connections: stored } };
   const { unmount } = open("again");
-  expect(await screen.findAllByRole("button")).toHaveLength(1);
+  expect(await screen.findAllByRole("button")).toHaveLength(2);
+  expect(
+    screen.getByRole("button", { name: /“Shore”, b.example.com UDP port 4446/ })
+  ).toBeVisible();
   await press("“Shore”, UDP port 4446");
   expect(await shownCode()).toMatchObject({ serverType: "client", secretKey: KEY });
   unmount();
@@ -134,7 +140,7 @@ test("the connections that exist stay, and give their port and their code", asyn
   expect(await screen.findByLabelText("UDP port")).toHaveValue(4448);
   await press(/^Save and show/);
   await shownCode();
-  expect(connections()).toEqual([old, basic, twoLinks, expect.objectContaining({ udpPort: 4448 })]);
+  expect(connections()).toEqual([...stored, expect.objectContaining({ udpPort: 4448 })]);
   // It was on already.
   expect(posts()).toHaveLength(1);
 });
@@ -234,7 +240,7 @@ test.each([
   [
     "settings of an old version are not replaced",
     () => (options = { configuration: SHORE }),
-    /^The settings are from an old version/
+    /^The settings are too old/
   ]
 ])("%s", async (_name, prepare, message) => {
   prepare();
@@ -269,7 +275,7 @@ test("settings of an old version that come back while the form is open are not r
   await screen.findByLabelText("UDP port");
   options = { configuration: SHORE };
   await press(/^Save and show/);
-  expect(await screen.findByText(/^The settings are from an old version/)).toBeVisible();
+  expect(await screen.findByText(/^The settings are too old/)).toBeVisible();
   expect(options).toEqual({ configuration: SHORE });
 });
 

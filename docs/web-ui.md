@@ -5,7 +5,7 @@ Signal K Edge Link has two browser pages:
 | Page                    | Where                                                                                                                                            | Purpose                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
 | **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts the plugin when the server supports it.             |
-| **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/`                                                    | Setup. The state of each connection, what to do about a problem, what is sent, and the counters. |
+| **Dashboard**           | `http://<signalk-host>:3000/signalk-edge-link/`, also under **Webapps → Signal K Edge Link** while the plugin is on                              | Setup. The state of each connection, what to do about a problem, what is sent, and the counters. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).
 
@@ -53,7 +53,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 - After a successful save, the panel makes Signal K open its page with the plugin settings again, and shows what the server has stored. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
 - If the settings cannot be loaded right after a save, for example because the link to the server broke or the server got too many requests, open the page again later to see what is stored.
 - Stay on the page until a save has ended. If you leave it before, nothing says when it has failed, and what you enter after coming back before its end is lost.
-- If somebody else has changed the settings since the panel was opened, for example with the setup, nothing is saved and the panel says so. Open it again, then make the change again. The JSON editor on the dashboard does the same. A key or token that somebody else has changed is no reason for that: it stays, unless you enter another one.
+- If somebody else has changed the settings since the panel was opened, for example with the setup, nothing is saved and the panel says so. Open it again, then make the change again. The JSON editor on the dashboard does the same. A key or token that somebody else has replaced is no reason for that: it stays, unless you enter another one.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser
