@@ -37,7 +37,7 @@ function contentOf(result: ConfigFileResult): unknown {
 
 /**
  * Hands the configuration to signalk-server's restart handler. That stores it, stops the plugin,
- * which drops the live options, and returns. The plugin starts again later.
+ * which drops the live options, and starts it again before the next request.
  *
  * @throws when the handler fails, or the plugin goes on. The handler only logs when it could not
  * store the configuration.
