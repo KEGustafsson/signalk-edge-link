@@ -121,7 +121,7 @@ test("the connections that exist stay, and give their port and their code", asyn
   const twoLinks = { ...old, connectionId: "c", name: "Two", bonding: { enabled: true } };
   options = { enabled: true, configuration: { connections: [old, basic, twoLinks] } };
   const { unmount } = open("choose");
-  await press(/^Pairing code of/);
+  await press("Pairing code of “Shore”, UDP port 4446");
   expect(await shownCode()).toMatchObject({ serverType: "client", secretKey: KEY });
   unmount();
 

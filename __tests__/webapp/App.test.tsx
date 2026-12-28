@@ -209,7 +209,8 @@ describe("App", () => {
           )
         )
       );
-      const stored = [{ ...connection("c1", "ok"), secretKey: "k", serverType: "server" }];
+      const own = { secretKey: "k", serverType: "server", udpPort: 4446 };
+      const stored = [{ ...connection("c1", "ok"), ...own }];
       global.fetch = jest.fn(() =>
         Promise.resolve(mockOkJson({ enabled: true, configuration: { connections: stored } }))
       ) as never;
@@ -221,7 +222,8 @@ describe("App", () => {
       expect(screen.getByRole("heading", { name: "Set up a connection" })).toHaveFocus();
       // Without a "#", the browser loads the page again.
       expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "./");
-      const button = screen.getByRole("button", { name: "Pairing code of “c1”" });
+      const name = "Pairing code of “c1”, UDP port 4446";
+      const button = screen.getByRole("button", { name });
       button.focus();
       fireEvent.click(button);
       // The button is gone.

@@ -132,7 +132,7 @@ function ConnectionForm({ start, isFirst, onSave }: FormProps) {
         <Field
           name="udpPort"
           label="UDP port"
-          hint="Keep it, unless something else on the server that receives uses it."
+          hint="Keep it, unless another connection or program on the server that receives uses it."
           type="number"
           required
           min={1024}
@@ -171,7 +171,7 @@ function CodeForm({ stored, onSave }: { stored: Connection[] } & Pick<FormProps,
 }
 
 const STEPS: Record<string, [title: string, text: string]> = {
-  send: ["Send data from here", "This server is on the boat. Its data goes to another one."],
+  send: ["Send data from here", "This server is on the boat. The other one is not set up yet."],
   receive: ["Receive data here", "This server is ashore or in the cloud. Boats send to it."],
   code: ["I have a pairing code", "The other end is set up already."]
 };
@@ -266,7 +266,7 @@ export function SetupPage({ step }: { step: string }) {
               {stored.filter(hasCode).map((connection, index) => (
                 <p key={index} className="panel-note">
                   <button type="button" className="btn" onClick={() => setChosen(connection)}>
-                    Pairing code of “{connection.name}”
+                    Pairing code of “{connection.name}”, UDP port {connection.udpPort}
                   </button>
                 </p>
               ))}
