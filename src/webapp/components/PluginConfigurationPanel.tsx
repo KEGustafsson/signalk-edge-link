@@ -18,7 +18,7 @@ import {
   readStoredToken,
   storeToken
 } from "../utils/authToken";
-import { afterSave, closePanel, lastSaved, openPanel, type Saved } from "../utils/lastSave";
+import { closePanel, lastSave, openPanel, reopenSettings } from "../utils/lastSave";
 // API_BASE is a plain string constant bundled into the federated remote (it is
 // not a shared singleton), so importing it from utils is safe.
 import { API_BASE } from "../utils";
@@ -855,45 +855,41 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
   const [reloadKey, setReloadKey] = useState(0);
   const savingRef = useRef(false);
-  const formRef = useRef<HTMLFieldSetElement>(null);
   // Token value as loaded (redacted or ""), to tell a newly typed token apart.
   const loadedTokenRef = useRef("");
 
   // ── Load config ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (openPanel()) return closePanel;
-    const saved = lastSaved();
-    if (saved) {
-      setSaveStatus({ type: "success", message: saved.message });
-      setTokenNote(saved.tokenNote);
-    }
-    async function askServer() {
-      const res = await apiFetch(`${API_BASE}/plugin-config`);
-      if (res.status === 401) {
-        setAuthRequired(true);
-        throw new Error(MANAGEMENT_TOKEN_ERROR_MESSAGE);
-      }
-      if (res.status === 403) {
-        const message = await readErrorMessage(res, MANAGEMENT_TOKEN_ERROR_MESSAGE);
-        setAuthRequired(true);
-        throw new Error(message);
-      }
-      if (!res.ok) {
-        // Prefer the server's own explanation. A 403 here is the fail-closed
-        // lockout (`requireManagementApiToken` on, no token set) and its body
-        // says how to get back in; rendering "HTTP 403: Forbidden" instead
-        // left the operator who just locked themselves out with no next step.
-        throw new Error(await readErrorMessage(res, `HTTP ${res.status}: ${res.statusText}`));
-      }
-      const body = await res.json();
-      if (!body.success) {
-        throw new Error(body.error || "Failed to load configuration");
-      }
-      return body.configuration || {};
+    if (lastSave.result) {
+      setSaveStatus({ type: "success", message: lastSave.result.message });
+      setTokenNote(lastSave.result.tokenNote);
     }
     async function load() {
       try {
-        const cfg = saved?.configuration || (await askServer());
+        const res = await apiFetch(`${API_BASE}/plugin-config`);
+        if (res.status === 401) {
+          setAuthRequired(true);
+          throw new Error(MANAGEMENT_TOKEN_ERROR_MESSAGE);
+        }
+        if (res.status === 403) {
+          const message = await readErrorMessage(res, MANAGEMENT_TOKEN_ERROR_MESSAGE);
+          setAuthRequired(true);
+          throw new Error(message);
+        }
+        if (!res.ok) {
+          // Prefer the server's own explanation. A 403 here is the fail-closed
+          // lockout (`requireManagementApiToken` on, no token set) and its body
+          // says how to get back in; rendering "HTTP 403: Forbidden" instead
+          // left the operator who just locked themselves out with no next step.
+          throw new Error(await readErrorMessage(res, `HTTP ${res.status}: ${res.statusText}`));
+        }
+        const body = await res.json();
+        if (!body.success) {
+          throw new Error(body.error || "Failed to load configuration");
+        }
+
+        const cfg = body.configuration || {};
         let list: ConnectionData[];
         if (Array.isArray(cfg.connections) && cfg.connections.length > 0) {
           list = cfg.connections.map((c: Omit<ConnectionData, "_id">) =>
@@ -923,6 +919,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         setIsDirty(false);
         setLoadError(null);
         setAuthRequired(false);
+        lastSave.result = null;
       } catch (err: unknown) {
         setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -1046,12 +1043,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
       const body = await res.json();
       if (res.ok && body.success) {
-        const saved: Saved = {
-          message: body.message || "Configuration saved. Plugin restarting...",
-          tokenNote: null,
-          configuration: body.configuration
-        };
-        setSaveStatus({ type: "success", message: saved.message });
+        const message = body.message || "Configuration saved. Plugin restarting...";
+        lastSave.result = { message, tokenNote: null };
+        setSaveStatus({ type: "success", message });
         setIsDirty(false);
         setAuthRequired(false);
         // The restarted plugin enforces the new token, and this browser would
@@ -1068,9 +1062,9 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
           if (outcome.stored) setHasStoredToken(true);
           setTokenNote(outcome.note);
           loadedTokenRef.current = managementApiToken;
-          saved.tokenNote = outcome.note;
+          lastSave.result.tokenNote = outcome.note;
         }
-        afterSave(saved, formRef.current !== null);
+        reopenSettings();
       } else {
         throw new Error(body.error || "Failed to save");
       }
@@ -1090,6 +1084,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
     return (
       <div style={{ padding: "20px" }}>
         <style>{css}</style>
+        {saveStatus && <div className="skel-alert skel-alert-success">{saveStatus.message}</div>}
         <div className="skel-alert skel-alert-error">
           <strong>Error loading configuration:</strong> {loadError}
         </div>
@@ -1106,7 +1101,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
 
   return (
     // The settings are opened again after a save, so nothing can be entered during one.
-    <fieldset ref={formRef} className="skel-config" disabled={saveStatus?.type === "saving"}>
+    <fieldset className="skel-config" disabled={saveStatus?.type === "saving"}>
       <style>{css}</style>
 
       <p className="skel-intro">

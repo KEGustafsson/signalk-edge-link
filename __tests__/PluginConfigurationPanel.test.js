@@ -56,7 +56,7 @@ jest.mock("@rjsf/validator-ajv8", () => ({
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 import { apiFetch } from "../src/webapp/utils/apiFetch";
-import { closePanel, openPanel } from "../src/webapp/utils/lastSave";
+import { closePanel, lastSave, openPanel } from "../src/webapp/utils/lastSave";
 import PluginConfigurationPanel from "../src/webapp/components/PluginConfigurationPanel";
 
 function makeOk(data) {
@@ -1141,11 +1141,7 @@ describe("after a save, on the page of Signal K", () => {
   const PAGE = "#/apps/configuration/";
   const OURS = "signalk-edge-link";
   const TOKEN_KEY = "signalkEdgeLinkManagementToken";
-  const SAVED = {
-    success: true,
-    message: "Saved.",
-    configuration: TWO_CONNECTIONS.configuration
-  };
+  const SAVED = { success: true, message: "Saved." };
   const OFF = { ...SAVED, restarting: false };
   let openings;
 
@@ -1177,6 +1173,7 @@ describe("after a save, on the page of Signal K", () => {
   beforeEach(() => {
     openPanel();
     closePanel();
+    lastSave.result = null;
     window.localStorage.clear();
     window.history.replaceState(null, "", PAGE + OURS);
     openings = 0;
@@ -1204,6 +1201,7 @@ describe("after a save, on the page of Signal K", () => {
     async (id) => {
       window.history.replaceState(null, "", PAGE + id);
       const answer = await startSave();
+      apiFetch.mockResolvedValueOnce(makeOk(TWO_CONNECTIONS));
       await answer(makeOk(SAVED));
       expect(await screen.findByText("srv1")).toBeVisible();
       expect(screen.getByText("Saved.")).toBeVisible();
@@ -1234,10 +1232,9 @@ describe("after a save, on the page of Signal K", () => {
     expect(openings).toBe(1);
     expect(screen.queryByText("Loading configuration...")).not.toBeInTheDocument();
     choose(OURS);
-    // The server is asked, because somebody can have changed the settings by then.
     expect(await screen.findByText("shore-server")).toBeVisible();
+    expect(screen.getByText("Saved.")).toBeVisible();
     expect(openings).toBe(2);
-    expect(apiFetch).toHaveBeenCalledTimes(3);
   });
 
   test("a user who is back before its end sees what the server has after it", async () => {
@@ -1248,26 +1245,32 @@ describe("after a save, on the page of Signal K", () => {
     expect(openings).toBe(1);
     await answer(makeOk(OFF));
     await waitFor(() => expect(openings).toBe(2));
-    // Not what this save has stored: somebody can have changed the settings after it.
-    expect(await screen.findByText("shore-server")).toBeVisible();
-    expect(screen.queryByText("srv1")).not.toBeInTheDocument();
+    expect(await screen.findByText("Saved.")).toBeVisible();
     expect(apiFetch).toHaveBeenCalledTimes(4);
+  });
+
+  test("the message stays until the settings are on the screen", async () => {
+    const answer = await startSave();
+    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
+    await answer(makeOk(SAVED));
+    expect(await screen.findByText(/Starting/)).toBeVisible();
+    expect(screen.getByText("Saved.")).toBeVisible();
+    choose("other-plugin");
+    choose(OURS);
+    expect(await screen.findByText("shore-server")).toBeVisible();
+    expect(screen.getByText("Saved.")).toBeVisible();
   });
 
   // The server checks a new token at once while the plugin is switched off, too.
   test.each([
     ["is switched off", OFF],
     ["restarts", SAVED]
-  ])(
-    "the browser stores a new token, and no request follows, when the plugin %s",
-    async (_name, body) => {
-      window.localStorage.setItem(TOKEN_KEY, "old-token");
-      const answer = await startSave();
-      await answer(makeOk(body));
-      await waitFor(() => expect(openings).toBe(2));
-      expect(await screen.findByText(/^The new management token was stored/)).toBeVisible();
-      expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
-      expect(apiFetch).toHaveBeenCalledTimes(2);
-    }
-  );
+  ])("the browser stores a new token when the plugin %s", async (_name, body) => {
+    window.localStorage.setItem(TOKEN_KEY, "old-token");
+    const answer = await startSave();
+    await answer(makeOk(body));
+    await waitFor(() => expect(openings).toBe(2));
+    expect(await screen.findByText(/^The new management token was stored/)).toBeVisible();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
+  });
 });

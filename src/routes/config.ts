@@ -425,8 +425,7 @@ function register(router: Router, ctx: RouteContext): void {
             success: true,
             message: "Configuration saved. Plugin restarting...",
             restarting: true,
-            managementTokenFromEnvironment: managementTokenFromEnvironment(),
-            configuration: redactSecretKeys(finalConfig)
+            managementTokenFromEnvironment: managementTokenFromEnvironment()
           });
         }
 
@@ -438,8 +437,7 @@ function register(router: Router, ctx: RouteContext): void {
             success: true,
             message: 'Configuration saved. To use it, turn on "Enabled".',
             restarting: false,
-            managementTokenFromEnvironment: managementTokenFromEnvironment(),
-            configuration: redactSecretKeys(finalConfig)
+            managementTokenFromEnvironment: managementTokenFromEnvironment()
           });
         }
 
