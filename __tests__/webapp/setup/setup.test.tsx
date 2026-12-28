@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import "@testing-library/jest-dom";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { decodePairingCode, encodePairingCode } from "../../../src/webapp/setup/pairingCode";
 import { SetupPage } from "../../../src/webapp/setup/SetupPage";
@@ -76,7 +76,16 @@ test("a new server receives, and the code sets up the boat", async () => {
   await press(/^Save and show/);
   // Once is enough.
   expect(screen.getByRole("button", { name: /^Save and show/ })).toBeDisabled();
+  const copy = await screen.findByRole("button", { name: "Copy code" });
+  await act(async () => {
+    fireEvent.click(copy);
+    await Promise.resolve();
+  });
+  // This browser cannot copy.
+  expect(screen.getByText("Select the code and copy it.")).toBeVisible();
   await enter("Address of this server, as the boat reaches it", " shore.example.com ");
+  // That was the code without the address.
+  expect(screen.queryByText("Select the code and copy it.")).not.toBeInTheDocument();
   const [stored] = connections();
   expect(stored).toMatchObject({ name: "Boats", serverType: "server", udpPort: 4446 });
   expect(stored.protocolVersion).toBe(3);
@@ -145,10 +154,11 @@ test("a second try after a lost answer finishes the same connection", async () =
 
 test("a code that is used again changes only what both ends must agree on", async () => {
   const other = { ...SHORE, connectionId: "a", secretKey: KEY.toUpperCase() };
-  const own = { name: "My own name", connectionId: "b", skipOwnData: false, bonding: {} };
+  const own = { name: "My own name", connectionId: "b", bonding: {} };
   const old = { ...own, serverType: "client", udpAddress: "old.example.com", secretKey: KEY };
   options = { enabled: true, configuration: { connections: [other, old] } };
-  const code = { ...SHORE, serverType: "client", udpAddress: "new.example.com" };
+  const shared = { udpAddress: "new.example.com", udpPort: 5000, stretchAsciiKey: true };
+  const code = { ...SHORE, serverType: "client", ...shared };
   const { unmount } = open("code");
   await enter("Pairing code", encodePairingCode(code as never));
   await press("Connect");

@@ -293,13 +293,13 @@ Every metric, its meaning and the Prometheus names and scrape config: [metrics.m
 
 | Method                                                             | Applies                                  |
 | ------------------------------------------------------------------ | ---------------------------------------- |
-| Admin UI configuration panel, **Save Changes**                     | Plugin restarts                          |
+| Admin UI configuration panel, **Save Changes**; the setup          | Plugin restarts                          |
 | `POST /plugin-config`, `POST/PUT/DELETE /instances`                | Plugin restarts                          |
 | Runtime config files ([section 8](#8-runtime-configuration-files)) | Without restart, 300 ms after the change |
 | `POST /delta-timer`, `POST /bonding`, `POST /monitoring/alerts`    | Immediately                              |
 | CLI: `npm run cli -- instances update <id> --patch '<json>'`       | Plugin restarts                          |
 
-- A plugin that is switched off stays off. The configuration panel and `POST /plugin-config` then only store the change; `/instances` and the CLI change nothing and report an error.
+- A plugin that is switched off stays off, unless you use the [setup](web-ui.md#setup). The configuration panel and `POST /plugin-config` then only store the change; `/instances` and the CLI change nothing and report an error.
 - Responses show `secretKey` as `[redacted]`. Sending `[redacted]` back keeps the stored key.
 - `PUT /instances/:id` cannot change `serverType`, `udpPort` or `secretKey`; use the configuration panel or `POST /plugin-config`.
 - `POST /delta-timer` with `{ "value": 500 }` fixes the send interval; `{ "mode": "auto" }` returns it to congestion control.

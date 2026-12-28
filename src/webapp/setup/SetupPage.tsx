@@ -43,7 +43,7 @@ function CodeArea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
 /** The code that sets up the other end of a connection. */
 function PairingCode({ connection }: { connection: Connection }) {
   const [udpAddress, setUdpAddress] = useState("");
-  const [copied, setCopied] = useState("");
+  const [[copied, result], setCopied] = useState(["", ""]);
   const receives = isServer(connection);
   const { name, udpPort, secretKey, stretchAsciiKey } = connection;
   const code = encodePairingCode({
@@ -69,12 +69,12 @@ function PairingCode({ connection }: { connection: Connection }) {
         type="button"
         className="btn btn-primary"
         onClick={async () =>
-          setCopied((await copyText(code)) ? "Copied." : "Select the code and copy it.")
+          setCopied([code, (await copyText(code)) ? "Copied." : "Select the code and copy it."])
         }
       >
         Copy code
       </button>{" "}
-      <span role="status">{copied}</span>
+      <span role="status">{copied === code && result}</span>
       <p className="panel-note">
         On the other Signal K server, open <strong>Webapps → Signal K Edge Link</strong>, then{" "}
         <strong>Set up a connection</strong> and <strong>I have a pairing code</strong>, and paste
@@ -132,7 +132,7 @@ function ConnectionForm({ start, isFirst, onSave }: FormProps) {
         <Field
           name="udpPort"
           label="UDP port"
-          hint="Keep it, unless something else uses it."
+          hint="Keep it, unless something else on the server that receives uses it."
           type="number"
           required
           min={1024}

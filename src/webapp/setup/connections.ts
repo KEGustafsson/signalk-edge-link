@@ -67,10 +67,10 @@ export async function saveConnection(request: Request, connection: Connection): 
   if (at >= 0 && isServer(stored[at]) !== isServer(connection)) {
     throw new Error("This code is from this server. Use it on the other one.");
   }
-  // One that is there keeps its name, its settings, and its key, which somebody may change just now.
-  const { name, secretKey, skipOwnData, ...shared } = connection;
-  const own = { name, secretKey, skipOwnData };
-  connections[at < 0 ? connections.length : at] = { ...own, ...connections[at], ...shared };
+  // One that is there keeps its other settings and its key, which somebody may change just now.
+  const { udpAddress, udpPort, stretchAsciiKey, protocolVersion } = connection;
+  if (!connections[at]) connections.push(connection);
+  else Object.assign(connections[at], { udpAddress, udpPort, stretchAsciiKey, protocolVersion });
   await ask(request, "/plugin-config", { ...configuration, connections });
   const options = await readOptions();
   if (!options.enabled) await ask(fetch, "/config", { ...options, enabled: true });
