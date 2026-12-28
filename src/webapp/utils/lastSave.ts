@@ -1,8 +1,7 @@
 /** The result of the last save, until a panel has shown it with the settings. */
 export const lastSave = { result: null as { message: string; tokenNote: string | null } | null };
 
-/** The start page of Signal K. */
-const ANOTHER_PAGE = "#/dashboard";
+const START_PAGE = "#/dashboard";
 
 let isPanelOpen = false;
 let mustReopen = false;
@@ -19,7 +18,7 @@ export function reopenSettings(): void {
   if (mustReopen) return;
   // The address stays when the user chooses another plugin in the list there.
   wayBack ??= window.location.hash.replace(/\/[^/]*$/, "/signalk-edge-link");
-  window.location.replace(ANOTHER_PAGE);
+  window.location.replace(START_PAGE);
 }
 
 /** True when Signal K has to open its page again first. The panel is closed with it then. */
@@ -30,8 +29,9 @@ export function openPanel(): boolean {
   return true;
 }
 
-export function closePanel(): void {
+export function closePanel(hasShownSettings?: boolean): void {
   isPanelOpen = false;
-  if (wayBack && window.location.hash === ANOTHER_PAGE) window.location.replace(wayBack);
+  if (wayBack && window.location.hash === START_PAGE) window.location.replace(wayBack);
+  else if (hasShownSettings) lastSave.result = null;
   wayBack = null;
 }

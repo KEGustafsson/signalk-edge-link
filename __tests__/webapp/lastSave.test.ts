@@ -7,7 +7,7 @@ const SETTINGS = "#/apps/configuration/signalk-edge-link";
 const OTHER_PAGE = "#/dashboard";
 
 beforeEach(() => window.history.replaceState(null, "", SETTINGS));
-afterEach(closePanel);
+afterEach(() => closePanel());
 
 test("leaves the settings and comes back once, without a new entry in the history", () => {
   const entries = window.history.length;

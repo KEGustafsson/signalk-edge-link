@@ -1235,6 +1235,8 @@ describe("after a save, on the page of Signal K", () => {
     expect(await screen.findByText("shore-server")).toBeVisible();
     expect(screen.getByText("Saved.")).toBeVisible();
     expect(openings).toBe(2);
+    // Nothing is loaded before that.
+    expect(apiFetch).toHaveBeenCalledTimes(3);
   });
 
   test("a user who is back before its end sees what the server has after it", async () => {
@@ -1268,7 +1270,11 @@ describe("after a save, on the page of Signal K", () => {
     await answer(makeOk(SAVED));
     expect(await screen.findByText(/Starting/)).toBeVisible();
     expect(screen.getByText("Saved.")).toBeVisible();
+    // The user leaves before the answer to the next request, too.
     choose("other-plugin");
+    choose(OURS);
+    choose("other-plugin");
+    await act(async () => undefined);
     choose(OURS);
     expect(await screen.findByText("shore-server")).toBeVisible();
     expect(screen.getByText("Saved.")).toBeVisible();
