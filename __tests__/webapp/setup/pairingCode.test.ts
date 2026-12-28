@@ -15,6 +15,9 @@ test("a code brings the settings to the other end, also through a mail or chat p
   expect(decodePairingCode(CODE)).toEqual(CONNECTION);
   const quoted = `Hello!\n> ${CODE.slice(0, 70)}\n> \u200b${CODE.slice(70)}\n`;
   expect(decodePairingCode(quoted)).toEqual(CONNECTION);
+  expect(decodePairingCode(`EL1 = here is the EL1 code: ${CODE}`)).toEqual(CONNECTION);
+  // It is complete without its last character, too.
+  expect(decodePairingCode(CODE.slice(0, -1))).toEqual(CONNECTION);
   // Its end is clear at every length.
   for (const name of ["A", "AB", "ABC"]) {
     const text = `${encodePairingCode({ ...CONNECTION, name })}\nRegards, Karl`;
@@ -29,7 +32,7 @@ test("a code brings nothing but the settings that both ends must agree on", () =
 
 test("a long text without a code takes no time", () => {
   const start = performance.now();
-  expect(decodePairingCode("EL1".repeat(100_000))).toBeNull();
+  expect(decodePairingCode("EL1eyJ".repeat(30_000))).toBeNull();
   expect(performance.now() - start).toBeLessThan(1000);
 });
 

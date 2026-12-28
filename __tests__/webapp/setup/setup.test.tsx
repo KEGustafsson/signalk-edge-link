@@ -217,7 +217,11 @@ test.each([
 );
 
 test.each([
-  ["nobody but an administrator gets the keys", () => (isAdministrator = false), /^Log in to/],
+  [
+    "nobody but an administrator gets the keys",
+    () => (isAdministrator = false),
+    /^Signal K gives no settings/
+  ],
   [
     "settings of an old version are not replaced",
     () => (options = { configuration: SHORE }),

@@ -44,7 +44,7 @@ async function ask(request: Request, path: string, body?: object) {
 async function readOptions(): Promise<PluginOptions> {
   const res = await fetch(`${API_BASE}/config`, { cache: "no-store" });
   if (res.ok) return res.json();
-  throw new Error("Log in to Signal K as an administrator, then load this page again.");
+  throw new Error("Signal K gives no settings. Log in as administrator and load this page again.");
 }
 
 /** With their keys, for somebody who may save: this needs the login first, and then the token. */
