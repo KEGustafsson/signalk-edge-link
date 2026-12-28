@@ -152,8 +152,10 @@ test.each([
   open("receive");
   await press(/^Save and show/);
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  const { length } = posts();
   await press(/^Save and show/);
   expect(await screen.findByText(/^This server has this connection already/)).toBeVisible();
+  expect(posts()).toHaveLength(length);
   expect(connections()).toHaveLength(1);
 });
 
