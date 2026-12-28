@@ -18,8 +18,6 @@ const CODE = encodePairingCode({ ...SHORE, serverType: "client" } as never);
 /** What Signal K has stored for the plugin. */
 let options: { enabled?: boolean; configuration?: Record<string, any> };
 let isAdministrator: boolean;
-/** Called before the plugin answers to a save. */
-let onSave: () => void;
 
 const answer = (status: number, body: unknown): any => {
   const text = JSON.stringify(body);
@@ -50,14 +48,12 @@ function server(url: string, init?: RequestInit) {
     if (c.secretKey === "[redacted]") c.secretKey = stored[at].secretKey;
   });
   options = { ...options, configuration: { connections: body.connections } };
-  onSave();
   return answer(200, { success: true });
 }
 
 beforeEach(() => {
   options = {};
   isAdministrator = true;
-  onSave = () => undefined;
   global.fetch = jest.fn(async (...request) => await server(...request)) as never;
 });
 
@@ -139,14 +135,24 @@ test("the connections that exist stay, and give their port and their code", asyn
   expect(posts).toHaveLength(1);
 });
 
-test("a second try after a lost answer finishes the same connection", async () => {
-  onSave = () => {
-    onSave = () => undefined;
+test.each([
+  ["the answer to the save is lost", "/plugin-config", "Failed to fetch"],
+  ["Signal K does not turn the plugin on", "/config", "HTTP 500"]
+])("a second try finishes the same connection when %s", async (_name, path, message) => {
+  let isFirst = true;
+  global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+    if (!isFirst || !init?.method || !url.endsWith(`edge-link${path}`)) {
+      return await server(url, init);
+    }
+    isFirst = false;
+    if (path === "/config") return answer(500, {});
+    server(url, init);
     throw new TypeError("Failed to fetch");
-  };
+  }) as never;
   open("receive");
   await press(/^Save and show/);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(connections()).toHaveLength(1);
   expect(options.enabled).not.toBe(true);
   await enter("UDP port", "5000");
   await press(/^Save and show/);
