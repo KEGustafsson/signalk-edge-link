@@ -859,8 +859,8 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   // ── Load config ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (openPanel()) return closePanel;
-    let hasLoaded = false;
     if (lastSave.message) setSaveStatus({ type: "success", message: lastSave.message });
+    lastSave.message = null;
     async function load() {
       try {
         const res = await apiFetch(`${API_BASE}/plugin-config`);
@@ -915,7 +915,6 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
         setIsDirty(false);
         setLoadError(null);
         setAuthRequired(false);
-        hasLoaded = true;
       } catch (err: unknown) {
         setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -923,7 +922,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
     }
     load();
-    return () => closePanel(hasLoaded);
+    return closePanel;
   }, [reloadKey]);
 
   function retryLoadWithToken() {

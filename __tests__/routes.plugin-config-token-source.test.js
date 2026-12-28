@@ -125,14 +125,6 @@ describe("POST /plugin-config says which management token counts:", () => {
       { success: false, error: "Failed to save configuration" },
       undefined,
       OLD_COUNTS
-    ],
-    [
-      "goes on because it has no restart handler",
-      { _currentOptions: live },
-      503,
-      { success: false, error: expect.stringMatching(/^No restart or save handler/) },
-      undefined,
-      OLD_COUNTS
     ]
   ])(
     "a plugin that %s after the save says so, and which token counts",

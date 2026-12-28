@@ -35,6 +35,14 @@ test("does not come back when the user has chosen another page meanwhile", () =>
   expect(window.location.hash).toBe("#/log");
 });
 
+test("comes back to the settings when a save ends just as the user leaves them", () => {
+  openPanel();
+  window.location.hash = "#/log";
+  reopenSettings();
+  closePanel();
+  expect(window.location.hash).toBe(SETTINGS);
+});
+
 test("leaves it to the next panel when none is open", () => {
   reopenSettings();
   expect(window.location.hash).toBe(SETTINGS);

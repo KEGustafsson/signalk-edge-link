@@ -1176,7 +1176,7 @@ describe("after a save, on the page of Signal K", () => {
   beforeEach(() => {
     openPanel();
     closePanel();
-    lastSave.result = null;
+    lastSave.message = null;
     window.localStorage.clear();
     window.history.replaceState(null, "", PAGE + OURS);
     openings = 0;
@@ -1251,35 +1251,6 @@ describe("after a save, on the page of Signal K", () => {
     await waitFor(() => expect(openings).toBe(2));
     expect(await screen.findByText(MESSAGE)).toBeVisible();
     expect(apiFetch).toHaveBeenCalledTimes(4);
-  });
-
-  test("a panel that is still loading does not clear the message of a save that ends then", async () => {
-    const answer = await startSave();
-    choose("other-plugin");
-    let load;
-    apiFetch.mockReturnValueOnce(new Promise((resolve) => (load = resolve)));
-    choose(OURS);
-    await answer(makeOk(SAVED));
-    await act(async () => load(makeOk(ONE_SERVER)));
-    expect(await screen.findByText("shore-server")).toBeVisible();
-    expect(screen.getByText(MESSAGE)).toBeVisible();
-    expect(openings).toBe(2);
-  });
-
-  test("the message stays until the settings are on the screen", async () => {
-    const answer = await startSave();
-    apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
-    await answer(makeOk(SAVED));
-    expect(await screen.findByText(/Starting/)).toBeVisible();
-    expect(screen.getByText(MESSAGE)).toBeVisible();
-    // The user leaves before the answer to the next request, too.
-    choose("other-plugin");
-    choose(OURS);
-    choose("other-plugin");
-    await act(async () => undefined);
-    choose(OURS);
-    expect(await screen.findByText("shore-server")).toBeVisible();
-    expect(screen.getByText(MESSAGE)).toBeVisible();
   });
 
   test("a browser that refuses to store the new token says so, and asks for it", async () => {
