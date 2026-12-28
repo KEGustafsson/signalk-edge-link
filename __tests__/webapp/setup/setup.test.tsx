@@ -157,20 +157,28 @@ test("a code that is used again changes only its connection, and is refused at i
   expect(connections()).toHaveLength(2);
 });
 
-test("a save does not undo what somebody else saves at the same moment", async () => {
-  const theirs = { connections: [SHORE] };
-  let looks = 0;
-  global.fetch = jest.fn((url: string, init?: RequestInit) => {
-    const res = server(url, init);
-    // Right after the page has looked again which connections there are.
-    if (/\/config$/.test(url) && ++looks === 2) options.configuration = theirs;
-    return Promise.resolve(res);
-  }) as never;
-  open("receive");
-  await press(/^Save and show/);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Somebody has changed them.");
-  expect(options.configuration).toBe(theirs);
-});
+test.each([
+  ["before", /\/plugin-config$/],
+  ["after", /\/config$/]
+])(
+  "another page saves the same connection just %s this one looks what is stored",
+  async (_, path) => {
+    const theirs = { connections: [{ ...SHORE, serverType: "client" }] };
+    let reads = 0;
+    global.fetch = jest.fn((url: string, init?: RequestInit) => {
+      const res = server(url, init);
+      // The first one is when the page opens.
+      if (path.test(url) && ++reads === 2) options.configuration = theirs;
+      return Promise.resolve(res);
+    }) as never;
+    open("code");
+    await enter("Pairing code", CODE);
+    await enter("Address of the server that receives", "shore.example.com");
+    await press("Connect");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Somebody has changed them.");
+    expect(options.configuration).toBe(theirs);
+  }
+);
 
 test.each([
   ["nobody but an administrator gets the keys", () => (isAdministrator = false), /^Log in to/],

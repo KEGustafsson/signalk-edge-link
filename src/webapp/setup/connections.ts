@@ -59,13 +59,13 @@ export async function readConnections(): Promise<Connection[]> {
 export async function saveConnection(request: Request, connection: Connection): Promise<void> {
   // First: this has the revision, so the server refuses the save when somebody else saves after it.
   const { configuration } = await ask(request, "/plugin-config");
-  const connections = configuration.connections ?? [];
-  let index = (await readConnections()).findIndex((c) => c.secretKey === connection.secretKey);
-  if (index < 0) index = connections.length;
-  else if (isServer(connections[index]) !== isServer(connection)) {
+  const { connections = [] } = configuration;
+  const stored = await readConnections();
+  const index = stored.findIndex((c) => c.secretKey === connection.secretKey);
+  if (index >= 0 && isServer(stored[index]) !== isServer(connection)) {
     throw new Error("This code is from this server. Use it on the other one.");
   }
-  connections[index] = { ...connections[index], ...connection };
+  connections[index < 0 ? connections.length : index] = { ...connections[index], ...connection };
   await ask(request, "/plugin-config", { ...configuration, connections });
   const options = await readOptions();
   if (!options.enabled) await ask(fetch, "/config", { ...options, enabled: true });
