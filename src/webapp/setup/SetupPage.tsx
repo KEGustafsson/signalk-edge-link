@@ -197,7 +197,8 @@ export function SetupPage({ step }: { step: string }) {
     setIsSaving(true);
     setError("");
     try {
-      setChosen(await addConnection(request, connection));
+      await addConnection(request, connection);
+      setChosen(connection);
     } catch (err: unknown) {
       setError((err as Error).message);
     }

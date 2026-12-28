@@ -58,6 +58,7 @@ beforeEach(() => {
 });
 
 const connections = () => options.configuration?.connections;
+const posts = () => (global.fetch as jest.Mock).mock.calls.filter(([, init]) => init?.method);
 const open = (step: string) => render(<SetupPage step={step} />);
 const enter = async (label: string, value: string) =>
   fireEvent.change(await screen.findByLabelText(label), { target: { value } });
@@ -131,14 +132,13 @@ test("the connections that exist stay, and give their port and their code", asyn
   await shownCode();
   expect(connections()).toEqual([old, basic, twoLinks, expect.objectContaining({ udpPort: 4448 })]);
   // It was on already.
-  const posts = (global.fetch as jest.Mock).mock.calls.filter(([, init]) => init?.method);
-  expect(posts).toHaveLength(1);
+  expect(posts()).toHaveLength(1);
 });
 
 test.each([
   ["the answer to the save is lost", "/plugin-config", "Failed to fetch"],
   ["Signal K does not turn the plugin on", "/config", "HTTP 500"]
-])("a second try finishes the same connection when %s", async (_name, path, message) => {
+])("a second try adds no second connection when %s", async (_name, path, message) => {
   let isFirst = true;
   global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
     if (!isFirst || !init?.method || !url.endsWith(`edge-link${path}`)) {
@@ -152,16 +152,9 @@ test.each([
   open("receive");
   await press(/^Save and show/);
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
-  expect(connections()).toHaveLength(1);
-  expect(options.enabled).not.toBe(true);
-  await enter("UDP port", "5000");
   await press(/^Save and show/);
-  // The code is for what the first try has stored.
-  const { udpPort, secretKey } = (await shownCode())!;
-  expect(udpPort).toBe(4446);
-  expect(screen.getByText("This server receives on UDP port 4446.")).toBeVisible();
-  expect(connections()).toEqual([expect.objectContaining({ udpPort, secretKey })]);
-  expect(options.enabled).toBe(true);
+  expect(await screen.findByText(/^This server has this connection already/)).toBeVisible();
+  expect(connections()).toHaveLength(1);
 });
 
 test.each(["server", "client"])(
@@ -172,8 +165,23 @@ test.each(["server", "client"])(
     await enter("Pairing code", encodePairingCode({ ...SHORE, serverType } as never));
     expect(screen.getByText(/^This server has this connection already/)).toBeVisible();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(posts()).toEqual([]);
   }
 );
+
+test("a plugin that somebody turns off just after the save stays off", async () => {
+  options = { enabled: true };
+  global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+    const res = await server(url, init);
+    if (init?.method && url.endsWith("/plugin-config")) options.enabled = false;
+    return res;
+  }) as never;
+  open("receive");
+  await press(/^Save and show/);
+  await shownCode();
+  expect(connections()).toHaveLength(1);
+  expect(options.enabled).toBe(false);
+});
 
 test.each([
   ["no answer to everybody", 429, /^HTTP 429/],
@@ -188,7 +196,7 @@ test.each([
 });
 
 test.each([
-  ["before", /\/plugin-config$/, /^Saved/],
+  ["before", /\/plugin-config$/, /^This server has this connection already/],
   ["after", /\/config$/, "Somebody has changed them."]
 ])(
   "another page saves the same connection just %s this one looks what is stored",
@@ -206,7 +214,7 @@ test.each([
     await enter("Address of the server that receives", "shore.example.com");
     await press("Connect");
     expect(await screen.findByText(result)).toBeVisible();
-    expect(options.configuration).toEqual(theirs);
+    expect(options).toEqual({ configuration: theirs });
   }
 );
 
