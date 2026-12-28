@@ -121,7 +121,7 @@ function ConnectionForm({ start, isFirst, onSave }: FormProps) {
         <Field
           name="udpAddress"
           label="Address of the server that receives"
-          hint="Its host name or IPv4 address, such as shore.example.com, without http:// and port."
+          hint="Its host name or IPv4 address, such as shore.example.com, without http:// and port. It gets all data of this server. You can limit that afterwards under “What to send”."
           required
           pattern="[^\s:\/]+"
           defaultValue={start.udpAddress}

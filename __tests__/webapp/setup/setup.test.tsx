@@ -110,6 +110,7 @@ test("a new server receives, and the code sets up the boat", async () => {
 test("a new boat sends, and the code sets up the server", async () => {
   open("send");
   await enter("Address of the server that receives", "shore.example.com");
+  expect(screen.getByText(/It gets all data of this server/)).toBeVisible();
   await press(/^Save and show/);
   const code = await shownCode();
   expect(connections()[0]).toMatchObject({ serverType: "client", udpAddress: "shore.example.com" });
