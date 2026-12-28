@@ -1,5 +1,5 @@
-/** The result of the last save, until a panel has shown it with the settings. */
-export const lastSave = { result: null as { message: string; tokenNote: string | null } | null };
+/** The message of the last save, until a panel has shown it with the settings. */
+export const lastSave = { message: null as string | null };
 
 const START_PAGE = "#/dashboard";
 
@@ -32,6 +32,6 @@ export function openPanel(): boolean {
 export function closePanel(hasShownSettings?: boolean): void {
   isPanelOpen = false;
   if (wayBack && window.location.hash === START_PAGE) window.location.replace(wayBack);
-  else if (hasShownSettings) lastSave.result = null;
+  else if (hasShownSettings) lastSave.message = null;
   wayBack = null;
 }

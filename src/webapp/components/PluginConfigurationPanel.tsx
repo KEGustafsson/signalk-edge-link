@@ -615,7 +615,6 @@ const css = `
   max-width: 560px;
 }
 .skel-btn-small { padding: 3px 10px; font-size: 0.8rem; margin-top: 6px; }
-.skel-token-note { color: #0a3622; }
 .edge-link-token-prompt {
   display: flex;
   flex-direction: column;
@@ -851,7 +850,6 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   // Set by a 401/403; shows the token form. The server's explanation is
   // already rendered as the load or save error.
   const [authRequired, setAuthRequired] = useState(false);
-  const [tokenNote, setTokenNote] = useState<string | null>(null);
   const [hasStoredToken, setHasStoredToken] = useState(() => readStoredToken() !== "");
   const [reloadKey, setReloadKey] = useState(0);
   const savingRef = useRef(false);
@@ -862,10 +860,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
   useEffect(() => {
     if (openPanel()) return closePanel;
     let hasLoaded = false;
-    if (lastSave.result) {
-      setSaveStatus({ type: "success", message: lastSave.result.message });
-      setTokenNote(lastSave.result.tokenNote);
-    }
+    if (lastSave.message) setSaveStatus({ type: "success", message: lastSave.message });
     async function load() {
       try {
         const res = await apiFetch(`${API_BASE}/plugin-config`);
@@ -1044,9 +1039,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
       }
       const body = await res.json();
       if (res.ok && body.success) {
-        const message = body.message || "Configuration saved. Plugin restarting...";
-        lastSave.result = { message, tokenNote: null };
-        setSaveStatus({ type: "success", message });
+        let message = body.message || "Configuration saved. Plugin restarting...";
         setIsDirty(false);
         setAuthRequired(false);
         // The restarted plugin enforces the new token, and this browser would
@@ -1061,10 +1054,11 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             envOverrides: body.managementTokenFromEnvironment === true
           });
           if (outcome.stored) setHasStoredToken(true);
-          setTokenNote(outcome.note);
+          message += ` ${outcome.note}`;
           loadedTokenRef.current = managementApiToken;
-          lastSave.result.tokenNote = outcome.note;
         }
+        lastSave.message = message;
+        setSaveStatus({ type: "success", message });
         reopenSettings();
       } else {
         throw new Error(body.error || "Failed to save");
@@ -1150,7 +1144,6 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
             a new token also stores it in this browser so the panel keeps working after the plugin
             restarts.
           </div>
-          {tokenNote && <div className="skel-field-desc skel-token-note">{tokenNote}</div>}
           {hasStoredToken && (
             <button
               type="button"
@@ -1158,7 +1151,7 @@ function PluginConfigurationPanelInner(_props: Record<string, unknown>) {
               onClick={() => {
                 forgetStoredToken();
                 setHasStoredToken(readStoredToken() !== "");
-                setTokenNote(null);
+                setSaveStatus(null);
               }}
             >
               Forget stored token

@@ -931,10 +931,12 @@ describe("PluginConfigurationPanel", () => {
       });
 
       await waitFor(() => expect(window.localStorage.getItem(TOKEN_KEY)).toBe("fresh-token"));
-      expect(screen.getByText(/new management token was stored in this browser/)).toBeVisible();
+      const stored = screen.getByText(/new management token was stored in this browser/);
+      expect(stored).toBeVisible();
 
       fireEvent.click(screen.getByText("Forget stored token"));
       expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(stored).not.toBeInTheDocument();
     });
 
     test("a token saved under an environment override keeps the browser's working token", async () => {
@@ -1143,6 +1145,7 @@ describe("after a save, on the page of Signal K", () => {
   const TOKEN_KEY = "signalkEdgeLinkManagementToken";
   const SAVED = { success: true, message: "Saved." };
   const OFF = { ...SAVED, restarting: false };
+  const MESSAGE = /^Saved\. The new management token was stored in this browser/;
   let openings;
 
   // Signal K reads the options of all plugins when it opens this page. Choosing another plugin in
@@ -1204,15 +1207,14 @@ describe("after a save, on the page of Signal K", () => {
       apiFetch.mockResolvedValueOnce(makeOk(TWO_CONNECTIONS));
       await answer(makeOk(SAVED));
       expect(await screen.findByText("srv1")).toBeVisible();
-      expect(screen.getByText("Saved.")).toBeVisible();
-      expect(screen.getByText(/^The new management token was stored in this/)).toBeVisible();
+      expect(screen.getByText(MESSAGE)).toBeVisible();
       expect(window.location.hash).toBe(PAGE + OURS);
       expect(openings).toBe(2);
       // The message is told once.
       choose("other-plugin");
       choose(OURS);
       await screen.findByText("shore-server");
-      expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
+      expect(screen.queryByText(MESSAGE)).not.toBeInTheDocument();
       expect(openings).toBe(2);
     }
   );
@@ -1233,7 +1235,7 @@ describe("after a save, on the page of Signal K", () => {
     expect(screen.queryByText("Loading configuration...")).not.toBeInTheDocument();
     choose(OURS);
     expect(await screen.findByText("shore-server")).toBeVisible();
-    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(screen.getByText(MESSAGE)).toBeVisible();
     expect(openings).toBe(2);
     // Nothing is loaded before that.
     expect(apiFetch).toHaveBeenCalledTimes(3);
@@ -1247,7 +1249,7 @@ describe("after a save, on the page of Signal K", () => {
     expect(openings).toBe(1);
     await answer(makeOk(OFF));
     await waitFor(() => expect(openings).toBe(2));
-    expect(await screen.findByText("Saved.")).toBeVisible();
+    expect(await screen.findByText(MESSAGE)).toBeVisible();
     expect(apiFetch).toHaveBeenCalledTimes(4);
   });
 
@@ -1260,7 +1262,7 @@ describe("after a save, on the page of Signal K", () => {
     await answer(makeOk(SAVED));
     await act(async () => load(makeOk(ONE_SERVER)));
     expect(await screen.findByText("shore-server")).toBeVisible();
-    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(screen.getByText(MESSAGE)).toBeVisible();
     expect(openings).toBe(2);
   });
 
@@ -1269,7 +1271,7 @@ describe("after a save, on the page of Signal K", () => {
     apiFetch.mockResolvedValueOnce(makeErr(503, "Starting"));
     await answer(makeOk(SAVED));
     expect(await screen.findByText(/Starting/)).toBeVisible();
-    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(screen.getByText(MESSAGE)).toBeVisible();
     // The user leaves before the answer to the next request, too.
     choose("other-plugin");
     choose(OURS);
@@ -1277,7 +1279,19 @@ describe("after a save, on the page of Signal K", () => {
     await act(async () => undefined);
     choose(OURS);
     expect(await screen.findByText("shore-server")).toBeVisible();
-    expect(screen.getByText("Saved.")).toBeVisible();
+    expect(screen.getByText(MESSAGE)).toBeVisible();
+  });
+
+  test("a browser that refuses to store the new token says so, and asks for it", async () => {
+    const answer = await startSave();
+    const setItem = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    apiFetch.mockResolvedValueOnce(makeErr(401, "Unauthorized"));
+    await answer(makeOk(OFF));
+    setItem.mockRestore();
+    expect(await screen.findByText("Save token and retry")).toBeVisible();
+    expect(screen.getByText(/^Saved\. This browser refused to store the new/)).toBeVisible();
   });
 
   // The server checks a new token at once while the plugin is switched off, too.
@@ -1289,7 +1303,7 @@ describe("after a save, on the page of Signal K", () => {
     const answer = await startSave();
     await answer(makeOk(body));
     await waitFor(() => expect(openings).toBe(2));
-    expect(await screen.findByText(/^The new management token was stored/)).toBeVisible();
+    expect(await screen.findByText(MESSAGE)).toBeVisible();
     expect(window.localStorage.getItem(TOKEN_KEY)).toBe("new-token");
   });
 });
