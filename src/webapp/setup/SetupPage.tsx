@@ -1,15 +1,16 @@
 import React, { useEffect, useId, useState } from "react";
 import { useApi } from "../hooks/useApi";
+import { API_BASE } from "../utils";
 import { copyText } from "../utils/clipboard";
 import {
-  addConnection,
   Connection,
   DEFAULT_PORT,
   freePort,
   hasCode,
   isServer,
   newKey,
-  readConnections
+  readConnections,
+  saveConnection
 } from "./connections";
 import { decodePairingCode, encodePairingCode } from "./pairingCode";
 
@@ -159,7 +160,7 @@ function CodeForm({ onSave }: Pick<FormProps, "onSave">) {
             ? isServer(start)
               ? "This server will receive."
               : "This server will send."
-            : text && "The code is not complete. Copy all of it, from EL1 to the last character."}
+            : text && "The code is not complete. Copy all of it, from EL1 to the = at the end."}
         </span>
       </div>
       {start && <ConnectionForm key={text} start={start} onSave={onSave} />}
@@ -173,30 +174,33 @@ const STEPS: Record<string, [title: string, text: string]> = {
   code: ["I have a pairing code", "The other end is set up already."]
 };
 
-interface Props {
-  step: string;
-  onDone: () => void;
-}
-
-export function SetupPage({ step, onDone }: Props) {
+export function SetupPage({ step }: { step: string }) {
   const [stored, setStored] = useState<Connection[] | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
   // The connection that was saved, or whose code was asked for.
   const [chosen, setChosen] = useState<Connection | null>(null);
-  // Once: a second try after a lost answer must not add a second connection.
+  // Once, so that a second try after a lost answer is for the same connection.
   const [secretKey] = useState(newKey);
   const { request } = useApi();
 
   useEffect(() => {
-    readConnections().then(setStored, (err: Error) => setError(err.message));
-  }, []);
+    document.title = "Set up – Edge Link";
+    // Keyboard and screen reader users continue here after a link.
+    document.querySelector<HTMLElement>("main h2")?.focus();
+    readConnections()
+      // The save needs the management token, so this asks for it before anything is entered.
+      .then((connections) =>
+        request(`${API_BASE}/plugin-config`).then(() => setStored(connections))
+      )
+      .catch((err: Error) => setError(err.message));
+  }, [request]);
 
   const save = async (connection: Connection) => {
     setIsSaving(true);
     setError("");
     try {
-      await addConnection(request, connection);
+      await saveConnection(request, connection);
       setChosen(connection);
     } catch (err: unknown) {
       setError((err as Error).message);
@@ -220,14 +224,14 @@ export function SetupPage({ step, onDone }: Props) {
       {chosen ? (
         <>
           {step === "code" ? (
-            <p className="page-intro">This end is ready. The plugin starts with it now.</p>
+            <p className="page-intro">Saved. The plugin starts with it now.</p>
           ) : (
             <PairingCode connection={chosen} />
           )}
           <p className="panel-note">
-            <button type="button" className="btn" onClick={onDone}>
-              Show the connection
-            </button>
+            <a className="btn" href="#/">
+              Show the connections
+            </a>
           </p>
         </>
       ) : !stored ? (

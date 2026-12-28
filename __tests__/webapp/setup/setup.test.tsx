@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import "@testing-library/jest-dom";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { decodePairingCode, encodePairingCode } from "../../../src/webapp/setup/pairingCode";
 import { SetupPage } from "../../../src/webapp/setup/SetupPage";
@@ -20,13 +20,12 @@ let options: { enabled?: boolean; configuration?: Record<string, any> };
 let isAdministrator: boolean;
 /** Called before the plugin answers to a save. */
 let onSave: () => void;
-const onDone = jest.fn();
 
 const answer = (status: number, body: unknown) =>
   ({
     ok: status < 300,
     status,
-    json: () => Promise.resolve(body),
+    json: () => Promise.resolve(JSON.parse(JSON.stringify(body))),
     clone: () => answer(status, body)
   }) as any;
 
@@ -51,12 +50,11 @@ beforeEach(() => {
   options = {};
   isAdministrator = true;
   onSave = () => undefined;
-  onDone.mockClear();
   global.fetch = jest.fn(async (...request) => await server(...request)) as never;
 });
 
 const connections = () => options.configuration?.connections;
-const open = (step: string) => render(<SetupPage step={step} onDone={onDone} />);
+const open = (step: string) => render(<SetupPage step={step} />);
 const enter = async (label: string, value: string) =>
   fireEvent.change(await screen.findByLabelText(label), { target: { value } });
 const press = async (name: string | RegExp) =>
@@ -87,8 +85,7 @@ test("a new server receives, and the code sets up the boat", async () => {
   await enter("Pairing code", encodePairingCode(code!));
   expect(screen.getByText("This server will send.")).toBeVisible();
   await press("Connect");
-  await press("Show the connection");
-  expect(onDone).toHaveBeenCalled();
+  expect(await screen.findByRole("link", { name: "Show the connections" })).toBeVisible();
   expect(connections()).toEqual([{ ...code, protocolVersion: 3, skipOwnData: true }]);
 });
 
@@ -122,25 +119,52 @@ test("the connections that exist stay, and give their port and their code", asyn
   expect(posts).toHaveLength(1);
 });
 
-test("a second try after a lost answer adds no second connection", async () => {
+test("a second try after a lost answer finishes the same connection", async () => {
   onSave = () => {
+    onSave = () => undefined;
     throw new TypeError("Failed to fetch");
   };
   open("receive");
   await press(/^Save and show/);
   expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
+  expect(options.enabled).not.toBe(true);
+  await enter("Name of this connection", "Boats");
   await press(/^Save and show/);
-  await waitFor(() =>
-    expect(screen.getByRole("alert")).toHaveTextContent("This server has this connection already")
-  );
-  expect(connections()).toHaveLength(1);
+  expect(await shownCode()).toMatchObject({ name: "Boats" });
+  expect(connections()).toEqual([expect.objectContaining({ name: "Boats" })]);
+  expect(options.enabled).toBe(true);
+});
+
+test("a code that is used again changes only its connection, and is refused at its own end", async () => {
+  const other = { ...SHORE, connectionId: "a", secretKey: KEY.toUpperCase() };
+  const old = { ...SHORE, serverType: "client", connectionId: "b", pathFilter: { mode: "deny" } };
+  options = { enabled: true, configuration: { connections: [other, old] } };
+  const code = { ...SHORE, serverType: "client", udpAddress: "new.example.com" };
+  const { unmount } = open("code");
+  await enter("Pairing code", encodePairingCode(code as never));
+  await press("Connect");
+  await screen.findByText(/^Saved/);
+  expect(connections()).toEqual([
+    other,
+    { ...old, ...code, protocolVersion: 3, skipOwnData: true }
+  ]);
+  unmount();
+
+  open("code");
+  await enter("Pairing code", encodePairingCode(SHORE as never));
+  await press("Connect");
+  expect(await screen.findByRole("alert")).toHaveTextContent("This code is from this server.");
+  expect(connections()).toHaveLength(2);
 });
 
 test("a save does not undo what somebody else saves at the same moment", async () => {
   const theirs = { connections: [SHORE] };
+  let looks = 0;
   global.fetch = jest.fn((url: string, init?: RequestInit) => {
-    if (init?.method && !options.configuration) options.configuration = theirs;
-    return Promise.resolve(server(url, init));
+    const res = server(url, init);
+    // Right after the page has looked again which connections there are.
+    if (/\/config$/.test(url) && ++looks === 2) options.configuration = theirs;
+    return Promise.resolve(res);
   }) as never;
   open("receive");
   await press(/^Save and show/);

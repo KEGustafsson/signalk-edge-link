@@ -220,11 +220,31 @@ describe("App", () => {
       await advance(100);
       expect(screen.getByRole("heading", { name: "Set up a connection" })).toHaveFocus();
       fireEvent.click(screen.getByRole("button", { name: "Pairing code of “c1”" }));
+      expect(document.title).toBe("Set up – Edge Link");
       const before = calls(/\/connections$/);
-      fireEvent.click(screen.getByRole("button", { name: "Show the connection" }));
+      expect(screen.getByRole("link", { name: "Show the connections" })).toHaveAttribute(
+        "href",
+        "#/"
+      );
+      openHash("#/");
       await advance(100);
       expect(calls(/\/connections$/)).toBe(before + 1);
       expect(screen.getByRole("heading", { name: "c1" })).toBeInTheDocument();
+    });
+
+    test("the setup asks for the token before anything is entered", async () => {
+      (apiFetch as jest.Mock).mockResolvedValue({ status: 401, ok: false });
+      global.fetch = jest.fn(() => Promise.resolve(mockOkJson({}))) as never;
+      openHash("#/setup/receive");
+      render(<App />);
+      await advance(100);
+      expect(screen.queryByLabelText("Name of this connection")).not.toBeInTheDocument();
+      (apiFetch as jest.Mock).mockResolvedValue(mockOkJson({}));
+      fireEvent.change(screen.getByLabelText("Management API token"), { target: { value: "t" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save token and retry" }));
+      await advance(100);
+      expect(screen.getByLabelText("Name of this connection")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
 
     test("the JSON editor goes on with the revision of its save", async () => {

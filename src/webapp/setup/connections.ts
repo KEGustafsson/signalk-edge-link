@@ -55,14 +55,17 @@ export async function readConnections(): Promise<Connection[]> {
   throw new Error("The settings are from an old version. Save them once on the settings page.");
 }
 
-/** Stores one end of a connection, and turns the plugin on. */
-export async function addConnection(request: Request, connection: Connection): Promise<void> {
-  if ((await readConnections()).some((c) => c.secretKey === connection.secretKey)) {
-    throw new Error("This server has this connection already. Use the code on the other one.");
-  }
-  // This has the revision: the server refuses the save when somebody else saves in between.
+/** Stores one end of a connection, or changes it when its key is there, and turns the plugin on. */
+export async function saveConnection(request: Request, connection: Connection): Promise<void> {
+  // First: this has the revision, so the server refuses the save when somebody else saves after it.
   const { configuration } = await ask(request, "/plugin-config");
-  const connections = [...(configuration.connections ?? []), connection];
+  const connections = configuration.connections ?? [];
+  let index = (await readConnections()).findIndex((c) => c.secretKey === connection.secretKey);
+  if (index < 0) index = connections.length;
+  else if (isServer(connections[index]) !== isServer(connection)) {
+    throw new Error("This code is from this server. Use it on the other one.");
+  }
+  connections[index] = { ...connections[index], ...connection };
   await ask(request, "/plugin-config", { ...configuration, connections });
   const options = await readOptions();
   if (!options.enabled) await ask(fetch, "/config", { ...options, enabled: true });

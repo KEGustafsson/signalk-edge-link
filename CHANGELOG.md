@@ -10,11 +10,12 @@ version at both ends.
 ### Added
 
 - **Guided setup with a pairing code.** The dashboard sets up the first end of a connection,
-  with a new key, turns the plugin on and shows a code. Pasting it at the other end sets up
-  that one. More boats can use the code of a server.
+  with a new key, turns the plugin on and shows a code, which sets up the other end. A boat
+  also needs the address of the server when the code does not have it. More boats can use the
+  code of a server.
 - `GET /plugin-config` gives a `revision`, and `POST` refuses one that is not the current one.
   The settings page, the setup and the JSON editor use it, so a save cannot undo a change that
-  somebody else has made since.
+  somebody else has made since. Only for a key or token that both change, the later save counts.
 
 ## [5.0.0] - 2026-12-27
 

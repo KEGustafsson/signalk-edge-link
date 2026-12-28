@@ -11,10 +11,15 @@ const CONNECTION = {
 const CODE = encodePairingCode(CONNECTION);
 
 test("a code brings the settings to the other end, also through a mail or chat program", () => {
-  expect(CODE).toMatch(/^EL1[A-Za-z0-9+/]+=*$/);
+  expect(CODE).toMatch(/^EL1[A-Za-z0-9+/]+=+$/);
   expect(decodePairingCode(CODE)).toEqual(CONNECTION);
   const quoted = `Hello!\n> ${CODE.slice(0, 70)}\n> \u200b${CODE.slice(70)}\n`;
   expect(decodePairingCode(quoted)).toEqual(CONNECTION);
+  // Its end is clear at every length.
+  for (const name of ["A", "AB", "ABC"]) {
+    const text = `${encodePairingCode({ ...CONNECTION, name })}\nRegards, Karl`;
+    expect(decodePairingCode(text)).toEqual({ ...CONNECTION, name });
+  }
 });
 
 test("a code brings nothing but the settings that both ends must agree on", () => {

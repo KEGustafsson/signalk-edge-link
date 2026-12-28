@@ -53,7 +53,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 - After a successful save, the panel makes Signal K open its page with the plugin settings again, and shows what the server has stored. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
 - If the settings cannot be loaded right after a save, for example because the link to the server broke or the server got too many requests, open the page again later to see what is stored.
 - Stay on the page until a save has ended. If you leave it before, nothing says when it has failed, and what you enter after coming back before its end is lost.
-- If somebody else has changed the settings since the panel was opened, for example with the setup, nothing is saved and the panel says so. Open it again, then make the change again. The JSON editor on the dashboard does the same.
+- If somebody else has changed the settings since the panel was opened, for example with the setup, nothing is saved and the panel says so. Open it again, then make the change again. The JSON editor on the dashboard does the same. A key or token that somebody else has changed is no reason for that: it stays, unless you enter another one.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser
@@ -70,13 +70,13 @@ The dashboard opens on the answer to one question: does each connection work? Wi
 
 **Set up a connection**, or below a connection **Set up another connection**, sets up one end:
 
-- **Send data from here** or **Receive data here** is for the end that comes first. It makes the encryption key, stores the connection in Advanced mode, turns the plugin on and shows the pairing code for the other end.
-- **I have a pairing code** is for the other end, which needs 5.1.0 or later, too. The code has the port and the key, and the address if it is from the receiving server.
+- **Send data from here** or **Receive data here** is for the end that comes first. It makes the encryption key, stores the connection in Advanced mode, turns the plugin on, with all its connections, and shows the pairing code for the other end.
+- **I have a pairing code** is for the other end, which needs 5.1.0 or later, too. The code has the port and the key, and the address if it is from the receiving server. A code that is used again changes the name, address and port of the connection with its key.
 - **Pairing code of …** shows the code of a connection that exists. Several boats can use that of a receiving server. There is none for Basic mode and for bonding.
 
 The other settings have their defaults, except that a sending end leaves out what the plugin measures about itself (`skipOwnData`). Change or remove a connection on the configuration panel. A tab that has the panel open since before the setup must be loaded again first.
 
-The setup needs an administrator of Signal K, because it reads the keys: see [Pairing codes](security.md#pairing-codes).
+The setup needs an administrator of Signal K, because it reads the keys: see [Pairing codes](security.md#pairing-codes). Do not save settings on another page while it turns the plugin on: one of the two changes could get lost.
 
 ### Status of a connection
 

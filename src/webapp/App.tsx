@@ -20,6 +20,7 @@ interface NotificationState {
 }
 
 export function App() {
+  const [{ setup }] = useRoute();
   // Bumped after a token is entered: remounting the dashboard re-runs every
   // initial fetch with the new token instead of retrying each call site.
   const [authEpoch, setAuthEpoch] = useState(0);
@@ -43,7 +44,7 @@ export function App() {
             }}
           />
         )}
-        <Dashboard key={authEpoch} />
+        {setup ? <SetupPage key={setup + authEpoch} step={setup} /> : <Dashboard key={authEpoch} />}
       </main>
     </>
   );
@@ -128,14 +129,14 @@ function Dashboard() {
   const missing = !active && stays;
   const shown = active ?? (missing ? lastShown.info : null);
 
-  const shownName = route.setup ? "Set up" : shown ? shown.name || shown.id : null;
+  const shownName = shown ? shown.name || shown.id : null;
   useEffect(() => {
     document.title = shownName ? `${shownName} – Edge Link` : "Edge Link";
   }, [shownName]);
 
   // After a link was followed, keyboard and screen reader users continue at the
   // new page's heading and not at the top of the document.
-  const routeKey = route.setup ?? route.connectionId;
+  const routeKey = route.connectionId;
   const previousKey = useRef(routeKey);
   useEffect(() => {
     if (previousKey.current === routeKey) return;
@@ -160,16 +161,7 @@ function Dashboard() {
         </div>
       )}
 
-      {route.setup ? (
-        <SetupPage
-          key={route.setup}
-          step={route.setup}
-          onDone={() => {
-            refetch();
-            navigate({ connectionId: null, tab: "overview" });
-          }}
-        />
-      ) : shown ? (
+      {shown ? (
         // The key remounts the view on every connection switch. Without it the
         // settings of the previous connection stay on screen when the new
         // one's fail to load, and Save would write them to the new connection.
@@ -233,7 +225,7 @@ function Dashboard() {
         </section>
       )}
 
-      {!route.setup && connections.length > 0 && (
+      {connections.length > 0 && (
         <p className="panel-note">
           <a href="#/setup">Set up another connection, or show a pairing code</a>
         </p>
