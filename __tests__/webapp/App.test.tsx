@@ -222,8 +222,13 @@ describe("App", () => {
       expect(screen.getByRole("heading", { name: "Set up a connection" })).toHaveFocus();
       // Without a "#", the browser loads the page again.
       expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "./");
-      const name = "Pairing code of “c1”, UDP port 4446";
-      const button = screen.getByRole("button", { name });
+      openHash("#/");
+      await advance(100);
+      const codes = screen.getByRole("link", { name: "show a pairing code" });
+      expect(codes).toHaveAttribute("href", "#/setup/again");
+      openHash("#/setup/again");
+      await advance(100);
+      const button = screen.getByRole("button", { name: "“c1”, UDP port 4446" });
       button.focus();
       fireEvent.click(button);
       // The button is gone.
@@ -246,7 +251,7 @@ describe("App", () => {
       render(<App />);
       await advance(100);
       expect(screen.queryByLabelText("Name of this connection")).not.toBeInTheDocument();
-      (apiFetch as jest.Mock).mockResolvedValue(mockOkJson({}));
+      (apiFetch as jest.Mock).mockResolvedValue(mockOkJson({ configuration: {} }));
       fireEvent.change(screen.getByLabelText("Management API token"), { target: { value: "t" } });
       fireEvent.click(screen.getByRole("button", { name: "Save token and retry" }));
       await advance(100);

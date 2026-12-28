@@ -33,15 +33,16 @@ const answer = (status: number, body: unknown): any => {
 function server(url: string, init?: RequestInit) {
   const [, path] = /^\/plugins\/signalk-edge-link(\/.*)$/.exec(url) ?? [];
   const body = init?.body && JSON.parse(String(init.body));
-  if (path === "/config") {
+  if (path !== "/plugin-config") {
     if (!isAdministrator) return answer(401, {});
+    if (path === "/") return answer(200, { enabled: options.enabled });
     if (body) options = body;
     return answer(200, options);
   }
   const stored = options.configuration?.connections ?? [];
-  const connections = stored.map((c: object) => ({ ...c, secretKey: "[redacted]" }));
-  const revision = JSON.stringify(connections);
-  if (!body) return answer(200, { configuration: { connections, revision } });
+  const hide = (key: string, value: unknown) => (key === "secretKey" ? "[redacted]" : value);
+  const revision = JSON.stringify(options.configuration ?? {}, hide);
+  if (!body) return answer(200, { configuration: { ...JSON.parse(revision), revision } });
   if (body.revision !== revision) return answer(409, { error: "Somebody has changed them." });
   // It puts the stored keys back.
   body.connections.forEach((c: any, at: number) => {
@@ -59,6 +60,8 @@ beforeEach(() => {
 
 const connections = () => options.configuration?.connections;
 const posts = () => (global.fetch as jest.Mock).mock.calls.filter(([, init]) => init?.method);
+const readsKeys = () =>
+  (global.fetch as jest.Mock).mock.calls.some(([url]) => url.endsWith("edge-link/config"));
 const open = (step: string) => render(<SetupPage step={step} />);
 const enter = async (label: string, value: string) =>
   fireEvent.change(await screen.findByLabelText(label), { target: { value } });
@@ -121,8 +124,9 @@ test("the connections that exist stay, and give their port and their code", asyn
   const basic = { ...old, connectionId: "b", name: "Basic", udpPort: 4447, protocolVersion: 1 };
   const twoLinks = { ...old, connectionId: "c", name: "Two", bonding: { enabled: true } };
   options = { enabled: true, configuration: { connections: [old, basic, twoLinks] } };
-  const { unmount } = open("choose");
-  await press("Pairing code of “Shore”, UDP port 4446");
+  const { unmount } = open("again");
+  expect(await screen.findAllByRole("button")).toHaveLength(1);
+  await press("“Shore”, UDP port 4446");
   expect(await shownCode()).toMatchObject({ serverType: "client", secretKey: KEY });
   unmount();
 
@@ -163,10 +167,11 @@ test.each(["server", "client"])(
   "a code for a %s adds nothing when its connection is here already",
   async (serverType) => {
     options = { configuration: { connections: [{ ...SHORE, connectionId: "a" }] } };
+    const code = { ...SHORE, serverType, udpAddress: "shore.example.com" };
     open("code");
-    await enter("Pairing code", encodePairingCode({ ...SHORE, serverType } as never));
-    expect(screen.getByText(/^This server has this connection already/)).toBeVisible();
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    await enter("Pairing code", encodePairingCode(code as never));
+    await press("Connect");
+    expect(await screen.findByText(/^This server has this connection already/)).toBeVisible();
     expect(posts()).toEqual([]);
   }
 );
@@ -190,7 +195,7 @@ test.each([
   ["no token", 401, /^Management token required/]
 ])("nothing can be entered when the server has %s", async (_name, status, message) => {
   global.fetch = jest.fn((url: string) =>
-    Promise.resolve(/\/config$/.test(url) ? server(url) : answer(status, {}))
+    Promise.resolve(/\/plugin-config$/.test(url) ? answer(status, {}) : server(url))
   ) as never;
   open("receive");
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
@@ -199,7 +204,7 @@ test.each([
 
 test.each([
   ["before", 2, /\/plugin-config$/, /^This server has this connection already/],
-  ["after", 3, /\/config$/, "Somebody has changed them."]
+  ["after", 1, /\/config$/, "Somebody has changed them."]
 ])(
   "another page saves the same connection just %s this one looks what is stored",
   async (_, read, path, result) => {
@@ -222,7 +227,7 @@ test.each([
 
 test.each([
   [
-    "nobody but an administrator gets the keys",
+    "only an administrator can use the setup",
     () => (isAdministrator = false),
     /^Signal K gives no settings/
   ],
@@ -233,9 +238,24 @@ test.each([
   ]
 ])("%s", async (_name, prepare, message) => {
   prepare();
+  const { unmount } = open("again");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  unmount();
   open("receive");
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+test.each([
+  ["choose", "A connection has two ends"],
+  ["send", "It gets all data of this server"],
+  ["receive", "This also turns the plugin on"],
+  ["code", "Pairing code"]
+])("the page %s reads no keys", async (step, text) => {
+  options = { configuration: { connections: [SHORE] } };
+  open(step);
+  expect(await screen.findByText(text, { exact: false })).toBeVisible();
+  expect(readsKeys()).toBe(false);
 });
 
 test("settings of an old version that come back while the form is open are not replaced", async () => {

@@ -9,7 +9,8 @@ import {
   hasCode,
   isServer,
   newKey,
-  readConnections
+  readSettings,
+  Settings
 } from "./connections";
 import { decodePairingCode, encodePairingCode } from "./pairingCode";
 
@@ -147,10 +148,9 @@ function ConnectionForm({ start, isFirst, onSave }: FormProps) {
   );
 }
 
-function CodeForm({ stored, onSave }: { stored: Connection[] } & Pick<FormProps, "onSave">) {
+function CodeForm({ onSave }: Pick<FormProps, "onSave">) {
   const [text, setText] = useState("");
   const start = decodePairingCode(text);
-  const isHere = stored.some((c) => c.secretKey === start?.secretKey);
   return (
     <>
       <div className="panel">
@@ -158,14 +158,12 @@ function CodeForm({ stored, onSave }: { stored: Connection[] } & Pick<FormProps,
         <span role="status">
           {!start
             ? text && "The code is not complete. Copy all of it, from EL1 to the = at the end."
-            : isHere
-              ? "This server has this connection already. Use the code on the other server, or change the connection on the settings page."
-              : isServer(start)
-                ? "This server will receive."
-                : "This server will send."}
+            : isServer(start)
+              ? "This server will receive."
+              : "This server will send."}
         </span>
       </div>
-      {start && !isHere && <ConnectionForm key={text} start={start} onSave={onSave} />}
+      {start && <ConnectionForm key={text} start={start} onSave={onSave} />}
     </>
   );
 }
@@ -177,7 +175,7 @@ const STEPS: Record<string, [title: string, text: string]> = {
 };
 
 export function SetupPage({ step }: { step: string }) {
-  const [stored, setStored] = useState<Connection[] | null>(null);
+  const [stored, setStored] = useState<Settings | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
   // The connection that was saved, or whose code was asked for.
@@ -188,8 +186,8 @@ export function SetupPage({ step }: { step: string }) {
 
   useEffect(() => {
     document.title = "Set up – Edge Link";
-    readConnections(request).then(setStored, (err: Error) => setError(err.message));
-  }, [request]);
+    readSettings(request, step === "again").then(setStored, (err) => setError(err.message));
+  }, [request, step]);
   // Keyboard and screen reader users continue here, also when a code takes the place of the form.
   useEffect(() => document.querySelector<HTMLElement>("main h2")?.focus(), [chosen]);
 
@@ -207,11 +205,13 @@ export function SetupPage({ step }: { step: string }) {
 
   return (
     <>
-      <a className="back-link" href={step === "choose" ? "./" : "#/setup"}>
+      <a className="back-link" href={step in STEPS ? "#/setup" : "./"}>
         Back
       </a>
       <h2 className="page-title" tabIndex={-1}>
-        {chosen && step !== "code" ? "Pairing code" : (STEPS[step]?.[0] ?? "Set up a connection")}
+        {step === "again" || (chosen && step !== "code")
+          ? "Pairing code"
+          : (STEPS[step]?.[0] ?? "Set up a connection")}
       </h2>
       {error && (
         <p className="notice" data-level="attention" role="alert">
@@ -236,13 +236,24 @@ export function SetupPage({ step }: { step: string }) {
       ) : (
         <fieldset className="setup" disabled={isSaving}>
           {step === "code" ? (
-            <CodeForm stored={stored} onSave={save} />
+            <CodeForm onSave={save} />
+          ) : step === "again" ? (
+            <>
+              <p className="page-intro">Choose a connection. Basic mode and bonding have none.</p>
+              {stored.connections?.filter(hasCode).map((connection, index) => (
+                <p key={index} className="panel-note">
+                  <button type="button" className="btn" onClick={() => setChosen(connection)}>
+                    “{connection.name}”, UDP port {connection.udpPort}
+                  </button>
+                </p>
+              ))}
+            </>
           ) : step in STEPS ? (
             <ConnectionForm
               start={
                 step === "send"
                   ? { serverType: "client", udpPort: DEFAULT_PORT, secretKey }
-                  : { serverType: "server", udpPort: freePort(stored), secretKey }
+                  : { serverType: "server", udpPort: freePort(stored.connections), secretKey }
               }
               isFirst
               onSave={save}
@@ -263,13 +274,6 @@ export function SetupPage({ step }: { step: string }) {
                   </li>
                 ))}
               </ul>
-              {stored.filter(hasCode).map((connection, index) => (
-                <p key={index} className="panel-note">
-                  <button type="button" className="btn" onClick={() => setChosen(connection)}>
-                    Pairing code of “{connection.name}”, UDP port {connection.udpPort}
-                  </button>
-                </p>
-              ))}
             </>
           )}
         </fieldset>

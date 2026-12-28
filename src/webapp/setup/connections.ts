@@ -3,12 +3,13 @@ import { readErrorMessage } from "../hooks/useApi";
 import { API_BASE } from "../utils";
 
 export type Connection = Partial<ConnectionConfig>;
+export type Settings = Record<string, unknown> & { connections?: Connection[] };
 type Request = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** What Signal K stores for the plugin. */
 interface PluginOptions {
   enabled?: boolean;
-  configuration?: Record<string, unknown> & { connections?: Connection[] };
+  configuration?: Settings;
 }
 
 /** Older versions stored a boolean. */
@@ -18,7 +19,7 @@ export const isServer = ({ serverType }: { serverType?: unknown }): boolean =>
 export const DEFAULT_PORT = 4446;
 
 /** The first port from the default on that no connection here receives on. */
-export function freePort(connections: Connection[]): number {
+export function freePort(connections: Connection[] = []): number {
   let port = DEFAULT_PORT;
   while (connections.some((c) => isServer(c) && Number(c.udpPort) === port)) port++;
   return port;
@@ -40,32 +41,31 @@ async function ask(request: Request, path: string, body?: object) {
   return res.json();
 }
 
-/** With the keys. The API of the plugin never gives them. This route of Signal K does. */
-async function readOptions(): Promise<PluginOptions> {
-  const res = await fetch(`${API_BASE}/config`, { cache: "no-store" });
+/** Two routes of Signal K, for administrators only. Of all routes, just `/config` gives the keys. */
+async function askSignalK(path: "/" | "/config"): Promise<PluginOptions> {
+  const res = await fetch(API_BASE + path, { cache: "no-store" });
   if (res.ok) return res.json();
   throw new Error("Signal K gives no settings. Log in as administrator and load this page again.");
 }
 
-/** With their keys, for somebody who may save: this needs the login first, and then the token. */
-export async function readConnections(request: Request): Promise<Connection[]> {
-  const { configuration = {} } = await readOptions();
-  await ask(request, "/plugin-config");
-  if (configuration.connections || configuration.serverType === undefined) {
-    return configuration.connections ?? [];
-  }
+/** For somebody who may save: this needs the login first, then the token. Keys only on request. */
+export async function readSettings(request: Request, withKeys = false): Promise<Settings> {
+  await askSignalK("/");
+  const { configuration } = await ask(request, "/plugin-config");
+  const settings = withKeys ? ((await askSignalK("/config")).configuration ?? {}) : configuration;
+  if (settings.connections || settings.serverType === undefined) return settings;
   throw new Error("The settings are from an old version. Save them once on the settings page.");
 }
 
 /** Adds one end of a connection, and turns the plugin on if it was off before. */
 export async function addConnection(request: Request, connection: Connection): Promise<void> {
   // First: this has the revision, so the server refuses the save when somebody else saves after it.
-  const { configuration } = await ask(request, "/plugin-config");
-  const { enabled } = await readOptions();
-  if ((await readConnections(request)).some((c) => c.secretKey === connection.secretKey)) {
-    throw new Error("This server has this connection already. Go back to see its pairing code.");
+  const settings = await readSettings(request);
+  const { enabled, configuration } = await askSignalK("/config");
+  if (configuration?.connections?.some((c) => c.secretKey === connection.secretKey)) {
+    throw new Error("This server has this connection already. Use its code on the other server.");
   }
-  const connections = [...(configuration.connections ?? []), connection];
-  await ask(request, "/plugin-config", { ...configuration, connections });
-  if (!enabled) await ask(fetch, "/config", { ...(await readOptions()), enabled: true });
+  const connections = [...(settings.connections ?? []), connection];
+  await ask(request, "/plugin-config", { ...settings, connections });
+  if (!enabled) await ask(fetch, "/config", { ...(await askSignalK("/config")), enabled: true });
 }
