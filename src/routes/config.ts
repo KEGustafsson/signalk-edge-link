@@ -430,21 +430,21 @@ function register(router: Router, ctx: RouteContext): void {
           });
         }
 
-        if (typeof app.savePluginOptions === "function") {
+        if (!pluginRef._currentOptions && typeof app.savePluginOptions === "function") {
           await new Promise<void>((resolve, reject) => {
             app.savePluginOptions!(finalConfig, (error) => (error ? reject(error) : resolve()));
           });
           return res.json({
             success: true,
-            message: 'Configuration saved. To use it, turn on "Enabled" or restart the plugin.',
+            message: 'Configuration saved. To use it, turn on "Enabled".',
             restarting: false,
             managementTokenFromEnvironment: managementTokenFromEnvironment(),
             configuration: redactSecretKeys(finalConfig)
           });
         }
 
-        // Neither a restart handler nor a save handler is available — fail
-        // deterministically instead of leaving the request hanging.
+        // No save handler, or no restart handler for a running plugin, which would go on with the
+        // old configuration. signalk-server gives both.
         return res.status(503).json({
           success: false,
           error: "No restart or save handler available to persist configuration"

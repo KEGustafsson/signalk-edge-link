@@ -105,6 +105,7 @@ describe("POST /plugin-config says which management token counts:", () => {
     [
       "is switched off",
       { _currentOptions: null },
+      200,
       { success: true, restarting: false },
       /turn on "Enabled"/,
       NEW_COUNTS
@@ -112,6 +113,7 @@ describe("POST /plugin-config says which management token counts:", () => {
     [
       "restarts",
       { _currentOptions: live, _restartPlugin: makeRestart((saved) => (configuration = saved)) },
+      200,
       { success: true, restarting: true },
       /Plugin restarting/,
       NEW_COUNTS
@@ -119,20 +121,22 @@ describe("POST /plugin-config says which management token counts:", () => {
     [
       "goes on because the disk is full",
       { _currentOptions: live, _restartPlugin: () => undefined },
+      500,
       { success: false, error: "Failed to save configuration" },
       undefined,
       OLD_COUNTS
     ],
     [
-      "has no restart handler",
+      "goes on because it has no restart handler",
       { _currentOptions: live },
-      { success: true, restarting: false },
-      /restart the plugin/,
+      503,
+      { success: false, error: expect.stringMatching(/^No restart or save handler/) },
+      undefined,
       OLD_COUNTS
     ]
   ])(
     "a plugin that %s after the save says so, and which token counts",
-    async (_name, state, expected, message, statuses) => {
+    async (_name, state, status, expected, message, statuses) => {
       const { router, app } = setup(state);
       configuration = { connections: [connection], managementApiToken: "old-token" };
       app.readPluginOptions = () => ({ configuration });
@@ -141,7 +145,7 @@ describe("POST /plugin-config says which management token counts:", () => {
         done(null);
       };
       const { statusCode, body } = await save(router, { authorization: "Bearer old-token" });
-      expect(statusCode).toBe(expected.success ? 200 : 500);
+      expect(statusCode).toBe(status);
       expect(body).toMatchObject(expected);
       expect(body.message ?? "").toMatch(message ?? "");
       const requests = ["", "Bearer old-token", "Bearer new-token"].map((authorization) =>

@@ -182,7 +182,7 @@ The response also has `configuration`: what this save has stored, with the secre
 
 `managementTokenFromEnvironment` is `true` when `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set, so the saved `managementApiToken` is not the token the server enforces. Only whether it is set is reported, never its value. The web panel uses it to keep the browser's working token instead of replacing it with the saved one.
 
-Without a restart handler, as while the plugin is switched off, the config is saved, `restarting` is `false`, and `message` says that the plugin has to be turned on or restarted. While it is switched off, a new `managementApiToken` counts at once. With neither handler: `503`. When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason.
+While the plugin is switched off, the config is saved, `restarting` is `false`, and `message` says that the plugin has to be turned on. A new `managementApiToken` counts at once then. When Signal K gives the plugin no function to restart it or to store the config, the response is `503`. When the config cannot be stored, the response is `500 Failed to save configuration`, the plugin goes on as before, and the log of the server has the reason.
 
 ---
 
