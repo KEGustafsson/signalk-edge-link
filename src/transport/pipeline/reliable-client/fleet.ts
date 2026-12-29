@@ -196,7 +196,7 @@ export function fleetHelloFields(ctx: ClientContext): { capabilities?: string[];
   const metrics = ensureFleetMetrics(ctx.metricsApi.metrics);
   if (metrics.state !== "active") {
     fleet.helloAttemptsWithoutAck++;
-    // It asks anew. If the server does not answer, what it refused before says nothing any more.
+    // This HELLO asks anew, so an earlier refusal does not count any more.
     if (metrics.state !== "not-offered") {
       setState(ctx, "offered");
     }

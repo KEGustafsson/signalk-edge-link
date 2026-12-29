@@ -239,7 +239,7 @@ Enable it on the hub's server connection and on each client:
 ```
 
 - Advanced mode only.
-- Each client needs its own vessel ID (`mmsi`, `uuid` or the Signal K `self` alias) and sends no fleet request until it has one. The server needs one, too, and does not answer fleet requests without it.
+- Each client needs its own vessel ID (`mmsi`, `uuid` or the Signal K `self` alias) and sends no fleet request until it has one. Give the server one, too: see [troubleshooting.md](troubleshooting.md#fleet-sharing).
 - A client with `bonding.enabled` cannot use fleet sharing.
 - On a relay, each connection's `fleetSharing` applies to its own hop only.
 

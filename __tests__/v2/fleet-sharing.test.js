@@ -600,13 +600,12 @@ describe("fleet sharing end-to-end", () => {
     } finally {
       global.setInterval = realSetInterval;
     }
-    for (let i = 0; i < 3; i++) {
+    for (const state of ["offered", "offered", "not-offered"]) {
       await lonely.client.sendHello(HUB_ADDR, HUB_PORT);
+      tick();
+      expect(lonely.metricsApi.metrics.fleet.state).toBe(state);
     }
-    lonely.toHub.length = 0; // the old server drops everything
-    expect(lonely.metricsApi.metrics.fleet.state).toBe("offered");
-    tick();
-    expect(lonely.metricsApi.metrics.fleet.state).toBe("not-offered");
+    lonely.toHub.length = 0; // the server drops everything
     lonely.client.stopMetricsPublishing();
   });
 
