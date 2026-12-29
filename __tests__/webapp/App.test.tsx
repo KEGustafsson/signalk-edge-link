@@ -3,7 +3,11 @@
  */
 import React from "react";
 import { render, screen, fireEvent, act } from "@testing-library/react";
+import { TextDecoder, TextEncoder } from "util";
 import { App } from "../../src/webapp/App";
+
+// Browsers have them, jsdom does not.
+Object.assign(global, { TextDecoder, TextEncoder });
 
 jest.mock("../../src/webapp/utils/apiFetch", () => ({
   apiFetch: jest.fn(),
@@ -186,7 +190,7 @@ describe("App", () => {
       expect(screen.getByText("No connection is running yet")).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "Set up a connection" })).toHaveAttribute(
         "href",
-        "/admin/#/serverConfiguration/plugins/signalk-edge-link"
+        "#/setup"
       );
       expect(document.getElementById("pluginConfigJson")).not.toBeNull();
       expect(screen.queryByText("Loading connections…")).not.toBeInTheDocument();
@@ -195,6 +199,101 @@ describe("App", () => {
       await advance(15000);
       expect(calls(/\/connections$/)).toBeGreaterThanOrEqual(2);
       expect(screen.getByRole("heading", { name: "Boat" })).toBeInTheDocument();
+    });
+
+    test("the setup has its own page, and afterwards the list is read again", async () => {
+      (apiFetch as jest.Mock).mockImplementation((url: string) =>
+        Promise.resolve(
+          mockOkJson(
+            url.endsWith("/connections") ? [connection("c1", "ok")] : { configuration: {} }
+          )
+        )
+      );
+      const own = { secretKey: "k", serverType: "server", udpPort: 4446 };
+      const stored = [{ ...connection("c1", "ok"), ...own }];
+      global.fetch = jest.fn(() =>
+        Promise.resolve(mockOkJson({ enabled: true, configuration: { connections: stored } }))
+      ) as never;
+      render(<App />);
+      await advance(100);
+      fireEvent.click(screen.getByRole("link", { name: /^Set up another connection/ }));
+      openHash("#/setup");
+      await advance(100);
+      expect(screen.getByRole("heading", { name: "Set up a connection" })).toHaveFocus();
+      // Without a "#", the browser loads the page again.
+      expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "./");
+      const codes = screen.getByRole("link", { name: /^Show a pairing code again/ });
+      expect(codes).toHaveAttribute("href", "#/setup/again");
+      openHash("#/setup/again");
+      await advance(100);
+      const button = screen.getByRole("button", { name: /^“c1”, .*UDP port 4446$/ });
+      button.focus();
+      fireEvent.click(button);
+      // The button is gone.
+      expect(screen.getByRole("heading", { name: "Pairing code" })).toHaveFocus();
+      expect(document.title).toBe("Set up – Edge Link");
+      const before = calls(/\/connections$/);
+      const link = screen.getByRole("link", { name: "Show the connections" });
+      expect(link).toHaveAttribute("href", "./");
+      // The button "Back" of the browser does not.
+      openHash("#/");
+      await advance(100);
+      expect(calls(/\/connections$/)).toBe(before + 1);
+      expect(screen.getByRole("heading", { name: "c1" })).toBeInTheDocument();
+    });
+
+    test("the setup asks for the token before anything is entered", async () => {
+      (apiFetch as jest.Mock).mockResolvedValue({ status: 401, ok: false });
+      global.fetch = jest.fn(() => Promise.resolve(mockOkJson({}))) as never;
+      openHash("#/setup/receive");
+      render(<App />);
+      await advance(100);
+      expect(screen.queryByLabelText("Name of this connection")).not.toBeInTheDocument();
+      (apiFetch as jest.Mock).mockResolvedValue(mockOkJson({ configuration: {} }));
+      fireEvent.change(screen.getByLabelText("Management API token"), { target: { value: "t" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save token and retry" }));
+      await advance(100);
+      const name = screen.getByLabelText("Name of this connection");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      // Somebody changes the token. What has been entered stays.
+      fireEvent.change(name, { target: { value: "Boats" } });
+      (apiFetch as jest.Mock).mockResolvedValue({ status: 401, ok: false });
+      fireEvent.click(screen.getByRole("button", { name: /^Save and show/ }));
+      await advance(100);
+      (apiFetch as jest.Mock).mockResolvedValue(mockOkJson({ configuration: {} }));
+      fireEvent.change(screen.getByLabelText("Management API token"), { target: { value: "u" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save token and retry" }));
+      await advance(100);
+      expect(name).toBeInTheDocument();
+      expect(name).toHaveValue("Boats");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    test("the JSON editor goes on with the revision of its save", async () => {
+      const configuration = { connections: [{ name: "x" }], revision: "1" };
+      (apiFetch as jest.Mock).mockImplementation((url: string, init?: RequestInit) =>
+        Promise.resolve(
+          mockOkJson(
+            url.endsWith("/connections")
+              ? []
+              : init?.method
+                ? { success: true, revision: "2" }
+                : { configuration }
+          )
+        )
+      );
+      render(<App />);
+      await advance(100);
+      const editor = document.querySelector<HTMLTextAreaElement>("#pluginConfigJson")!;
+      // It is not in the text, so an earlier text can be saved again.
+      expect(JSON.parse(editor.value)).toEqual({ connections: [{ name: "x" }] });
+      fireEvent.click(document.querySelector("#savePluginConfig")!);
+      await advance(100);
+      expect(JSON.parse(editor.value)).toEqual({ connections: [{ name: "x" }] });
+      fireEvent.click(document.querySelector("#savePluginConfig")!);
+      await advance(100);
+      const saves = (apiFetch as jest.Mock).mock.calls.filter(([, init]) => init?.method);
+      expect(saves.map(([, init]) => JSON.parse(init.body).revision)).toEqual(["1", "2"]);
     });
 
     test("a list that stops refreshing says so and keeps the last known state", async () => {

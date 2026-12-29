@@ -124,6 +124,14 @@ Bonding heartbeat probes carry an 8-byte truncated HMAC-SHA256 tag; the server d
 
 ---
 
+## Pairing codes
+
+A pairing code of the [setup](web-ui.md#setup) contains the key of the connection in readable form: base64 is no encryption. Whoever has the code can join the connection. Send it as you would send a password. If somebody else has seen it, [change the key](#key-rotation) at every end. Do not use a new code for that: it would add a second connection.
+
+Use a code only if you trust who made it: it decides where this server sends its data, or who can send data to it.
+
+The management API gives keys as `[redacted]`. The setup reads them only to show a code again and to save a connection, from Signal K's own route for the options of a plugin, `/plugins/signalk-edge-link/config`. With the security of Signal K on, only an administrator can use it. With it off, everyone who reaches the server can read the keys there, with or without a pairing code. `managementApiToken` does not protect this route. On a network that you share with others, use HTTPS or an SSH tunnel: over plain HTTP, they can read your login and the keys of all connections, as with the settings page.
+
 ## Key Rotation
 
 There is no online key rotation. To rotate:

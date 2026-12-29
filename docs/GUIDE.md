@@ -1,6 +1,6 @@
 # Signal K Edge Link — Setup and Operations Guide
 
-How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.0.0 (current: 5.0.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
+How to set up each topology and run the plugin day to day. Installation and the first connection are in the [README](../README.md#install). This guide matches release 5.1.0 (current: 5.1.0). Every setting, endpoint and metric has a reference doc; this guide links to it instead of repeating it.
 
 ![Data Connector Concept](assets/dataconnectorconcept.jpg)
 
@@ -66,7 +66,7 @@ See the [README](../README.md#install).
 
 ## 5. First Connection
 
-The steps and the configuration of both servers are in the [README](../README.md#quick-start). The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
+The steps are in the [README](../README.md#quick-start), also those [by hand](../README.md#by-hand) with the configuration of both servers. The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
 
 ## 6. Basic or Advanced
 
@@ -106,7 +106,7 @@ Edit them in the dashboard, or with `GET`/`POST /plugins/signalk-edge-link/conne
 
 ## 9. Topology: Point to Point
 
-One client sends to one server. The [quick start](../README.md#quick-start) configuration is the minimal form. For a WAN link, add to the client:
+One client sends to one server. The configuration in the [README](../README.md#by-hand) is the minimal form. For a WAN link, add to the client:
 
 ```json
 {
@@ -293,13 +293,13 @@ Every metric, its meaning and the Prometheus names and scrape config: [metrics.m
 
 | Method                                                             | Applies                                  |
 | ------------------------------------------------------------------ | ---------------------------------------- |
-| Admin UI configuration panel, **Save Changes**                     | Plugin restarts                          |
+| Admin UI configuration panel, **Save Changes**; the setup          | Plugin restarts                          |
 | `POST /plugin-config`, `POST/PUT/DELETE /instances`                | Plugin restarts                          |
 | Runtime config files ([section 8](#8-runtime-configuration-files)) | Without restart, 300 ms after the change |
 | `POST /delta-timer`, `POST /bonding`, `POST /monitoring/alerts`    | Immediately                              |
 | CLI: `npm run cli -- instances update <id> --patch '<json>'`       | Plugin restarts                          |
 
-- A plugin that is switched off stays off. The configuration panel and `POST /plugin-config` then only store the change; `/instances` and the CLI change nothing and report an error.
+- A plugin that is switched off stays off, unless you use the [setup](web-ui.md#setup). The configuration panel and `POST /plugin-config` then only store the change; `/instances` and the CLI change nothing and report an error.
 - Responses show `secretKey` as `[redacted]`. Sending `[redacted]` back keeps the stored key.
 - `PUT /instances/:id` cannot change `serverType`, `udpPort` or `secretKey`; use the configuration panel or `POST /plugin-config`.
 - `POST /delta-timer` with `{ "value": 500 }` fixes the send interval; `{ "mode": "auto" }` returns it to congestion control.

@@ -5,7 +5,7 @@ Signal K Edge Link has two browser pages:
 | Page                    | Where                                                                                                                                            | Purpose                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
 | **Configuration panel** | Signal K Admin → **Apps & Plugins → Configuration → Signal K Edge Link** (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) | Create and edit connections. Saving restarts the plugin when the server supports it.             |
-| **Dashboard**           | Signal K **Webapps → Signal K Edge Link**, or `http://<signalk-host>:3000/signalk-edge-link/`                                                    | The state of each connection, what to do about a problem, what a client sends, and the counters. |
+| **Dashboard**           | `http://<signalk-host>:3000/signalk-edge-link/`, also under **Webapps → Signal K Edge Link** while the plugin is on                              | Setup. The state of each connection, what to do about a problem, what is sent, and the counters. |
 
 Field meanings, defaults and ranges are in [configuration-reference.md](configuration-reference.md); metric definitions are in [metrics.md](metrics.md). The dashboard calls the management API and needs the management token when one is set: see [management-tools.md](management-tools.md).
 
@@ -15,7 +15,7 @@ Field meanings, defaults and ranges are in [configuration-reference.md](configur
 
 ### Layout
 
-1. **Intro line:** one connection per link; Server mode receives, Client mode sends; both ends must use the same key and protocol.
+1. **Intro line:** one connection per link; Server mode receives, Client mode sends; both ends must use the same key and protocol. A link leads to the [setup](#setup) on the dashboard.
 2. **Plugin Security Settings:** **Management API Token** (password input; the `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` environment variable takes priority) and **Require Management API Token**. Open access needs the token empty, the box unchecked, and neither `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` nor `SIGNALK_EDGE_LINK_REQUIRE_MANAGEMENT_TOKEN` set in the environment; with the box checked and no token, every management request gets HTTP 403. See [Top-Level Plugin Fields](configuration-reference.md#top-level-plugin-fields). Saving a new token also stores it in this browser (see [Management token in the browser](#management-token-in-the-browser)) and says so in the message about the save; **Forget stored token** removes it. When `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN` is set on the server, the browser keeps its current token instead, since the server keeps enforcing the environment token, and the message says so.
 3. **Connection cards:** one collapsible card per connection with a **Server** or **Client** badge. Click the header to expand it.
 4. **Toolbar:** **+ Add Server**, **+ Add Client**, **Save Configuration** (**Save Changes** while there are edits), and a connection count.
@@ -53,6 +53,7 @@ A card first shows only the essentials: name, mode, UDP port, key, protocol and,
 - After a successful save, the panel makes Signal K open its page with the plugin settings again, and shows what the server has stored. So Signal K shows the switch **Enabled**, and the switches at the top have the new settings. Do not use a switch while a save is under way. Other browser tabs with this page have to be loaded again before a switch is used there.
 - If the settings cannot be loaded right after a save, for example because the link to the server broke or the server got too many requests, open the page again later to see what is stored.
 - Stay on the page until a save has ended. If you leave it before, nothing says when it has failed, and what you enter after coming back before its end is lost.
+- If somebody else has changed the settings since the panel was opened, for example with the setup, nothing is saved and the panel says so. Open it again, then make the change again. The JSON editor on the dashboard does the same. A key or token that somebody else has replaced is no reason for that: it stays, unless you enter another one.
 - A 401 or 403 on save shows the token form; entering the token stores it and repeats the save.
 
 ### Management token in the browser
@@ -64,6 +65,18 @@ When a management request returns 401 or 403, the panel and the dashboard show a
 ## 2. Dashboard
 
 The dashboard opens on the answer to one question: does each connection work? With several connections it lists them, the ones that need something done first. With one, it opens that connection directly.
+
+### Setup
+
+**Set up a connection**, or below a connection **Set up another connection**, sets up one end:
+
+- **Send data from here** or **Receive data here** is for the end that comes first. It makes the encryption key, stores the connection in Advanced mode, turns the plugin on, with all its connections, and shows the pairing code for the other end.
+- **I have a pairing code** is for the other end, which needs 5.1.0 or later, too. The code has the port and the key, and the address if somebody entered it at the receiving server. It only adds a connection. To change one, use the configuration panel.
+- **Show a pairing code again** is for a connection that exists. For another boat, use the code of the receiving server again. There is none for Basic mode and for bonding.
+
+The other settings have their defaults, except that a sending end leaves out what the plugin measures about itself (`skipOwnData`). Change or remove a connection on the configuration panel. A tab that has the panel open since before the setup must be loaded again first.
+
+The setup needs an administrator of Signal K, because it reads the keys: see [Pairing codes](security.md#pairing-codes). Do not save settings on another page while it turns the plugin on: one of the two changes could get lost.
 
 ### Status of a connection
 

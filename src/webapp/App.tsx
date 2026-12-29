@@ -11,6 +11,7 @@ import { Notification } from "./components/Notification";
 import { ConfigFileEditorCard } from "./components/cards/ConfigFileEditorCard";
 import { getTokenHelpText, MANAGEMENT_TOKEN_ERROR_MESSAGE } from "./utils/apiFetch";
 import { TokenPrompt } from "./components/TokenPrompt";
+import { SetupPage } from "./setup/SetupPage";
 import { onAuthRequired } from "./utils/authToken";
 
 interface NotificationState {
@@ -19,6 +20,7 @@ interface NotificationState {
 }
 
 export function App() {
+  const [{ setup }] = useRoute();
   // Bumped after a token is entered: remounting the dashboard re-runs every
   // initial fetch with the new token instead of retrying each call site.
   const [authEpoch, setAuthEpoch] = useState(0);
@@ -42,7 +44,11 @@ export function App() {
             }}
           />
         )}
-        <Dashboard key={authEpoch} />
+        {setup ? (
+          <SetupPage key={setup} step={setup} authEpoch={authEpoch} />
+        ) : (
+          <Dashboard key={authEpoch} />
+        )}
       </main>
     </>
   );
@@ -200,12 +206,13 @@ function Dashboard() {
             A connection sends this boat&apos;s data to another Signal K server, or receives data
             from one.
           </p>
-          <a className="btn btn-primary" href={ADMIN_CONFIG_URL}>
+          <a className="btn btn-primary" href="#/setup">
             Set up a connection
           </a>
           <p className="page-intro">
-            If you already set one up, its settings may contain a mistake. The plugin page and the
-            Signal K server log say which one.
+            If you already set one up, the plugin is switched off, or its settings contain a
+            mistake. <a href={ADMIN_CONFIG_URL}>Its settings page</a> and the Signal K server log
+            say which one.
           </p>
           <details className="disclosure">
             <summary>Edit the whole plugin configuration as JSON</summary>
@@ -220,6 +227,12 @@ function Dashboard() {
             />
           </details>
         </section>
+      )}
+
+      {connections.length > 0 && (
+        <p className="panel-note">
+          <a href="#/setup">Set up another connection, or show a pairing code</a>
+        </p>
       )}
     </>
   );
