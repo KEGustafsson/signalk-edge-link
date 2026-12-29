@@ -577,10 +577,18 @@ describe("fleet sharing end-to-end", () => {
     }
   });
 
-  test("a server that never answers is reported as 'not-offered' after three HELLOs", async () => {
+  test.each([
+    ["never answers", false],
+    ["does not answer any more after it has declined", true]
+  ])("a server that %s is reported as 'not-offered' after three HELLOs", async (_, declines) => {
     const lonely = makeClient("230000077", 40077);
     clients = [lonely];
-    hub = makeHub({ enabled: true });
+    hub = makeHub({ enabled: !declines });
+    if (declines) {
+      await lonely.client.sendHello(HUB_ADDR, HUB_PORT);
+      await pump(hub, clients);
+      expect(lonely.metricsApi.metrics.fleet.state).toBe("declined");
+    }
     let tick = null;
     const realSetInterval = global.setInterval;
     global.setInterval = (fn, ms) => {
@@ -592,13 +600,12 @@ describe("fleet sharing end-to-end", () => {
     } finally {
       global.setInterval = realSetInterval;
     }
-    for (let i = 0; i < 3; i++) {
+    for (const state of ["offered", "offered", "not-offered"]) {
       await lonely.client.sendHello(HUB_ADDR, HUB_PORT);
+      tick();
+      expect(lonely.metricsApi.metrics.fleet.state).toBe(state);
     }
-    lonely.toHub.length = 0; // the old server drops everything
-    expect(lonely.metricsApi.metrics.fleet.state).toBe("offered");
-    tick();
-    expect(lonely.metricsApi.metrics.fleet.state).toBe("not-offered");
+    lonely.toHub.length = 0; // the server drops everything
     lonely.client.stopMetricsPublishing();
   });
 

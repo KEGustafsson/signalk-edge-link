@@ -232,8 +232,11 @@ const FLEET_FINDINGS: Record<string, HealthFinding> = {
     code: "fleet-off",
     severity: "attention",
     title: "The server does not share other vessels",
-    detail: "Your own data is still sent.",
-    steps: ["Turn on fleet sharing for the receiving connection, or turn it off here."]
+    detail: "Your own data is still sent. This side asks again every five minutes.",
+    steps: [
+      "On the other Signal K server, turn on fleet sharing for the connection that receives from here. Or turn it off here.",
+      "If it is on there already, check that the two servers do not have the same MMSI or UUID."
+    ]
   },
   "not-offered": {
     code: "fleet-unanswered",

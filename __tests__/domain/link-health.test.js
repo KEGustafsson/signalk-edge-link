@@ -232,6 +232,13 @@ describe("a sender in contact", () => {
   ])("fleet state %s", (fleetState, expected) => {
     expect(codes(sender({ fleetState }))).toEqual(expected);
   });
+
+  test("a server that declines fleet sharing can have two reasons", () => {
+    expect(sender({ fleetState: "declined" }).findings[0].steps).toEqual([
+      expect.stringContaining("On the other Signal K server, turn on fleet sharing"),
+      expect.stringContaining("same MMSI or UUID")
+    ]);
+  });
 });
 
 describe("a receiver", () => {

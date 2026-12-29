@@ -2,7 +2,7 @@
 
 All notable changes to signalk-edge-link are documented here.
 
-## [5.1.0] - 2026-12-28
+## [5.1.0] - 2026-12-29
 
 A guided setup for connections. A connection to 5.0.0 works; only a pairing code needs this
 version at both ends.
@@ -16,6 +16,13 @@ version at both ends.
 - `GET /plugin-config` gives a `revision`, and `POST` refuses one that is not the current one.
   The settings page, the setup and the JSON editor use it, so a save cannot undo a change that
   somebody else has made since. Only for a key or token that both change, the later save counts.
+
+### Fixed
+
+- **A boat no longer keeps an old refusal of fleet sharing.** It said for good that the server does
+  not share other vessels, also after fleet sharing was turned on there, if that server did not
+  answer because it has no MMSI or UUID. It now says that the server has not answered, and what
+  to do.
 
 ## [5.0.0] - 2026-12-27
 
