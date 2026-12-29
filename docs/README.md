@@ -8,6 +8,7 @@ Installation and the first connection are in the project [README](../README.md#i
 
 | Doc                                                      | Covers                                                                   |
 | -------------------------------------------------------- | ------------------------------------------------------------------------ |
+| [guided-setup.md](guided-setup.md)                       | The first connection, step by step with pictures                         |
 | [GUIDE.md](GUIDE.md)                                     | Setup and operations: topologies, keys, configuration changes, upgrades  |
 | [configuration-reference.md](configuration-reference.md) | Every setting with defaults and valid ranges                             |
 | [configuration-schema.json](configuration-schema.json)   | JSON Schema of the configuration payload                                 |

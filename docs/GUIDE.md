@@ -66,7 +66,7 @@ See the [README](../README.md#install).
 
 ## 5. First Connection
 
-The steps are in the [README](../README.md#quick-start), also those [by hand](../README.md#by-hand) with the configuration of both servers. The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
+[guided-setup.md](guided-setup.md) shows the steps with pictures. The steps [by hand](../README.md#by-hand), with the configuration of both servers, are in the README. The default `protocolVersion` is `1` (Basic), also for a new card on the settings page: select Advanced (`3`) on both ends. To check the link from the command line, see [troubleshooting.md](troubleshooting.md#connection-errors).
 
 ## 6. Basic or Advanced
 

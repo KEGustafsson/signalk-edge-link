@@ -1,7 +1,7 @@
 # Signal K Edge Link
 
 [![npm version](https://img.shields.io/npm/v/signalk-edge-link)](https://www.npmjs.com/package/signalk-edge-link)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)][LICENSE]
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24-brightgreen)](https://nodejs.org)
 
 A Signal K plugin that copies live vessel data from one Signal K server to another over encrypted UDP. It is built for links that drop packets, add latency or charge by the byte, such as cellular and satellite.
@@ -28,7 +28,7 @@ Typical use: a boat sends its data to a shore server, or several boats report to
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Point to point        | One client sends to one server.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Many vessels, one hub | Several clients send to one shore server.                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Bonding               | One client sends over two links (for example LTE and Starlink) and fails over between them. See [`docs/bonding.md`](docs/bonding.md).                                                                                                                                                                                                                                                                                                           |
+| Bonding               | One client sends over two links (for example LTE and Starlink) and fails over between them. See [`docs/bonding.md`].                                                                                                                                                                                                                                                                                                                            |
 | Relay chain           | One Signal K server runs a server and a client connection, receiving on one hop and forwarding on the next. Each hop has its own key and settings.                                                                                                                                                                                                                                                                                              |
 | Fleet sharing         | Vessels reporting to a hub also receive the other vessels' data back over the same link. No inbound port is needed on the vessels, and a vessel never receives its own data. The client's heartbeats keep the vessel's NAT mapping open as long as `heartbeatInterval` is shorter than the NAT's UDP timeout; if the mapping expires, fleet data resumes when the client next sends, or, if the NAT assigned a new port, within about a minute. |
 
@@ -38,14 +38,14 @@ Typical use: a boat sends its data to a shore server, or several boats report to
   [Vessel C] ──┘             └──► C gets A, B
 ```
 
-Fleet sharing is off by default: set `fleetSharing.enabled` on the server and on each client. It needs Advanced mode, and a client cannot use it together with bonding. See [Fleet Sharing](docs/configuration-reference.md#fleet-sharing-advancedv3-only).
+Fleet sharing is off by default: set `fleetSharing.enabled` on the server and on each client. It needs Advanced mode, and a client cannot use it together with bonding. See [Fleet Sharing].
 
 ## Requirements
 
 - Two Signal K servers, with Node.js 24 or later. The settings page of the plugin needs Signal K 2.24 or later.
 - For an Advanced connection, Signal K Edge Link 5.0.0 or later on both ends. In a relay chain, that is every server. An Advanced connection to an earlier version does not work.
 - The client can reach the server's UDP port (default `4446`).
-- The same encryption key on both ends. The setup makes it. For a connection [by hand](#by-hand): 32 printable ASCII characters without spaces, 64 hex characters, or base64 of exactly 32 bytes. Weak, low-variety keys are rejected whatever their length. Generate one with `openssl rand -hex 32`.
+- The same encryption key on both ends. The setup makes it. For a connection [by hand]: 32 printable ASCII characters without spaces, 64 hex characters, or base64 of exactly 32 bytes. Weak, low-variety keys are rejected whatever their length. Generate one with `openssl rand -hex 32`.
 
 ## Install
 
@@ -64,6 +64,8 @@ npm run build
 Then restart Signal K.
 
 ## Quick start
+
+New here? Follow the [guided setup, step by step][guide], with a picture of every page. In short:
 
 On both servers, open **Apps & Plugins → Configuration → Signal K Edge Link** in the Signal K Admin UI (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) and follow the link **guided setup**.
 
@@ -119,7 +121,7 @@ Sending server (boat):
 }
 ```
 
-Every setting, default and range is in [`docs/configuration-reference.md`](docs/configuration-reference.md). Example files are in [`samples/`](samples/).
+Every setting, default and range is in [`docs/configuration-reference.md`]. Example files are in [`samples/`].
 
 ## Basic or Advanced?
 
@@ -134,44 +136,68 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 ![The dashboard of a server that receives data from three boats](docs/assets/edge-dashboard.png)
 
-- **Dashboard:** `/signalk-edge-link/`, also under **Webapps → Signal K Edge Link** while the plugin is on, sets up connections and shows the state of each connection and what to do about a problem. See [`docs/web-ui.md`](docs/web-ui.md).
-- **REST API and Prometheus:** under `/plugins/signalk-edge-link`, for example `GET /metrics` and `GET /prometheus`. See [`docs/api-reference.md`](docs/api-reference.md) and [`docs/metrics.md`](docs/metrics.md).
-- **CLI:** `edge-link-cli help` manages instances and bonding. Run it from the plugin directory (`~/.signalk/node_modules/signalk-edge-link`) as `npm run cli -- help` or `node lib/bin/edge-link-cli.js help`. An App Store install also links `~/.signalk/node_modules/.bin/edge-link-cli`; a source install does not. See [`docs/management-tools.md`](docs/management-tools.md).
+- **Dashboard:** `/signalk-edge-link/`, also under **Webapps → Signal K Edge Link** while the plugin is on, sets up connections and shows the state of each connection and what to do about a problem. See [`docs/web-ui.md`].
+- **REST API and Prometheus:** under `/plugins/signalk-edge-link`, for example `GET /metrics` and `GET /prometheus`. See [`docs/api-reference.md`] and [`docs/metrics.md`].
+- **CLI:** `edge-link-cli help` manages instances and bonding. Run it from the plugin directory (`~/.signalk/node_modules/signalk-edge-link`) as `npm run cli -- help` or `node lib/bin/edge-link-cli.js help`. An App Store install also links `~/.signalk/node_modules/.bin/edge-link-cli`; a source install does not. See [`docs/management-tools.md`].
 - **Access control:** set `managementApiToken` (or `SIGNALK_EDGE_LINK_MANAGEMENT_TOKEN`) to require a token on every route of this API. Signal K's own route `/plugins/signalk-edge-link/config`, which gives the keys, needs the security of Signal K instead. Send the token as `X-Edge-Link-Token: <token>` or `Authorization: Bearer <token>`.
 
 ## Security
 
 - Every data packet is encrypted and authenticated with AES-256-GCM. In Advanced mode, every packet is authenticated as a whole and, except for bonding probes, bound to the client that it is from or for.
 - Allow the UDP port only from addresses you trust where you can.
-- Details, limits and hardening steps: [`docs/security.md`](docs/security.md).
+- Details, limits and hardening steps: [`docs/security.md`].
 
 ## Documentation map
 
-| Document                                                             | Covers                                              |
-| -------------------------------------------------------------------- | --------------------------------------------------- |
-| [`docs/GUIDE.md`](docs/GUIDE.md)                                     | Setup of each topology, operation, upgrades         |
-| [`docs/configuration-reference.md`](docs/configuration-reference.md) | Every setting, default and range                    |
-| [`docs/web-ui.md`](docs/web-ui.md)                                   | Configuration panel and dashboard, including relays |
-| [`docs/troubleshooting.md`](docs/troubleshooting.md)                 | Symptoms, causes and fixes                          |
-| [`docs/security.md`](docs/security.md)                               | Encryption, keys and hardening                      |
-| [`docs/bonding.md`](docs/bonding.md)                                 | Dual-link failover                                  |
-| [`docs/congestion-control.md`](docs/congestion-control.md)           | Rate control and tuning                             |
-| [`docs/performance-tuning.md`](docs/performance-tuning.md)           | Tuning by hardware profile                          |
-| [`docs/metrics.md`](docs/metrics.md)                                 | JSON and Prometheus metrics, alerts                 |
-| [`docs/api-reference.md`](docs/api-reference.md)                     | REST endpoints                                      |
-| [`docs/management-tools.md`](docs/management-tools.md)               | Management token, web UI token, CLI                 |
-| [`docs/protocol-v3.md`](docs/protocol-v3.md)                         | How Basic and Advanced modes work                   |
-| [`docs/protocol-v3-spec.md`](docs/protocol-v3-spec.md)               | Wire format specification                           |
-| [`docs/architecture-overview.md`](docs/architecture-overview.md)     | Code architecture and lifecycle                     |
-| [`docs/release-checklist.md`](docs/release-checklist.md)             | Steps before publishing a release                   |
-| [`docs/README.md`](docs/README.md)                                   | Index of all documentation                          |
+| Document                            | Covers                                              |
+| ----------------------------------- | --------------------------------------------------- |
+| [`docs/guided-setup.md`][guide]     | The first connection, step by step with pictures    |
+| [`docs/GUIDE.md`]                   | Setup of each topology, operation, upgrades         |
+| [`docs/configuration-reference.md`] | Every setting, default and range                    |
+| [`docs/web-ui.md`]                  | Configuration panel and dashboard, including relays |
+| [`docs/troubleshooting.md`]         | Symptoms, causes and fixes                          |
+| [`docs/security.md`]                | Encryption, keys and hardening                      |
+| [`docs/bonding.md`]                 | Dual-link failover                                  |
+| [`docs/congestion-control.md`]      | Rate control and tuning                             |
+| [`docs/performance-tuning.md`]      | Tuning by hardware profile                          |
+| [`docs/metrics.md`]                 | JSON and Prometheus metrics, alerts                 |
+| [`docs/api-reference.md`]           | REST endpoints                                      |
+| [`docs/management-tools.md`]        | Management token, web UI token, CLI                 |
+| [`docs/protocol-v3.md`]             | How Basic and Advanced modes work                   |
+| [`docs/protocol-v3-spec.md`]        | Wire format specification                           |
+| [`docs/architecture-overview.md`]   | Code architecture and lifecycle                     |
+| [`docs/release-checklist.md`]       | Steps before publishing a release                   |
+| [`docs/README.md`]                  | Index of all documentation                          |
 
 ## Development
 
-Build, test and lint commands: [`docs/GUIDE.md`](docs/GUIDE.md#20-developer-reference).
+Build, test and lint commands: [`docs/GUIDE.md`][developer reference].
 
 Legacy single-object configs still run: startup wraps them in a one-entry `connections[]` without rewriting the file. To convert the file, run `npm run migrate:config -- <input.json> [output.json]` from the plugin's directory (for example `~/.signalk/node_modules/signalk-edge-link`), with paths relative to it or absolute; without `output.json` it overwrites `input.json`, so give a separate output path to keep the original.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE].
+
+[by hand]: https://github.com/KEGustafsson/signalk-edge-link#by-hand
+[LICENSE]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/LICENSE
+[`docs/GUIDE.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/GUIDE.md
+[developer reference]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/GUIDE.md#20-developer-reference
+[`docs/README.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/README.md
+[`docs/api-reference.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/api-reference.md
+[`docs/architecture-overview.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/architecture-overview.md
+[`docs/bonding.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/bonding.md
+[`docs/configuration-reference.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/configuration-reference.md
+[Fleet Sharing]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/configuration-reference.md#fleet-sharing-advancedv3-only
+[`docs/congestion-control.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/congestion-control.md
+[guide]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/guided-setup.md
+[`docs/management-tools.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/management-tools.md
+[`docs/metrics.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/metrics.md
+[`docs/performance-tuning.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/performance-tuning.md
+[`docs/protocol-v3-spec.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/protocol-v3-spec.md
+[`docs/protocol-v3.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/protocol-v3.md
+[`docs/release-checklist.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/release-checklist.md
+[`docs/security.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/security.md
+[`docs/troubleshooting.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/troubleshooting.md
+[`docs/web-ui.md`]: https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/web-ui.md
+[`samples/`]: https://github.com/KEGustafsson/signalk-edge-link/tree/main/samples
