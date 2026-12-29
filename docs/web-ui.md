@@ -68,7 +68,7 @@ The dashboard opens on the answer to one question: does each connection work? Wi
 
 ### Setup
 
-**Set up a connection**, or below a connection **Set up another connection**, sets up one end:
+**Set up a connection**, or below a connection **Set up another connection**, sets up one end. [guided-setup.md](guided-setup.md) shows both ends step by step, with pictures.
 
 - **Send data from here** or **Receive data here** is for the end that comes first. It makes the encryption key, stores the connection in Advanced mode, turns the plugin on, with all its connections, and shows the pairing code for the other end.
 - **I have a pairing code** is for the other end, which needs 5.1.0 or later, too. The code has the port and the key, and the address if somebody entered it at the receiving server. It only adds a connection. To change one, use the configuration panel.

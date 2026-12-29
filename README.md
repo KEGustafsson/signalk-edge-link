@@ -65,6 +65,8 @@ Then restart Signal K.
 
 ## Quick start
 
+New here? Follow the [guided setup, step by step](https://github.com/KEGustafsson/signalk-edge-link/blob/main/docs/guided-setup.md), with a picture of every page. In short:
+
 On both servers, open **Apps & Plugins → Configuration → Signal K Edge Link** in the Signal K Admin UI (before Signal K 2.28: **Server → Plugin Config → Signal K Edge Link**) and follow the link **guided setup**.
 
 1. **Receiving server:** choose **Receive data here** and save. Then enter the address at which the boat reaches this server. The page shows a pairing code.
@@ -149,6 +151,7 @@ Use Advanced for new deployments. Both ends of a connection must use the same mo
 
 | Document                                                             | Covers                                              |
 | -------------------------------------------------------------------- | --------------------------------------------------- |
+| [`docs/guided-setup.md`](docs/guided-setup.md)                       | The first connection, step by step with pictures    |
 | [`docs/GUIDE.md`](docs/GUIDE.md)                                     | Setup of each topology, operation, upgrades         |
 | [`docs/configuration-reference.md`](docs/configuration-reference.md) | Every setting, default and range                    |
 | [`docs/web-ui.md`](docs/web-ui.md)                                   | Configuration panel and dashboard, including relays |
