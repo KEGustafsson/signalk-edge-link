@@ -90,8 +90,8 @@ More messages are in [troubleshooting.md](troubleshooting.md).
 
 ## After that
 
-- **Another boat:** on the receiving server, open the guided setup, choose **Show a pairing code again**, enter the address again and use this code on the other boat, from step 5 on.
+- **Another boat:** on the receiving server, open the guided setup and choose **Show a pairing code again**. Press the button with the name of the connection, enter the address again and copy the code. On the other boat, go on with step 5.
 - **Send less data:** at first, the boat sends all data of its Signal K server. You can limit it there, on the page **What to send** of the connection.
-- **Change or remove a connection:** use the settings page of the plugin.
-- **Start on the boat instead:** choose **Send data from here** there. It gives you a code for the receiving server, where you choose **I have a pairing code**.
+- **Change or remove a connection:** use the settings page of the plugin. The only connection cannot be removed there: turn off **Enabled** at the top of the page instead.
+- **Start on the boat instead:** choose **Send data from here** there. The page asks for the address of the receiving server, then it shows a code. On the receiving server, choose **I have a pairing code**.
 - **Other setups:** the operations guide describes [two links with failover](GUIDE.md#11-topology-bonding), [relays](GUIDE.md#12-topology-relay-chain) and [data between boats](GUIDE.md#13-topology-fleet-sharing).
