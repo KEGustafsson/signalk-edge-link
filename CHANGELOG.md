@@ -19,9 +19,10 @@ version at both ends.
 
 ### Fixed
 
-- **Fleet sharing through a proxy with the MMSI or UUID of the boat.** Such a server refused the
-  boat, which then got no other vessels and said that the server does not share them. Only the
-  proxy needs this version for that.
+- **A boat no longer keeps an old refusal of fleet sharing.** It said for good that the server does
+  not share other vessels, also after fleet sharing was turned on there, if that server did not
+  answer because it has no MMSI or UUID. It now says that the server has not answered, and what
+  to do.
 
 ## [5.0.0] - 2026-12-27
 

@@ -40,7 +40,7 @@ function fleetCounters(fleet: NonNullable<Metrics["fleet"]>): Array<[string, str
     ],
     [
       "fleet_identity_rejected_total",
-      "Fleet HELLOs refused: unreadable identity",
+      "Fleet HELLOs refused: unreadable identity or the server's own vessel",
       fleet.identityRejected
     ],
     [

@@ -142,8 +142,20 @@ export function handleFleetHello(
     void answer(false);
     return;
   }
-  if (serverSelf(ctx) === null && !ctx.fleet.config.includeServerVessel) {
+  const self = serverSelf(ctx);
+  if (self === null && !ctx.fleet.config.includeServerVessel) {
     deferHello(ctx, session);
+    return;
+  }
+  if (identity.self === self) {
+    // A member declaring the server's own vessel would make that vessel
+    // "a member" and bypass includeServerVessel.
+    ensureFleetMetrics(ctx.metrics).identityRejected++;
+    ctx.app.debug(`[fleet] ${session.key} declared the server's own vessel; refused`);
+    leaveFleet(ctx, session);
+    // Answer, so the client reports `declined` instead of waiting it out as
+    // `not-offered`.
+    void answer(false);
     return;
   }
   const owner = ownerOf(ctx, identity.self);

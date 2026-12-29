@@ -235,8 +235,8 @@ describe("a sender in contact", () => {
 
   test("a server that declines fleet sharing can have two reasons", () => {
     expect(sender({ fleetState: "declined" }).findings[0].steps).toEqual([
-      expect.stringContaining("Turn on fleet sharing"),
-      expect.stringContaining("Before 5.1.0")
+      expect.stringContaining("On the other Signal K server, turn on fleet sharing"),
+      expect.stringContaining("same MMSI or UUID")
     ]);
   });
 });

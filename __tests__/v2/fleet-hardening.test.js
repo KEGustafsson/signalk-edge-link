@@ -8,7 +8,8 @@
 
 const {
   onFleetDelta,
-  requeuePending
+  requeuePending,
+  serverSelf
 } = require("../../src/transport/pipeline/reliable-server/fleet");
 const { fleetTick } = require("../../src/transport/pipeline/reliable-server/fleet-sender");
 const { handleFleetNak } = require("../../src/transport/pipeline/reliable-server/fleet-recovery");
@@ -425,16 +426,36 @@ describe("fleet HELLO hardening", () => {
     expect(ctx.fleet.members.get("vessels.me")).toBe(EPOCH);
   });
 
-  test("a client on the server's own vessel is in the fleet, too", async () => {
+  test("a claim on the server's own vessel ends when the server learns that it is its own", async () => {
+    const own = "vessels.urn:mrn:imo:mmsi:999000999";
+    const identity = {};
+    const { app, ctx, receive, metrics } = startServer(
+      { fleetSharing: { enabled: true, includeServerVessel: true } },
+      { getSelfPath: (path) => identity[path] }
+    );
+    await receive(startClient(EPOCH).hello(asks(own)));
+    expect(ctx.fleet.members.get(own)).toBe(EPOCH);
+    identity.mmsi = "999000999";
+    now += 6000;
+    expect(serverSelf(ctx)).toBe(own);
+    expect(metrics.fleet.identityRejected).toBe(1);
+    // It belongs to no client now, so what others report about it counts, as before the claim.
+    const other = startClient(2000, { name: "other" });
+    await receive(other.hello(), THERE);
+    await receive(other.data("1", { context: own }), THERE);
+    expect(metrics.fleet.originDrops).toBe(0);
+    expect(app.handleMessage).toHaveBeenCalledTimes(1);
+  });
+
+  test("a client cannot declare the server's own vessel, and is told so", async () => {
     const server = await makeServer({}, { serverMmsi: "999000999" });
     const { ctx, receive, metrics } = server;
     const own = "vessels.urn:mrn:imo:mmsi:999000999";
     await receive(startClient(2000).hello(asks(own)), THERE);
-    expect(ctx.fleet.members.get(own)).toBe(2000);
-    expect(metrics.fleet.identityRejected).toBe(0);
-    expect(helloAcks(server, 2000)).toMatchObject([
-      { to: "10.0.0.6:7000", accepted: ["fleet-v1"] }
-    ]);
+    expect(ctx.fleet.members.has(own)).toBe(false);
+    expect(metrics.fleet.identityRejected).toBe(1);
+    // So it reports declined.
+    expect(helloAcks(server, 2000)).toMatchObject([{ to: "10.0.0.6:7000", accepted: [] }]);
   });
 
   test("a newer HELLO on the same stream applies its requested rate", async () => {
