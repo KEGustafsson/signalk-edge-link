@@ -210,10 +210,11 @@ describe("fleet sharing end-to-end", () => {
       await boat.client.sendDelta([sog(boat.self, 5.5)], secretKey, HUB_ADDR, HUB_PORT);
       await member.client.sendDelta([sog(member.self, 7.7)], secretKey, HUB_ADDR, HUB_PORT);
       await pumpUntil(hub, clients, () => lastSog(boat, member.self) === 7.7);
-      await wait(250);
-      await pump(hub, clients);
+      expect(lastSog(boat, member.self)).toBe(7.7);
       // Its vessel is the one of the proxy, and goes to the others only when that is shared.
-      expect(contextsReceived(member).has(boat.self)).toBe(includeServerVessel);
+      const isShared = () => contextsReceived(member).has(boat.self);
+      await pumpUntil(hub, clients, isShared, includeServerVessel ? 3000 : 250);
+      expect(isShared()).toBe(includeServerVessel);
       expect(contextsReceived(boat).has(boat.self)).toBe(false);
     }
   );
