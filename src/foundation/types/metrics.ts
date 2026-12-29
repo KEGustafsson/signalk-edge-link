@@ -256,7 +256,7 @@ export interface FleetMetrics {
   originDrops: number;
   /** Vessels that moved to another client, which started later. */
   identityConflicts: number;
-  /** Fleet HELLOs refused: unreadable `fleet` field, or the server's own vessel. */
+  /** Fleet HELLOs refused: unreadable `fleet` field. */
   identityRejected: number;
   /** Fleet HELLOs left unanswered because the server's own vessel ID is not
    *  resolved yet (no mmsi or uuid) and includeServerVessel is off. */

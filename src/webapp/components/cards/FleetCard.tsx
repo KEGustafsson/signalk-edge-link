@@ -25,7 +25,9 @@ const CLIENT_STATE_HINTS: Record<string, { cls: string; hint: string }> = {
   },
   declined: {
     cls: "error",
-    hint: "The server has fleet sharing turned off. Enable fleetSharing on the server connection."
+    hint:
+      "The server has fleet sharing turned off, or runs a version before 5.1.0 and has the same MMSI or UUID. " +
+      "Enable fleetSharing on the server connection, or update it."
   },
   "not-offered": {
     cls: "error",

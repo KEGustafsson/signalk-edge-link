@@ -46,7 +46,7 @@ describe("FleetCard", () => {
   });
 
   test.each([
-    ["declined", /Enable fleetSharing on the server/],
+    ["declined", /before 5\.1\.0.*Enable fleetSharing on the server/],
     ["not-offered", /unreachable.*MMSI or UUID.*another connection/],
     ["offered", /MMSI, UUID or Signal K self/],
     ["active", /Receiving other vessels/]

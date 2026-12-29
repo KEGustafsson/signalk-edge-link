@@ -231,9 +231,6 @@ export function serverSelf(ctx: ServerContext): string | null {
     } catch {
       fleet.serverSelf = null;
     }
-    if (fleet.serverSelf !== null) {
-      dropServerSelfClaim(ctx, fleet.serverSelf);
-    }
   }
   return fleet.serverSelf;
 }
@@ -261,38 +258,15 @@ export function leaveFleet(ctx: ServerContext, session: ClientSession): void {
   freeVessel(ctx, session.run);
 }
 
-/**
- * With includeServerVessel on, HELLOs are accepted before the server knows
- * its own vessel, so a member may already claim it. Once the ID resolves,
- * that claim is refused like a new one: the member leaves the fleet and its
- * next HELLO is answered with a refusal.
- */
-function dropServerSelfClaim(ctx: ServerContext, self: string): void {
-  const claimant = ownerOf(ctx, self);
-  if (!claimant) {
-    return;
-  }
-  ensureFleetMetrics(ctx.metrics).identityRejected++;
-  ctx.app.debug(`[fleet] ${claimant.key} declared the server's own vessel; removed from the fleet`);
-  ctx.fleet!.members.delete(self);
-  const session = ctx.clientSessions.get(claimant.key);
-  if (session) {
-    endStream(ctx, session);
-  }
-}
-
 /** §15.6 rules 1-2: may `context` be sent to `session`? */
 function contextInScope(ctx: ServerContext, session: ClientSession, context: string): boolean {
   const fleet = ctx.fleet!;
   if (!session.fleet || context === session.fleet.self || context === "vessels.self") {
     return false;
   }
-  // The hub's own vessel goes out only when it is shared, in either scope.
+  // The hub's own vessel goes out only when it is shared, in either scope, also when a
+  // member is on it.
   const self = serverSelf(ctx);
-  if (!session.fleet) {
-    // Resolving the ID just removed this session's claim on the hub vessel.
-    return false;
-  }
   if (context === self) {
     return fleet.config.includeServerVessel;
   }

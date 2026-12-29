@@ -233,7 +233,10 @@ const FLEET_FINDINGS: Record<string, HealthFinding> = {
     severity: "attention",
     title: "The server does not share other vessels",
     detail: "Your own data is still sent.",
-    steps: ["Turn on fleet sharing for the receiving connection, or turn it off here."]
+    steps: [
+      "Turn on fleet sharing for the receiving connection, or turn it off here.",
+      "If it is on at both ends, update the receiving side. Before 5.1.0, it refuses a vessel with its own MMSI or UUID."
+    ]
   },
   "not-offered": {
     code: "fleet-unanswered",

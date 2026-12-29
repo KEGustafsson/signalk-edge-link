@@ -154,14 +154,14 @@ describe("fleet sharing end-to-end", () => {
     expect(contextsReceived(a).has(urn("999000999"))).toBe(false);
   });
 
-  test("fleet HELLOs wait until the hub knows its own vessel, so it cannot be claimed", async () => {
+  test("fleet HELLOs wait until the hub knows its own vessel, so that it stays private", async () => {
     hub = makeHub({ enabled: true, scope: "all", batchIntervalMs: 100 });
     const identity = { mmsi: undefined }; // unknown at first: no mmsi, no uuid, no tree alias
     hub.bus.app.getSelfPath = (path) => (path === "mmsi" ? identity.mmsi : undefined);
-    // One client claims the hub's own vessel, another is an ordinary member.
-    const impostor = makeClient("999000999", 40001);
+    // One client is on the hub's own vessel, another is an ordinary member.
+    const same = makeClient("999000999", 40001);
     const member = makeClient("230000002", 40002);
-    clients = [impostor, member];
+    clients = [same, member];
     hub.server.startACKTimer();
     for (const c of clients) {
       await c.client.sendHello(HUB_ADDR, HUB_PORT);
@@ -187,79 +187,36 @@ describe("fleet sharing end-to-end", () => {
       clock.mockRestore();
     }
     expect(member.metricsApi.metrics.fleet.state).toBe("active");
-    expect(hub.metricsApi.metrics.fleet.members).toBe(1);
-    expect(hub.metricsApi.metrics.fleet.identityRejected).toBe(1);
+    expect(hub.metricsApi.metrics.fleet.members).toBe(2);
     hub.bus.app.handleMessage("local", sog(urn("999000999"), 0.5, "gps.1"));
     await wait(250);
     await pump(hub, clients);
     expect(contextsReceived(member).has(urn("999000999"))).toBe(false);
   });
 
-  test("with includeServerVessel, a claim made before the hub knows its vessel is dropped once it does", async () => {
-    hub = makeHub({ enabled: true, includeServerVessel: true, batchIntervalMs: 100 });
-    const identity = { mmsi: undefined };
-    hub.bus.app.getSelfPath = (path) => (path === "mmsi" ? identity.mmsi : undefined);
-    const impostor = makeClient("999000999", 40001);
-    const member = makeClient("230000002", 40002);
-    clients = [impostor, member];
-    hub.server.startACKTimer();
-    for (const c of clients) {
-      await c.client.sendHello(HUB_ADDR, HUB_PORT);
-    }
-    await pump(hub, clients);
-    // Not deferred: the hub's vessel is shared anyway, so both join.
-    expect(hub.metricsApi.metrics.fleet.members).toBe(2);
-    identity.mmsi = "999000999";
-    const realNow = performance.now.bind(performance);
-    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
-    try {
-      await impostor.client.sendDelta(
-        [sog(urn("999000999"), 9.9, "gps.fake")],
-        secretKey,
-        HUB_ADDR,
-        HUB_PORT
-      );
+  test.each([false, true])(
+    "a boat gets the others through a proxy with its own vessel ID (includeServerVessel %s)",
+    async (includeServerVessel) => {
+      hub = makeHub({ enabled: true, includeServerVessel, batchIntervalMs: 100 });
+      const boat = makeClient("999000999", 40001);
+      const member = makeClient("230000002", 40002);
+      clients = [boat, member];
+      hub.server.startACKTimer();
+      for (const c of clients) {
+        await c.client.sendHello(HUB_ADDR, HUB_PORT);
+      }
       await pump(hub, clients);
-      expect(hub.metricsApi.metrics.fleet.members).toBe(1);
-      expect(hub.metricsApi.metrics.fleet.identityRejected).toBe(1);
-      hub.bus.app.handleMessage("local", sog(urn("999000999"), 0.5, "gps.1"));
-      await pumpUntil(hub, clients, () => lastSog(member, urn("999000999")) === 0.5);
-    } finally {
-      clock.mockRestore();
+      expect(boat.metricsApi.metrics.fleet.state).toBe("active");
+      await boat.client.sendDelta([sog(boat.self, 5.5)], secretKey, HUB_ADDR, HUB_PORT);
+      await member.client.sendDelta([sog(member.self, 7.7)], secretKey, HUB_ADDR, HUB_PORT);
+      await pumpUntil(hub, clients, () => lastSog(boat, member.self) === 7.7);
+      await wait(250);
+      await pump(hub, clients);
+      // Its vessel is the one of the proxy, and goes to the others only when that is shared.
+      expect(contextsReceived(member).has(boat.self)).toBe(includeServerVessel);
+      expect(contextsReceived(boat).has(boat.self)).toBe(false);
     }
-    // The member gets the hub's own vessel from the hub, not the impostor's copy.
-    expect(lastSog(member, urn("999000999"))).toBe(0.5);
-  });
-
-  test("a claim dropped while a delta fans out does not stop the delta reaching other members", async () => {
-    hub = makeHub({ enabled: true, includeServerVessel: true, batchIntervalMs: 100 });
-    const identity = { mmsi: undefined };
-    hub.bus.app.getSelfPath = (path) => (path === "mmsi" ? identity.mmsi : undefined);
-    // The impostor joins first, so the fan-out reaches it first.
-    const impostor = makeClient("999000999", 40001);
-    const a = makeClient("230000002", 40002);
-    const b = makeClient("230000003", 40003);
-    clients = [impostor, a, b];
-    hub.server.startACKTimer();
-    for (const c of clients) {
-      await c.client.sendHello(HUB_ADDR, HUB_PORT);
-    }
-    await pump(hub, clients);
-    expect(hub.metricsApi.metrics.fleet.members).toBe(3);
-    identity.mmsi = "999000999";
-    const realNow = performance.now.bind(performance);
-    const clock = jest.spyOn(performance, "now").mockImplementation(() => realNow() + 6000);
-    try {
-      // The ID resolves while A's value is checked against the impostor.
-      await a.client.sendDelta([sog(a.self, 7.7)], secretKey, HUB_ADDR, HUB_PORT);
-      await pumpUntil(hub, clients, () => lastSog(b, a.self) === 7.7);
-    } finally {
-      clock.mockRestore();
-    }
-    expect(hub.metricsApi.metrics.fleet.identityRejected).toBe(1);
-    expect(hub.metricsApi.metrics.fleet.members).toBe(2);
-    expect(lastSog(b, a.self)).toBe(7.7);
-  });
+  );
 
   test("scope all does not share the hub's own vessel unless includeServerVessel is set", async () => {
     await connectAll({ enabled: true, scope: "all", batchIntervalMs: 100 });

@@ -232,6 +232,13 @@ describe("a sender in contact", () => {
   ])("fleet state %s", (fleetState, expected) => {
     expect(codes(sender({ fleetState }))).toEqual(expected);
   });
+
+  test("a server that declines fleet sharing can have two reasons", () => {
+    expect(sender({ fleetState: "declined" }).findings[0].steps).toEqual([
+      expect.stringContaining("Turn on fleet sharing"),
+      expect.stringContaining("Before 5.1.0")
+    ]);
+  });
 });
 
 describe("a receiver", () => {
